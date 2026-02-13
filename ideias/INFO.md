@@ -1,5 +1,7 @@
 # Project 1
 
+![alt text](image.png)
+
 1. The compressor must be lossless
 2. The coding stage must use arithmetic coding/decoding or an equivalent range coder/decoder.
 3. The implementation must run in Linux, using a maximum of 8 GB ofRAM.
