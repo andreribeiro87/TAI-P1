@@ -21,3 +21,8 @@ target
 #.idea/
 
 /data
+
+
+# Added by cargo
+
+/target
