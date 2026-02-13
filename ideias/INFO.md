@@ -1,6 +1,6 @@
 # Project 1
 
-![alt text](image.png)
+<img src="image.png" alt="architecture" width="400" style="display:block; margin:auto;padding:24px;"/>
 
 1. The compressor must be lossless
 2. The coding stage must use arithmetic coding/decoding or an equivalent range coder/decoder.
