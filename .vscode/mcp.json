@@ -1,0 +1,8 @@
+{
+  "servers": {
+    "rust-docs": {
+      "command": "~/.cargo/bin/rust-docs-mcp",
+      "type": "stdio"
+    }
+  }
+}

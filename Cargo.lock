@@ -1871,6 +1871,8 @@ version = "0.1.0"
 dependencies = [
  "arcode",
  "arithmetic-coding",
+ "bitbit",
+ "bitstream-io",
  "clap",
  "constriction",
  "plotters",
