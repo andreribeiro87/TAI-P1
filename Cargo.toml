@@ -4,3 +4,10 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+arcode = "0.2.4"
+arithmetic-coding = "0.4.0"
+clap = "4.5.60"
+constriction = "0.4.2"
+plotters = "0.3.7"
+ratatui = "0.30.0"
+simple-arithmetic-coding = "0.2.2"
