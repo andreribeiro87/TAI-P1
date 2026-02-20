@@ -1,20 +1,4 @@
-//! Benchmark module for arithmetic-coding libraries.
-//!
-//! Compares three codecs on every file found in `data/`:
-//!   • **arcode 0.2.4**               – adaptive order-0 arithmetic coder
-//!   • **arithmetic-coding 0.4.0**    – uniform (non-adaptive) arithmetic coder
-//!   • **simple-arithmetic-coding 0.2.2** – adaptive arithmetic coder (built-in model)
-//!
-//! Metrics collected per (file × codec):
-//!   `Compressor | Original (MB) | Compressed (MB) | Ratio | bits/byte |
-//!    t_comp (s) | t_decomp (s) | t_total (s) | Lossless`
-//!
-//! Outputs:
-//!   • `results.csv`  – plain-text CSV table
-//!   • `plots/*.png`  – bar-chart PNGs generated with `plotters`
-
 use std::{
-    convert::Infallible,
     fs,
     io::{BufReader, Cursor, Write},
     ops::Range,
@@ -22,57 +6,39 @@ use std::{
     time::Instant,
 };
 
-// ── arcode ───────────────────────────────────────────────────────────────────
 use arcode::{ArithmeticDecoder, ArithmeticEncoder, EOFKind, Model as ArcodeModel};
 use bitbit::{BitReader as BitBitReader, BitWriter as BitBitWriter, MSB};
 
-// ── arithmetic-coding ────────────────────────────────────────────────────────
 use arithmetic_coding::{Decoder as AcDecoder, Encoder as AcEncoder, Model as AcModel};
 use bitstream_io::{BigEndian, BitReader as BsReader, BitWrite, BitWriter as BsWriter};
 
-// ── simple-arithmetic-coding ─────────────────────────────────────────────────
 use simple_arithmetic_coding::{decode_routine, encode_routine};
 
-// ── plotters ─────────────────────────────────────────────────────────────────
 use plotters::prelude::*;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Result type
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// A single benchmark observation.
 #[derive(Debug, Clone)]
 pub struct BenchmarkResult {
-    /// Codec identifier string.
     pub compressor: String,
-    /// Source file name (no path).
+
     pub file: String,
-    /// Uncompressed size in megabytes.
+
     pub original_mb: f64,
-    /// Compressed size in megabytes.
+
     pub compressed_mb: f64,
-    /// Compression ratio = original / compressed.
+
     pub ratio: f64,
-    /// Information density = (compressed bytes × 8) / original bytes.
+
     pub bits_per_byte: f64,
-    /// Wall-clock seconds to compress.
+
     pub t_comp_secs: f64,
-    /// Wall-clock seconds to decompress.
+
     pub t_decomp_secs: f64,
-    /// `t_comp + t_decomp`.
+
     pub t_total_secs: f64,
-    /// `true` when round-trip produces bit-identical output.
+
     pub lossless: bool,
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Codec 1 — arcode  (adaptive, order-0, single model)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Encode `data` with **arcode**.
-///
-/// Uses a single adaptive order-0 model over 256 byte symbols plus one EOF
-/// symbol.  Precision is set to 42 bits.
 fn arcode_encode(data: &[u8]) -> Vec<u8> {
     const PRECISION: u64 = 42;
     const NUM_SYMBOLS: u32 = 257; // 256 bytes + 1 EOF
@@ -84,7 +50,6 @@ fn arcode_encode(data: &[u8]) -> Vec<u8> {
         .build();
 
     let mut output: Vec<u8> = Vec::new();
-    // `BitWriter` writes directly into the `Vec<u8>` (which implements `Write`).
     let mut out_writer: BitBitWriter<_> = BitBitWriter::new(&mut output);
 
     for &byte in data {
@@ -105,7 +70,6 @@ fn arcode_encode(data: &[u8]) -> Vec<u8> {
     output
 }
 
-/// Decode `compressed` bytes previously produced by [`arcode_encode`].
 fn arcode_decode(compressed: &[u8]) -> Vec<u8> {
     const PRECISION: u64 = 42;
     const NUM_SYMBOLS: u32 = 257;
@@ -132,53 +96,96 @@ fn arcode_decode(compressed: &[u8]) -> Vec<u8> {
     output
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Codec 2 — arithmetic-coding  (non-adaptive / uniform)
-// ─────────────────────────────────────────────────────────────────────────────
+const AC_SYMBOLS: usize = 257;
 
-/// Uniform (non-adaptive) byte model for the `arithmetic-coding` crate.
-///
-/// Symbol `b` maps to the half-open interval `[b, b+1)`.
-/// EOF (encoded as `None`) maps to `[256, 257)`.
-/// The denominator is constant at 257.
+const AC_MAX_DENOM: u32 = 1 << 14;
+
 #[derive(Clone, Debug)]
-struct UniformByteModel;
+struct AdaptiveByteModel {
+    freq: [u32; AC_SYMBOLS],
+    cumul: [u32; AC_SYMBOLS + 1],
+}
 
-impl AcModel for UniformByteModel {
+impl AdaptiveByteModel {
+    fn new() -> Self {
+        let freq = [1u32; AC_SYMBOLS];
+        let mut cumul = [0u32; AC_SYMBOLS + 1];
+        for i in 0..AC_SYMBOLS {
+            cumul[i + 1] = cumul[i] + freq[i];
+        }
+        Self { freq, cumul }
+    }
+
+    fn rebuild_cumul(&mut self) {
+        self.cumul[0] = 0;
+        for i in 0..AC_SYMBOLS {
+            self.cumul[i + 1] = self.cumul[i] + self.freq[i];
+        }
+    }
+
+    fn rescale(&mut self) {
+        for f in self.freq.iter_mut() {
+            *f = (*f / 2).max(1);
+        }
+        self.rebuild_cumul();
+    }
+
+    fn increment(&mut self, symbol_index: usize) {
+        self.freq[symbol_index] += 1;
+        if self.cumul[AC_SYMBOLS] + 1 > AC_MAX_DENOM {
+            self.rescale();
+        } else {
+            for i in (symbol_index + 1)..=AC_SYMBOLS {
+                self.cumul[i] += 1;
+            }
+        }
+    }
+}
+
+impl AcModel for AdaptiveByteModel {
     type B = u32;
     type Symbol = u8;
-    type ValueError = Infallible;
+    type ValueError = std::convert::Infallible;
 
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Infallible> {
-        Ok(match symbol {
-            None => 256..257, // EOF slot
-            Some(&b) => b as u32..(b as u32 + 1),
-        })
+    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
+        let idx = symbol.map_or(AC_SYMBOLS - 1, |&b| b as usize);
+        Ok(self.cumul[idx]..self.cumul[idx + 1])
     }
 
     fn symbol(&self, value: u32) -> Option<u8> {
-        if value >= 256 {
+        let idx = self
+            .cumul
+            .partition_point(|&c| c <= value)
+            .saturating_sub(1);
+        if idx >= AC_SYMBOLS - 1 {
             None
         } else {
-            Some(value as u8)
+            Some(idx as u8)
         }
     }
 
     fn max_denominator(&self) -> u32 {
-        257
+        AC_MAX_DENOM
+    }
+
+    fn denominator(&self) -> u32 {
+        self.cumul[AC_SYMBOLS]
+    }
+
+    fn update(&mut self, symbol: Option<&u8>) {
+        let idx = symbol.map_or(AC_SYMBOLS - 1, |&b| b as usize);
+        self.increment(idx);
     }
 }
 
-/// Encode `data` with the **arithmetic-coding** crate and a uniform byte model.
 fn arithmetic_coding_encode(data: &[u8]) -> Vec<u8> {
-    let model = UniformByteModel;
+    let model = AdaptiveByteModel::new();
     let mut bitwriter = BsWriter::endian(Vec::new(), BigEndian);
     {
         let mut encoder = AcEncoder::new(model, &mut bitwriter);
         encoder
             .encode_all(data.iter().copied())
             .expect("arithmetic-coding encode error");
-        // `encoder` is dropped here, releasing the borrow on `bitwriter`.
     }
     bitwriter
         .byte_align()
@@ -186,9 +193,8 @@ fn arithmetic_coding_encode(data: &[u8]) -> Vec<u8> {
     bitwriter.into_writer()
 }
 
-/// Decode `compressed` bytes produced by [`arithmetic_coding_encode`].
 fn arithmetic_coding_decode(compressed: &[u8]) -> Vec<u8> {
-    let model = UniformByteModel;
+    let model = AdaptiveByteModel::new();
     let bitreader = BsReader::endian(Cursor::new(compressed), BigEndian);
     let mut decoder = AcDecoder::new(model, bitreader);
     decoder
@@ -197,11 +203,6 @@ fn arithmetic_coding_decode(compressed: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Codec 3 — simple-arithmetic-coding  (adaptive, built-in model)
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Encode `data` with **simple-arithmetic-coding**.
 fn simple_ac_encode(data: &[u8]) -> Vec<u8> {
     let mut input = BufReader::new(data);
     let mut output: Vec<u8> = Vec::new();
@@ -209,7 +210,6 @@ fn simple_ac_encode(data: &[u8]) -> Vec<u8> {
     output
 }
 
-/// Decode `compressed` bytes produced by [`simple_ac_encode`].
 fn simple_ac_decode(compressed: &[u8]) -> Vec<u8> {
     let mut input = BufReader::new(compressed);
     let mut output: Vec<u8> = Vec::new();
@@ -217,13 +217,8 @@ fn simple_ac_decode(compressed: &[u8]) -> Vec<u8> {
     output
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Codec dispatch table
-// ─────────────────────────────────────────────────────────────────────────────
-
 type CodecFn = fn(&[u8]) -> Vec<u8>;
 
-/// All codecs to benchmark: `(name, encode_fn, decode_fn)`.
 const CODECS: &[(&str, CodecFn, CodecFn)] = &[
     ("arcode", arcode_encode, arcode_decode),
     (
@@ -238,11 +233,6 @@ const CODECS: &[(&str, CodecFn, CodecFn)] = &[
     ),
 ];
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Benchmark runner
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Run all codecs on all files in `data/` and return the collected results.
 pub fn run_benchmarks() -> Vec<BenchmarkResult> {
     let data_dir = Path::new("data");
     let mut results = Vec::new();
@@ -269,12 +259,10 @@ pub fn run_benchmarks() -> Vec<BenchmarkResult> {
             print!("   [{name:<25}] compress … ");
             std::io::stdout().flush().ok();
 
-            // ── Compress ─────────────────────────────────────────────────────
             let t0 = Instant::now();
             let compressed = encode_fn(&data);
             let t_comp = t0.elapsed().as_secs_f64();
 
-            // ── Decompress ───────────────────────────────────────────────────
             print!("decompress … ");
             std::io::stdout().flush().ok();
             let t1 = Instant::now();
@@ -311,11 +299,6 @@ pub fn run_benchmarks() -> Vec<BenchmarkResult> {
     results
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// CSV export
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Serialise `results` into a CSV file at `path`.
 pub fn write_csv(results: &[BenchmarkResult], path: &str) {
     let header = "Compressor,File,Original (MB),Compressed (MB),\
                   Ratio,bits/byte,t_comp (s),t_decomp (s),t_total (s),Lossless\n";
@@ -338,30 +321,15 @@ pub fn write_csv(results: &[BenchmarkResult], path: &str) {
     }
 
     fs::write(path, buf).expect("Failed to write CSV");
-    println!("\n✔ CSV  → {path}");
+    println!("\nCSV  -> {path}");
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Plots
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Matplotlib-inspired palette: one colour per codec.
 const PALETTE: [RGBColor; 3] = [
     RGBColor(31, 119, 180), // blue
     RGBColor(255, 127, 14), // orange
     RGBColor(44, 160, 44),  // green
 ];
 
-/// Render a grouped-bar chart.
-///
-/// # Parameters
-/// * `results`     – full result set
-/// * `title`       – chart title string
-/// * `y_label`     – y-axis label
-/// * `file_names`  – ordered list of file labels (x groups)
-/// * `codec_names` – ordered list of codec labels (bars within each group)
-/// * `value_of`    – accessor returning the y-value for a result row
-/// * `out_path`    – output PNG file path
 fn draw_grouped_bar<F>(
     results: &[BenchmarkResult],
     title: &str,
@@ -398,7 +366,6 @@ fn draw_grouped_bar<F>(
         .configure_mesh()
         .x_labels(n_files)
         .x_label_formatter(&|v| {
-            // Map tick value → file name
             let idx = (*v - 0.5).round() as usize;
             file_names.get(idx).cloned().unwrap_or_default()
         })
@@ -406,10 +373,8 @@ fn draw_grouped_bar<F>(
         .draw()
         .unwrap();
 
-    // Draw one series (all bars) per codec.
     for (ci, codec) in codec_names.iter().enumerate() {
         let color = PALETTE[ci % PALETTE.len()];
-        // Offset of this codec's bar within the group.
         let offset = (ci as f64 - (n_codecs as f64 - 1.0) / 2.0) * BAR_W;
 
         let bars: Vec<Rectangle<(f64, f64)>> = file_names
@@ -446,11 +411,9 @@ fn draw_grouped_bar<F>(
     root.present().unwrap();
 }
 
-/// Generate all benchmark plots into `plots_dir/`.
 pub fn generate_plots(results: &[BenchmarkResult], plots_dir: &str) {
     fs::create_dir_all(plots_dir).expect("Failed to create plots/ directory");
 
-    // Extract ordered unique file and codec names (insertion order).
     let file_names: Vec<String> = unique_ordered(results.iter().map(|r| r.file.clone()));
     let codec_names: Vec<String> = unique_ordered(results.iter().map(|r| r.compressor.clone()));
 
@@ -487,15 +450,10 @@ pub fn generate_plots(results: &[BenchmarkResult], plots_dir: &str) {
             accessor,
             &out_path,
         );
-        println!("✔ Plot  → {out_path}");
+        println!("Plot  -> {out_path}");
     }
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Helpers
-// ─────────────────────────────────────────────────────────────────────────────
-
-/// Return items from `iter` in first-seen order, removing duplicates.
 fn unique_ordered(iter: impl Iterator<Item = String>) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     iter.filter(|s| seen.insert(s.clone())).collect()

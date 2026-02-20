@@ -8,7 +8,7 @@ arcode = "0.2.4"
 arithmetic-coding = "0.4.0"
 bitbit = "0.2.0"
 bitstream-io = "2.6.0"
-clap = "4.5.60"
+clap = { version = "4.5.60", features = ["derive"] }
 constriction = "0.4.2"
 plotters = { version = "0.3.7", features = [
     "bitmap_backend",
