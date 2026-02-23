@@ -32,22 +32,6 @@ pub fn compress(data: &[u8]) -> io::Result<Vec<u8>> {
     let frequencies = Order0Model::build_frequencies(data);
     // print the frequency table for debugging:
     // Map to the original representation of the byte
-    // Debugging
-    for (i, &f) in frequencies.iter().enumerate() {
-        let byte = i as u8;
-        if f > 1 {
-            //parse byte as char if it's printable, otherwise show hex
-            let byte_repr = if byte.is_ascii_graphic() || byte.is_ascii_whitespace() {
-                format!("'{}'", byte as char)
-            } else {
-                format!("0x{:02x}", byte)
-            };
-            println!("{}: {} ({})", i, f, byte_repr);
-        } else {
-            println!("{}: {}", i, f);
-        }
-    }
-    //Debugging end
     let header = Header::new(data.len() as u64, frequencies);
 
     let model = Order0Model::new(&frequencies);
