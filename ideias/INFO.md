@@ -47,3 +47,5 @@ A melhor abordagem é ter uma heurística que escolhe ou adapta o modelo dinamic
 - Para Ficheiros já Comprimidos (JPEG, MP3, MP4, ZIP):
   A Abordagem: Estes dados assemelham-se a ruído branco (entropia altíssima).
   O Modelo Ideal: Não há muito a fazer. O melhor modelo aqui é simplesmente detetar que os dados já estão comprimidos (verificando se a distribuição de bytes é completamente uniforme) e fazer um bypass, guardando os dados em bruto sem passar pelo codificador aritmético para poupar tempo da CPU.
+
+- Verificar o DeepZip (Usar uma LSTM para alimentatr o codificador aritmético)
