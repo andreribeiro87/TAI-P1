@@ -28,7 +28,7 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v6
         with:
-          name: build
+          name: Non Binary Artifacts (LGBTQIA+)
           path: target/release/tai-p1
 
       - name: Run tests
