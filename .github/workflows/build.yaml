@@ -1,0 +1,43 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    runs-on: arc-runner-set
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Set up GCC
+        run: sudo apt update && sudo apt install build-essential pkg-config libfontconfig1-dev -y
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Build project
+        run: cargo build --verbose --release
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: Non Binary Artifacts (LGBTQIA+)
+          path: target/release/tai-p1
+
+      - name: Run tests
+        run: cargo test --verbose --release
+
+      - name: Run examples
+        run: |
+          for file in data/*; do
+            if [ -f "$file" ]; then
+              cargo run --release -- compress -i "$file" -o "$file.tai"
+            fi
+          done
