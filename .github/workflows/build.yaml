@@ -22,5 +22,19 @@ jobs:
       - name: Build project
         run: cargo build --verbose --release
 
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v6
+        with:
+          name: build
+          path: target/release/
+
       - name: Run tests
         run: cargo test --verbose
+
+      - name: Run examples
+        run: |
+          for file in data/*; do
+            if [ -f "$file" ]; then
+              cargo run --release -- compress -i "$file" -o "$file.tai"
+            fi
+          done
