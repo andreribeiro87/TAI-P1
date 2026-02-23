@@ -29,10 +29,10 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: build
-          path: target/release/
+          path: target/release/tai-p1
 
       - name: Run tests
-        run: cargo test --verbose
+        run: cargo test --verbose --release
 
       - name: Run examples
         run: |
