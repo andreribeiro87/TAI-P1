@@ -22,7 +22,7 @@ use arithmetic_coding::Decoder;
 use bitstream_io::{BigEndian, BitReader};
 
 use crate::header::Header;
-use crate::model::Order0Model;
+use crate::model::order0::r#static::Order0Model;
 
 /// Decompresses the output of [`crate::compress::compress`] and returns the
 /// original bytes.

@@ -18,7 +18,7 @@ use arithmetic_coding::Encoder;
 use bitstream_io::{BigEndian, BitWrite, BitWriter};
 
 use crate::header::{HEADER_SIZE, Header};
-use crate::model::Order0Model;
+use crate::model::order0::r#static::Order0Model;
 
 /// Compresses `data` and returns the compressed bytes.
 ///
