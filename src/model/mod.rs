@@ -31,6 +31,8 @@ use markov::{Order1Model, Order2Model, Order3Model};
 
 use order0::r#static::Order0Model;
 
+use order0::adaptive::AdaptiveOrder0Model;
+
 use std::ops::Range;
 
 use arithmetic_coding::Model;
@@ -54,6 +56,8 @@ pub const MAX_DENOM: u32 = 1 << 14;
 pub enum ModelKind {
     /// Static order-0 histogram model. Frequency table is stored in the header.
     Order0 = 0,
+    /// Adaptive order-0 model with a uniform prior. No header data required.
+    Order0Adaptive = 4,
     /// Adaptive first-order Markov model (bigram context, ≈ 130 KB RAM).
     Order1 = 1,
     /// Adaptive second-order Markov model (trigram context, ≈ 33 MB RAM).
@@ -67,6 +71,7 @@ impl ModelKind {
     pub fn label(self) -> &'static str {
         match self {
             Self::Order0 => "order-0 (static histogram)",
+            Self::Order0Adaptive => "order-0 (adaptive with uniform prior)",
             Self::Order1 => "order-1 (adaptive Markov)",
             Self::Order2 => "order-2 (adaptive Markov)",
             Self::Order3 => "order-3 (adaptive Markov, lazy)",
@@ -83,6 +88,7 @@ impl TryFrom<u8> for ModelKind {
             1 => Ok(Self::Order1),
             2 => Ok(Self::Order2),
             3 => Ok(Self::Order3),
+            4 => Ok(Self::Order0Adaptive),
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("unknown model kind byte {v:#04x}"),
@@ -111,6 +117,8 @@ pub enum DynModel {
     Order2(Order2Model),
     /// Adaptive order-3 Markov model (lazy HashMap).
     Order3(Order3Model),
+    /// Adaptive order-0 model with uniform prior.
+    Order0Adaptive(AdaptiveOrder0Model),
 }
 
 impl DynModel {
@@ -126,6 +134,7 @@ impl DynModel {
                 let freq = Order0Model::build_frequencies(data);
                 (DynModel::Order0(Order0Model::new(&freq)), Some(freq))
             }
+            ModelKind::Order0Adaptive => (DynModel::Order0Adaptive(AdaptiveOrder0Model::new()), None),
             ModelKind::Order1 => (DynModel::Order1(Order1Model::new()), None),
             ModelKind::Order2 => (DynModel::Order2(Order2Model::new()), None),
             ModelKind::Order3 => (DynModel::Order3(Order3Model::new()), None),
@@ -149,6 +158,7 @@ impl DynModel {
             ModelKind::Order1 => DynModel::Order1(Order1Model::new()),
             ModelKind::Order2 => DynModel::Order2(Order2Model::new()),
             ModelKind::Order3 => DynModel::Order3(Order3Model::new()),
+            ModelKind::Order0Adaptive => DynModel::Order0Adaptive(AdaptiveOrder0Model::new()),
         }
     }
 }
@@ -164,6 +174,7 @@ impl Model for DynModel {
             DynModel::Order1(m) => m.probability(symbol),
             DynModel::Order2(m) => m.probability(symbol),
             DynModel::Order3(m) => m.probability(symbol),
+            DynModel::Order0Adaptive(m) => m.probability(symbol),
         }
     }
 
@@ -173,6 +184,7 @@ impl Model for DynModel {
             DynModel::Order1(m) => m.symbol(value),
             DynModel::Order2(m) => m.symbol(value),
             DynModel::Order3(m) => m.symbol(value),
+            DynModel::Order0Adaptive(m) => m.symbol(value),
         }
     }
 
@@ -186,6 +198,7 @@ impl Model for DynModel {
             DynModel::Order1(m) => m.denominator(),
             DynModel::Order2(m) => m.denominator(),
             DynModel::Order3(m) => m.denominator(),
+            DynModel::Order0Adaptive(m) => m.denominator(),
         }
     }
 
@@ -195,6 +208,7 @@ impl Model for DynModel {
             DynModel::Order1(m) => m.update(symbol),
             DynModel::Order2(m) => m.update(symbol),
             DynModel::Order3(m) => m.update(symbol),
+            DynModel::Order0Adaptive(m) => m.update(symbol),
         }
     }
 }

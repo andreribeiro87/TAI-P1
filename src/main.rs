@@ -12,6 +12,8 @@ use tai_p1::{compress::compress, decompress::decompress, model::ModelKind};
 enum CliModel {
     /// Static order-0 histogram (two-pass, ≈ 0 extra RAM).
     Order0,
+    /// Adaptive order-0 with uniform prior (single-pass, ≈ 2 KB RAM).
+    Order0Adaptive,
     /// Adaptive order-1 Markov / bigram context (≈ 130 KB RAM).
     Order1,
     /// Adaptive order-2 Markov / trigram context (≈ 33 MB RAM).
@@ -24,6 +26,7 @@ impl From<CliModel> for ModelKind {
     fn from(m: CliModel) -> Self {
         match m {
             CliModel::Order0 => ModelKind::Order0,
+            CliModel::Order0Adaptive => ModelKind::Order0Adaptive,
             CliModel::Order1 => ModelKind::Order1,
             CliModel::Order2 => ModelKind::Order2,
             CliModel::Order3 => ModelKind::Order3,

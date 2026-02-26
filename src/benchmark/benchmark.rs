@@ -35,6 +35,7 @@ use crate::{compress::compress, decompress::decompress, model::ModelKind};
 /// All models that the benchmark exercises.
 const ALL_MODELS: &[(ModelKind, &str)] = &[
     (ModelKind::Order0, "order-0"),
+    (ModelKind::Order0Adaptive, "order-0-adaptive"),
     (ModelKind::Order1, "order-1"),
     (ModelKind::Order2, "order-2"),
     (ModelKind::Order3, "order-3"),
