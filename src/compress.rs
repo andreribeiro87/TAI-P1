@@ -18,7 +18,8 @@ use arithmetic_coding::Encoder;
 use bitstream_io::{BigEndian, BitWrite, BitWriter};
 
 use crate::header::{HEADER_MIN_SIZE, HEADER_ORDER0_SIZE, Header};
-use crate::model::order0::r#static::{DynModel, ModelKind};
+
+use crate::model::{DynModel, ModelKind};
 
 /// Compresses `data` with the selected probability model and returns the
 /// compressed bytes.

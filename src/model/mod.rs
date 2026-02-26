@@ -25,7 +25,11 @@
 
 pub mod markov;
 
-pub use markov::{Order1Model, Order2Model, Order3Model};
+pub mod order0;
+
+use markov::{Order1Model, Order2Model, Order3Model};
+
+use order0::r#static::Order0Model;
 
 use std::ops::Range;
 
@@ -37,106 +41,6 @@ use arithmetic_coding::Model;
 /// range above `2^16`; this cap of `2^14 = 16 384` leaves comfortable
 /// headroom for 257 probability slots while still fitting in a `u32`.
 pub const MAX_DENOM: u32 = 1 << 14;
-
-/// Number of coding slots: one per possible byte value plus one EOF sentinel.
-const NUM_SLOTS: usize = 257;
-
-// ── Order-0 static model ──────────────────────────────────────────────────────
-
-/// Static order-0 byte model (global frequency histogram).
-///
-/// The frequency table is built in a single pass over the input, then fixed
-/// for the entire encoding or decoding session.  Because no state changes
-/// during coding, the table must be stored verbatim in the compressed-file
-/// header so the decoder can reconstruct the identical distribution.
-///
-/// Every byte symbol receives at least frequency 1 (Laplace smoothing) to
-/// ensure a non-zero probability range.  The EOF sentinel also receives
-/// frequency 1.
-///
-/// Build the shared table with [`Order0Model::build_frequencies`], embed it in
-/// the header, and construct the model for both sides with [`Order0Model::new`].
-pub struct Order0Model {
-    cumul: [u32; NUM_SLOTS + 1],
-}
-
-impl Order0Model {
-    /// Scans `data` and returns a scaled 256-entry frequency table.
-    ///
-    /// The table is suitable for storing in the compressed-file header and for
-    /// passing to [`Order0Model::new`].  Every symbol receives at least 1 count
-    /// (Laplace smoothing).  If the raw total would exceed [`MAX_DENOM`] the
-    /// counts are scaled down proportionally while preserving the minimum of 1.
-    pub fn build_frequencies(data: &[u8]) -> [u32; 256] {
-        let mut freq = [1u32; 256];
-        for &byte in data {
-            freq[byte as usize] += 1;
-        }
-
-        let total: u64 = freq.iter().map(|&f| f as u64).sum::<u64>() + 1; // +1 for EOF
-        if total > MAX_DENOM as u64 {
-            let scale = (total / MAX_DENOM as u64) + 1;
-            for f in freq.iter_mut() {
-                *f = ((*f as u64) / scale).max(1) as u32;
-            }
-        }
-
-        freq
-    }
-
-    /// Constructs the model from a pre-built 256-entry frequency table.
-    ///
-    /// The EOF sentinel is implicitly assigned frequency 1.  Use this
-    /// constructor for both the encoder (after calling [`build_frequencies`])
-    /// and the decoder (after reading the table from the header).
-    ///
-    /// [`build_frequencies`]: Order0Model::build_frequencies
-    pub fn new(freq: &[u32; 256]) -> Self {
-        let mut slots = [0u32; NUM_SLOTS];
-        for i in 0..256 {
-            slots[i] = freq[i].max(1);
-        }
-        slots[256] = 1; // EOF sentinel
-
-        let mut cumul = [0u32; NUM_SLOTS + 1];
-        for i in 0..NUM_SLOTS {
-            cumul[i + 1] = cumul[i] + slots[i];
-        }
-
-        Self { cumul }
-    }
-}
-
-impl Model for Order0Model {
-    type B = u32;
-    type Symbol = u8;
-    type ValueError = std::convert::Infallible;
-
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let idx = symbol.map_or(256, |&b| b as usize);
-        Ok(self.cumul[idx]..self.cumul[idx + 1])
-    }
-
-    fn symbol(&self, value: u32) -> Option<u8> {
-        let idx = self
-            .cumul
-            .partition_point(|&c| c <= value)
-            .saturating_sub(1);
-        if idx >= 256 { None } else { Some(idx as u8) }
-    }
-
-    fn max_denominator(&self) -> u32 {
-        self.cumul[NUM_SLOTS]
-    }
-
-    fn denominator(&self) -> u32 {
-        self.cumul[NUM_SLOTS]
-    }
-
-    fn update(&mut self, _symbol: Option<&u8>) {
-        // Static model: probabilities are fixed after construction.
-    }
-}
 
 // ── Model selector ────────────────────────────────────────────────────────────
 
