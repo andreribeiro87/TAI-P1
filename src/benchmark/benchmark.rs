@@ -1,296 +1,183 @@
+//! Benchmark harness: run every model against every data file, record
+//! compression metrics, persist them to CSV, and render PNG bar charts.
+//!
+//! ## Entry points
+//!
+//! | Function              | Purpose                                            |
+//! |-----------------------|----------------------------------------------------|
+//! | [`run_benchmarks`]    | Compress + decompress every (model × file) pair    |
+//! | [`write_csv`]         | Serialise results to a CSV file                    |
+//! | [`generate_plots`]    | Render one grouped-bar PNG per metric              |
+//!
+//! ## Metrics recorded
+//!
+//! | Field            | Description                                        |
+//! |------------------|----------------------------------------------------|
+//! | `ratio`          | original / compressed (higher = better)            |
+//! | `bits_per_byte`  | compressed bits per original byte (lower = better) |
+//! | `compress_secs`  | wall-clock compression time in seconds             |
+//! | `decompress_secs`| wall-clock decompression time in seconds           |
+//! | `lossless`       | whether recovered bytes equal the original         |
+
 use std::{
+    collections::{HashMap, HashSet},
     fs,
-    io::{BufReader, Cursor, Write},
-    ops::Range,
     path::{Path, PathBuf},
     time::Instant,
 };
 
-use arcode::{ArithmeticDecoder, ArithmeticEncoder, EOFKind, Model as ArcodeModel};
-use bitbit::{BitReader as BitBitReader, BitWriter as BitBitWriter, MSB};
-
-use arithmetic_coding::{Decoder as AcDecoder, Encoder as AcEncoder, Model as AcModel};
-use bitstream_io::{BigEndian, BitReader as BsReader, BitWrite, BitWriter as BsWriter};
-
-use simple_arithmetic_coding::{decode_routine, encode_routine};
-
 use plotters::prelude::*;
 
+use crate::{compress::compress, decompress::decompress, model::ModelKind};
+
+// ── Constants ─────────────────────────────────────────────────────────────────
+
+/// All models that the benchmark exercises.
+const ALL_MODELS: &[(ModelKind, &str)] = &[
+    (ModelKind::Order0, "order-0"),
+    (ModelKind::Order1, "order-1"),
+    (ModelKind::Order2, "order-2"),
+    (ModelKind::Order3, "order-3"),
+];
+
+/// File names (relative to `data_dir`) that the benchmark targets.
+const DEFAULT_FILES: &[&str] = &["A", "B", "C", "D", "E", "F", "G", "H"];
+
+/// Colour palette — one entry per model, in the same order as [`ALL_MODELS`].
+const PALETTE: &[RGBColor] = &[
+    RGBColor(70, 130, 180), // steel-blue   – order-0
+    RGBColor(255, 165, 0),  // orange       – order-1
+    RGBColor(60, 179, 113), // sea-green    – order-2
+    RGBColor(220, 20, 60),  // crimson      – order-3
+];
+
+// ── Public data type ──────────────────────────────────────────────────────────
+
+/// One row of benchmark output: metrics for a single (model, file) pair.
 #[derive(Debug, Clone)]
 pub struct BenchmarkResult {
-    pub compressor: String,
-
+    /// Human-readable model name (e.g. `"order-1"`).
+    pub model: &'static str,
+    /// Name of the data file (e.g. `"A"`).
     pub file: String,
-
-    pub original_mb: f64,
-
-    pub compressed_mb: f64,
-
+    /// Original file size in bytes.
+    pub original_bytes: u64,
+    /// Compressed size in bytes.
+    pub compressed_bytes: u64,
+    /// Compression ratio: `original / compressed`.  Higher is better.
     pub ratio: f64,
-
+    /// Compressed bits per original byte.  Lower is better.
     pub bits_per_byte: f64,
-
-    pub t_comp_secs: f64,
-
-    pub t_decomp_secs: f64,
-
-    pub t_total_secs: f64,
-
+    /// Wall-clock compression time in seconds.
+    pub compress_secs: f64,
+    /// Wall-clock decompression time in seconds.
+    pub decompress_secs: f64,
+    /// `true` iff the decompressed output equals the original.
     pub lossless: bool,
 }
 
-fn arcode_encode(data: &[u8]) -> Vec<u8> {
-    const PRECISION: u64 = 42;
-    const NUM_SYMBOLS: u32 = 257; // 256 bytes + 1 EOF
+// ── run_benchmarks ────────────────────────────────────────────────────────────
 
-    let mut encoder = ArithmeticEncoder::new(PRECISION);
-    let mut model = ArcodeModel::builder()
-        .num_symbols(NUM_SYMBOLS)
-        .eof(EOFKind::End)
-        .build();
+/// Runs all enabled models against every file in `data_dir` and returns the
+/// collected metrics.
+///
+/// * If `models` is empty, all four built-in models are used ([`ALL_MODELS`]).
+/// * If `files` is empty, [`DEFAULT_FILES`] (`A`–`H`) is used.
+/// * Files missing from `data_dir` emit a warning and are skipped.
+///
+/// # Example
+///
+/// ```no_run
+/// use tai_p1::benchmark::benchmark::run_benchmarks;
+/// let results = run_benchmarks("data", &[], &[]);
+/// ```
+pub fn run_benchmarks(
+    data_dir: &str,
+    models: &[ModelKind],
+    files: &[&str],
+) -> Vec<BenchmarkResult> {
+    let model_list: Vec<(ModelKind, &'static str)> = if models.is_empty() {
+        ALL_MODELS.to_vec()
+    } else {
+        models
+            .iter()
+            .filter_map(|&k| ALL_MODELS.iter().find(|&&(mk, _)| mk == k).copied())
+            .collect()
+    };
 
-    let mut output: Vec<u8> = Vec::new();
-    let mut out_writer: BitBitWriter<_> = BitBitWriter::new(&mut output);
+    let file_list: Vec<&str> = if files.is_empty() {
+        DEFAULT_FILES.to_vec()
+    } else {
+        files.to_vec()
+    };
 
-    for &byte in data {
-        encoder
-            .encode(byte as u32, &mut model, &mut out_writer)
-            .expect("arcode encode error");
-        model.update_symbol(byte as u32);
-    }
-    // Encode EOF sentinel.
-    encoder
-        .encode(model.eof(), &mut model, &mut out_writer)
-        .expect("arcode EOF encode error");
-    encoder
-        .finish_encode(&mut out_writer)
-        .expect("arcode finish error");
-    out_writer.pad_to_byte().expect("arcode pad error");
-
-    output
-}
-
-fn arcode_decode(compressed: &[u8]) -> Vec<u8> {
-    const PRECISION: u64 = 42;
-    const NUM_SYMBOLS: u32 = 257;
-
-    let mut decoder = ArithmeticDecoder::new(PRECISION);
-    let mut model = ArcodeModel::builder()
-        .num_symbols(NUM_SYMBOLS)
-        .eof(EOFKind::End)
-        .build();
-
-    let mut output: Vec<u8> = Vec::new();
-    let mut buf_reader = BufReader::new(Cursor::new(compressed));
-    let mut input: BitBitReader<_, MSB> = BitBitReader::new(&mut buf_reader); // MSB: most-significant-bit first
-
-    while !decoder.finished() {
-        let sym = decoder
-            .decode(&mut model, &mut input)
-            .expect("arcode decode error");
-        if sym != model.eof() {
-            output.push(sym as u8);
-        }
-        model.update_symbol(sym);
-    }
-    output
-}
-
-const AC_SYMBOLS: usize = 257;
-
-const AC_MAX_DENOM: u32 = 1 << 14;
-
-#[derive(Clone, Debug)]
-struct AdaptiveByteModel {
-    freq: [u32; AC_SYMBOLS],
-    cumul: [u32; AC_SYMBOLS + 1],
-}
-
-impl AdaptiveByteModel {
-    fn new() -> Self {
-        let freq = [1u32; AC_SYMBOLS];
-        let mut cumul = [0u32; AC_SYMBOLS + 1];
-        for i in 0..AC_SYMBOLS {
-            cumul[i + 1] = cumul[i] + freq[i];
-        }
-        Self { freq, cumul }
-    }
-
-    fn rebuild_cumul(&mut self) {
-        self.cumul[0] = 0;
-        for i in 0..AC_SYMBOLS {
-            self.cumul[i + 1] = self.cumul[i] + self.freq[i];
-        }
-    }
-
-    fn rescale(&mut self) {
-        for f in self.freq.iter_mut() {
-            *f = (*f / 2).max(1);
-        }
-        self.rebuild_cumul();
-    }
-
-    fn increment(&mut self, symbol_index: usize) {
-        self.freq[symbol_index] += 1;
-        if self.cumul[AC_SYMBOLS] + 1 > AC_MAX_DENOM {
-            self.rescale();
-        } else {
-            for i in (symbol_index + 1)..=AC_SYMBOLS {
-                self.cumul[i] += 1;
-            }
-        }
-    }
-}
-
-impl AcModel for AdaptiveByteModel {
-    type B = u32;
-    type Symbol = u8;
-    type ValueError = std::convert::Infallible;
-
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let idx = symbol.map_or(AC_SYMBOLS - 1, |&b| b as usize);
-        Ok(self.cumul[idx]..self.cumul[idx + 1])
-    }
-
-    fn symbol(&self, value: u32) -> Option<u8> {
-        let idx = self
-            .cumul
-            .partition_point(|&c| c <= value)
-            .saturating_sub(1);
-        if idx >= AC_SYMBOLS - 1 {
-            None
-        } else {
-            Some(idx as u8)
-        }
-    }
-
-    fn max_denominator(&self) -> u32 {
-        AC_MAX_DENOM
-    }
-
-    fn denominator(&self) -> u32 {
-        self.cumul[AC_SYMBOLS]
-    }
-
-    fn update(&mut self, symbol: Option<&u8>) {
-        let idx = symbol.map_or(AC_SYMBOLS - 1, |&b| b as usize);
-        self.increment(idx);
-    }
-}
-
-fn arithmetic_coding_encode(data: &[u8]) -> Vec<u8> {
-    let model = AdaptiveByteModel::new();
-    let mut bitwriter = BsWriter::endian(Vec::new(), BigEndian);
-    {
-        let mut encoder = AcEncoder::new(model, &mut bitwriter);
-        encoder
-            .encode_all(data.iter().copied())
-            .expect("arithmetic-coding encode error");
-    }
-    bitwriter
-        .byte_align()
-        .expect("arithmetic-coding align error");
-    bitwriter.into_writer()
-}
-
-fn arithmetic_coding_decode(compressed: &[u8]) -> Vec<u8> {
-    let model = AdaptiveByteModel::new();
-    let bitreader = BsReader::endian(Cursor::new(compressed), BigEndian);
-    let mut decoder = AcDecoder::new(model, bitreader);
-    decoder
-        .decode_all()
-        .map(|r| r.expect("arithmetic-coding decode error"))
-        .collect()
-}
-
-fn simple_ac_encode(data: &[u8]) -> Vec<u8> {
-    let mut input = BufReader::new(data);
-    let mut output: Vec<u8> = Vec::new();
-    encode_routine(&mut input, &mut output).expect("simple-ac encode error");
-    output
-}
-
-fn simple_ac_decode(compressed: &[u8]) -> Vec<u8> {
-    let mut input = BufReader::new(compressed);
-    let mut output: Vec<u8> = Vec::new();
-    decode_routine(&mut input, &mut output).expect("simple-ac decode error");
-    output
-}
-
-type CodecFn = fn(&[u8]) -> Vec<u8>;
-
-const CODECS: &[(&str, CodecFn, CodecFn)] = &[
-    ("arcode", arcode_encode, arcode_decode),
-    (
-        "arithmetic-coding",
-        arithmetic_coding_encode,
-        arithmetic_coding_decode,
-    ),
-    (
-        "simple-arithmetic-coding",
-        simple_ac_encode,
-        simple_ac_decode,
-    ),
-];
-
-pub fn run_benchmarks() -> Vec<BenchmarkResult> {
-    let data_dir = Path::new("data");
+    let base = Path::new(data_dir);
     let mut results = Vec::new();
 
-    // Collect and sort file paths for deterministic ordering.
-    let mut entries: Vec<PathBuf> = fs::read_dir(data_dir)
-        .expect("Cannot open data/ directory")
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.is_file())
-        .collect();
-    entries.sort();
+    for (kind, model_name) in &model_list {
+        for &file_name in &file_list {
+            let path: PathBuf = base.join(file_name);
 
-    for path in &entries {
-        let data = fs::read(path).expect("Failed to read input file");
-        let file_name = path.file_name().unwrap().to_string_lossy().to_string();
+            if !path.exists() {
+                eprintln!("warning: '{}' not found, skipping", path.display());
+                continue;
+            }
 
-        println!(
-            "\n── File: {} ({:.3} MB) ───────────────────────",
-            file_name,
-            data.len() as f64 / 1_048_576.0
-        );
+            print!("  {model_name:8} × {file_name} … ");
 
-        for &(name, encode_fn, decode_fn) in CODECS {
-            print!("   [{name:<25}] compress … ");
-            std::io::stdout().flush().ok();
+            let data = match fs::read(&path) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("cannot read: {e}");
+                    continue;
+                }
+            };
+
+            let original_bytes = data.len() as u64;
 
             let t0 = Instant::now();
-            let compressed = encode_fn(&data);
-            let t_comp = t0.elapsed().as_secs_f64();
+            let compressed = match compress(&data, *kind) {
+                Ok(c) => c,
+                Err(e) => {
+                    eprintln!("compression error: {e}");
+                    continue;
+                }
+            };
+            let compress_secs = t0.elapsed().as_secs_f64();
 
-            print!("decompress … ");
-            std::io::stdout().flush().ok();
-            let t1 = Instant::now();
-            let decompressed = decode_fn(&compressed);
-            let t_decomp = t1.elapsed().as_secs_f64();
+            let compressed_bytes = compressed.len() as u64;
+            let ratio = original_bytes as f64 / compressed_bytes as f64;
+            let bits_per_byte = (compressed_bytes as f64 * 8.0) / original_bytes as f64;
 
-            let lossless = decompressed == data;
-            let orig = data.len() as f64;
-            let comp = compressed.len() as f64;
-            let ratio = orig / comp;
-            let bpb = (comp * 8.0) / orig;
+            let t0 = Instant::now();
+            let recovered = match decompress(&compressed) {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("decompression error: {e}");
+                    continue;
+                }
+            };
+            let decompress_secs = t0.elapsed().as_secs_f64();
+
+            let lossless = recovered == data;
+            if !lossless {
+                eprintln!("ERROR: lossless check FAILED for {model_name} × {file_name}!");
+            }
 
             println!(
-                "ratio={ratio:.3}  bpb={bpb:.3}  \
-                 comp={t_comp:.3}s  decomp={t_decomp:.3}s  \
-                 lossless={lossless}"
+                "ratio={ratio:.3}  bpb={bits_per_byte:.3}  \
+                 c={compress_secs:.3}s  d={decompress_secs:.3}s  lossless={lossless}"
             );
 
             results.push(BenchmarkResult {
-                compressor: name.to_string(),
-                file: file_name.clone(),
-                original_mb: orig / 1_048_576.0,
-                compressed_mb: comp / 1_048_576.0,
+                model: model_name,
+                file: file_name.to_string(),
+                original_bytes,
+                compressed_bytes,
                 ratio,
-                bits_per_byte: bpb,
-                t_comp_secs: t_comp,
-                t_decomp_secs: t_decomp,
-                t_total_secs: t_comp + t_decomp,
+                bits_per_byte,
+                compress_secs,
+                decompress_secs,
                 lossless,
             });
         }
@@ -299,162 +186,292 @@ pub fn run_benchmarks() -> Vec<BenchmarkResult> {
     results
 }
 
-pub fn write_csv(results: &[BenchmarkResult], path: &str) {
-    let header = "Compressor,File,Original (MB),Compressed (MB),\
-                  Ratio,bits/byte,t_comp (s),t_decomp (s),t_total (s),Lossless\n";
+// ── write_csv ─────────────────────────────────────────────────────────────────
 
-    let mut buf = String::from(header);
+/// Serialises benchmark results to a CSV file at `path`.
+///
+/// Columns: `Model, File, Original (MB), Compressed (MB), Ratio, bits/byte,
+/// t_comp (s), t_decomp (s), t_total (s), Lossless`
+pub fn write_csv(results: &[BenchmarkResult], path: &str) {
+    let mut out = String::from(
+        "Model,File,Original (MB),Compressed (MB),Ratio,bits/byte,\
+         t_comp (s),t_decomp (s),t_total (s),Lossless\n",
+    );
     for r in results {
-        buf.push_str(&format!(
+        out.push_str(&format!(
             "{},{},{:.4},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{}\n",
-            r.compressor,
+            r.model,
             r.file,
-            r.original_mb,
-            r.compressed_mb,
+            r.original_bytes as f64 / 1_048_576.0,
+            r.compressed_bytes as f64 / 1_048_576.0,
             r.ratio,
             r.bits_per_byte,
-            r.t_comp_secs,
-            r.t_decomp_secs,
-            r.t_total_secs,
+            r.compress_secs,
+            r.decompress_secs,
+            r.compress_secs + r.decompress_secs,
             r.lossless,
         ));
     }
-
-    fs::write(path, buf).expect("Failed to write CSV");
-    println!("\nCSV  -> {path}");
+    fs::write(path, &out)
+        .unwrap_or_else(|e| eprintln!("warning: cannot write CSV to '{path}': {e}"));
+    println!("Results saved → {path}");
 }
 
-const PALETTE: [RGBColor; 3] = [
-    RGBColor(31, 119, 180), // blue
-    RGBColor(255, 127, 14), // orange
-    RGBColor(44, 160, 44),  // green
-];
+// ── generate_plots ────────────────────────────────────────────────────────────
 
-fn draw_grouped_bar<F>(
+/// Generates five grouped-bar PNG charts — one per metric — inside
+/// `output_dir` (created automatically if it does not exist).
+///
+/// | File                      | Metric                      |
+/// |---------------------------|-----------------------------|
+/// | `compression_ratio.png`   | Compression ratio           |
+/// | `bits_per_byte.png`       | Bits per byte               |
+/// | `compression_time.png`    | Compression time (s)        |
+/// | `decompression_time.png`  | Decompression time (s)      |
+/// | `total_time.png`          | Total time (comp + decomp)  |
+pub fn generate_plots(results: &[BenchmarkResult], output_dir: &str) {
+    fs::create_dir_all(output_dir)
+        .unwrap_or_else(|e| eprintln!("warning: cannot create '{output_dir}': {e}"));
+
+    let models = unique_ordered(results.iter().map(|r| r.model));
+    let files = unique_ordered(results.iter().map(|r| r.file.as_str()));
+
+    plot_metric(
+        results,
+        &models,
+        &files,
+        output_dir,
+        "compression_ratio.png",
+        "Compression Ratio  (higher → better)",
+        "Ratio (×)",
+        |r| r.ratio,
+    );
+    plot_metric(
+        results,
+        &models,
+        &files,
+        output_dir,
+        "bits_per_byte.png",
+        "Bits per Byte  (lower → better)",
+        "bits / byte",
+        |r| r.bits_per_byte,
+    );
+    plot_metric(
+        results,
+        &models,
+        &files,
+        output_dir,
+        "compression_time.png",
+        "Compression Time  (lower → better)",
+        "seconds",
+        |r| r.compress_secs,
+    );
+    plot_metric(
+        results,
+        &models,
+        &files,
+        output_dir,
+        "decompression_time.png",
+        "Decompression Time  (lower → better)",
+        "seconds",
+        |r| r.decompress_secs,
+    );
+    plot_metric(
+        results,
+        &models,
+        &files,
+        output_dir,
+        "total_time.png",
+        "Total Time – compress + decompress  (lower → better)",
+        "seconds",
+        |r| r.compress_secs + r.decompress_secs,
+    );
+}
+
+// ── Internal helpers ──────────────────────────────────────────────────────────
+
+/// Returns the items of `iter` deduplicated while preserving first-seen order.
+fn unique_ordered<'a>(iter: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for s in iter {
+        if seen.insert(s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+/// Renders a grouped-bar chart for a single metric.
+///
+/// X axis: file names.  Within each file group there is one bar per model,
+/// coloured by [`PALETTE`].  The chart is written as a 1200 × 640 PNG.
+fn plot_metric<F>(
     results: &[BenchmarkResult],
+    models: &[&str],
+    files: &[&str],
+    output_dir: &str,
+    filename: &str,
     title: &str,
     y_label: &str,
-    file_names: &[String],
-    codec_names: &[String],
-    value_of: F,
-    out_path: &str,
+    value_fn: F,
 ) where
     F: Fn(&BenchmarkResult) -> f64,
 {
-    const W: u32 = 1000;
-    const H: u32 = 500;
-    const BAR_W: f64 = 0.22;
+    let path = format!("{output_dir}/{filename}");
 
-    let n_files = file_names.len();
-    let n_codecs = codec_names.len();
+    let model_idx: HashMap<&str, usize> = models.iter().enumerate().map(|(i, &m)| (m, i)).collect();
+    let file_idx: HashMap<&str, usize> = files.iter().enumerate().map(|(i, &f)| (f, i)).collect();
 
-    // Compute y-range with 15 % head-room.
-    let max_val = results.iter().map(|r| value_of(r)).fold(0.0_f64, f64::max) * 1.15;
+    let mut lookup: HashMap<(usize, usize), f64> = HashMap::new();
+    for r in results {
+        if let (Some(&mi), Some(&fi)) = (model_idx.get(r.model), file_idx.get(r.file.as_str())) {
+            lookup.insert((mi, fi), value_fn(r));
+        }
+    }
 
-    let root = BitMapBackend::new(out_path, (W, H)).into_drawing_area();
-    root.fill(&WHITE).unwrap();
+    let n_models = models.len();
+    let n_files = files.len();
+
+    // Layout: each file group = n_models bars + 1-unit gap.
+    let group_w = n_models as i32 + 1;
+    let total_w = group_w * n_files as i32;
+
+    let max_val = {
+        let raw = results.iter().map(|r| value_fn(r)).fold(0.0f64, f64::max);
+        if raw < 1e-12 { 1.0 } else { raw * 1.15 }
+    };
+
+    let root = BitMapBackend::new(&path, (1200, 640)).into_drawing_area();
+    root.fill(&WHITE).expect("fill background");
 
     let mut chart = ChartBuilder::on(&root)
-        .caption(title, ("sans-serif", 20).into_font())
-        .margin(20)
+        .caption(title, ("sans-serif", 22).into_font())
+        .margin(25)
         .x_label_area_size(50)
-        .y_label_area_size(70)
-        .build_cartesian_2d(0_f64..(n_files as f64), 0_f64..max_val)
-        .unwrap();
+        .y_label_area_size(80)
+        .build_cartesian_2d(0i32..total_w, 0.0f64..max_val)
+        .expect("build chart");
+
+    // Pre-compute which x-coordinates should display a file label (group centre).
+    let label_at: HashMap<i32, &str> = files
+        .iter()
+        .enumerate()
+        .map(|(fi, &name)| {
+            let centre = fi as i32 * group_w + (n_models as i32 - 1) / 2;
+            (centre, name)
+        })
+        .collect();
 
     chart
         .configure_mesh()
-        .x_labels(n_files)
-        .x_label_formatter(&|v| {
-            let idx = (*v - 0.5).round() as usize;
-            file_names.get(idx).cloned().unwrap_or_default()
-        })
+        .x_labels(n_files * 2 + 2)
+        .x_label_formatter(&|x| label_at.get(x).map(|s| s.to_string()).unwrap_or_default())
         .y_desc(y_label)
+        .disable_x_mesh()
         .draw()
-        .unwrap();
+        .expect("draw mesh");
 
-    for (ci, codec) in codec_names.iter().enumerate() {
-        let color = PALETTE[ci % PALETTE.len()];
-        let offset = (ci as f64 - (n_codecs as f64 - 1.0) / 2.0) * BAR_W;
+    for (mi, &model) in models.iter().enumerate() {
+        let color = PALETTE[mi % PALETTE.len()];
 
-        let bars: Vec<Rectangle<(f64, f64)>> = file_names
+        let bars: Vec<_> = files
             .iter()
             .enumerate()
-            .map(|(fi, fname)| {
-                let x = fi as f64 + 0.5 + offset;
-                let y = results
-                    .iter()
-                    .find(|r| &r.file == fname && &r.compressor == codec)
-                    .map(|r| value_of(r))
-                    .unwrap_or(0.0);
-                Rectangle::new(
-                    [(x - BAR_W / 2.0, 0.0), (x + BAR_W / 2.0, y)],
-                    color.filled(),
-                )
+            .filter_map(|(fi, _)| {
+                let val = *lookup.get(&(mi, fi))?;
+                let x0 = fi as i32 * group_w + mi as i32;
+                Some(Rectangle::new([(x0, 0.0), (x0 + 1, val)], color.filled()))
             })
             .collect();
 
         chart
             .draw_series(bars)
-            .unwrap()
-            .label(codec.as_str())
-            .legend(move |(x, y)| Rectangle::new([(x, y - 5), (x + 12, y + 5)], color.filled()));
+            .expect("draw bars")
+            .label(model)
+            .legend(move |(x, y)| Rectangle::new([(x, y - 6), (x + 18, y + 6)], color.filled()));
     }
 
     chart
         .configure_series_labels()
         .background_style(WHITE.mix(0.8))
-        .border_style(BLACK)
+        .border_style(BLACK.mix(0.5))
+        .label_font(("sans-serif", 14))
+        .position(SeriesLabelPosition::UpperRight)
         .draw()
-        .unwrap();
+        .expect("draw legend");
 
-    root.present().unwrap();
+    root.present().expect("flush bitmap");
+    println!("Plot saved  → {path}");
 }
 
-pub fn generate_plots(results: &[BenchmarkResult], plots_dir: &str) {
-    fs::create_dir_all(plots_dir).expect("Failed to create plots/ directory");
+// ── Unit tests ────────────────────────────────────────────────────────────────
 
-    let file_names: Vec<String> = unique_ordered(results.iter().map(|r| r.file.clone()));
-    let codec_names: Vec<String> = unique_ordered(results.iter().map(|r| r.compressor.clone()));
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let plots: &[(&str, &str, fn(&BenchmarkResult) -> f64)] = &[
-        (
-            "Compression Ratio  (original / compressed; higher is better)",
-            "Ratio",
-            |r| r.ratio,
-        ),
-        ("Bits per Byte  (lower is better)", "bits/byte", |r| {
-            r.bits_per_byte
-        }),
-        ("Compression Time (s)", "seconds", |r| r.t_comp_secs),
-        ("Decompression Time (s)", "seconds", |r| r.t_decomp_secs),
-        ("Total Round-Trip Time (s)", "seconds", |r| r.t_total_secs),
-    ];
-
-    let stems = [
-        "compression_ratio",
-        "bits_per_byte",
-        "compression_time",
-        "decompression_time",
-        "total_time",
-    ];
-
-    for ((title, y_label, accessor), stem) in plots.iter().zip(stems.iter()) {
-        let out_path = format!("{plots_dir}/{stem}.png");
-        draw_grouped_bar(
-            results,
-            title,
-            y_label,
-            &file_names,
-            &codec_names,
-            accessor,
-            &out_path,
-        );
-        println!("Plot  -> {out_path}");
+    fn dummy_results() -> Vec<BenchmarkResult> {
+        vec![
+            BenchmarkResult {
+                model: "order-0",
+                file: "X".into(),
+                original_bytes: 1000,
+                compressed_bytes: 800,
+                ratio: 1.25,
+                bits_per_byte: 6.4,
+                compress_secs: 0.1,
+                decompress_secs: 0.05,
+                lossless: true,
+            },
+            BenchmarkResult {
+                model: "order-1",
+                file: "X".into(),
+                original_bytes: 1000,
+                compressed_bytes: 600,
+                ratio: 1.667,
+                bits_per_byte: 4.8,
+                compress_secs: 0.2,
+                decompress_secs: 0.1,
+                lossless: true,
+            },
+        ]
     }
-}
 
-fn unique_ordered(iter: impl Iterator<Item = String>) -> Vec<String> {
-    let mut seen = std::collections::HashSet::new();
-    iter.filter(|s| seen.insert(s.clone())).collect()
+    #[test]
+    fn write_csv_produces_header_and_rows() {
+        let results = dummy_results();
+        let path = "/tmp/tai_benchmark_test.csv";
+        write_csv(&results, path);
+        let content = std::fs::read_to_string(path).unwrap();
+        assert!(content.starts_with("Model,File,"), "{content}");
+        assert!(content.contains("order-0"), "{content}");
+        assert!(content.contains("order-1"), "{content}");
+    }
+
+    #[test]
+    fn unique_ordered_deduplicates_and_preserves_order() {
+        let items = vec!["b", "a", "b", "c", "a"];
+        let result = unique_ordered(items.into_iter());
+        assert_eq!(result, vec!["b", "a", "c"]);
+    }
+
+    #[test]
+    fn generate_plots_creates_files() {
+        let results = dummy_results();
+        let dir = "/tmp/tai_plots_test";
+        generate_plots(&results, dir);
+        for name in &[
+            "compression_ratio.png",
+            "bits_per_byte.png",
+            "compression_time.png",
+            "decompression_time.png",
+            "total_time.png",
+        ] {
+            assert!(
+                std::path::Path::new(&format!("{dir}/{name}")).exists(),
+                "{name} not created"
+            );
+        }
+    }
 }

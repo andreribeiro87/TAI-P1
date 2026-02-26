@@ -1,13 +1,13 @@
-//! Compression pipeline: input bytes → Order-0 modeling → arithmetic coding.
+//! Compression pipeline: input bytes → modeling → arithmetic coding.
 //!
 //! # Pipeline
 //!
-//! 1. **Model** – [`Order0Model::build_frequencies`] counts byte frequencies
-//!    over the entire input (two-pass, static model).
-//! 2. **Header** – the scaled frequency table and original file length are
-//!    serialized into a [`Header`] and prepended to the output.
+//! 1. **Model selection** – the caller supplies a [`ModelKind`] that determines
+//!    which probability model is used.
+//! 2. **Header** – a compact [`Header`] (model kind, original size, and — only
+//!    for `Order0` — the frequency table) is prepended to the output.
 //! 3. **Encode** – [`arithmetic_coding::Encoder`] maps each byte to a
-//!    range-coded bit string using the fixed symbol probabilities.
+//!    range-coded bit stream using the model's probability distribution.
 //!
 //! Credit for the arithmetic-coding implementation:
 //! Jordan – <https://crates.io/crates/arithmetic-coding>
@@ -17,24 +17,43 @@ use std::io;
 use arithmetic_coding::Encoder;
 use bitstream_io::{BigEndian, BitWrite, BitWriter};
 
-use crate::header::{HEADER_SIZE, Header};
-use crate::model::Order0Model;
+use crate::header::{HEADER_MIN_SIZE, HEADER_ORDER0_SIZE, Header};
+use crate::model::{DynModel, ModelKind};
 
-/// Compresses `data` and returns the compressed bytes.
+/// Compresses `data` with the selected probability model and returns the
+/// compressed bytes.
 ///
-/// The result can be decompressed losslessly with [`crate::decompress::decompress`].
+/// The result is a self-contained byte string that can be decompressed
+/// losslessly with [`crate::decompress::decompress`] — no external
+/// configuration is required, as all necessary model information is embedded
+/// in the compressed-file header.
+///
+/// # Model selection
+///
+/// | `model_kind`       | Memory overhead | Typical use case           |
+/// |--------------------|-----------------|----------------------------|
+/// | `ModelKind::Order0`| ≈ 0 (static)    | Near-random / generic data |
+/// | `ModelKind::Order1`| ≈ 130 KB        | General-purpose (default)  |
+/// | `ModelKind::Order2`| ≈ 33 MB         | Text, source code          |
+/// | `ModelKind::Order3`| ≤ 1 GB (lazy)   | Long-range structured data |
 ///
 /// # Errors
 ///
 /// Returns an [`io::Error`] if header serialization fails (only possible on
 /// out-of-memory conditions, as all I/O is in-memory).
-pub fn compress(data: &[u8]) -> io::Result<Vec<u8>> {
-    let frequencies = Order0Model::build_frequencies(data);
-    // print the frequency table for debugging:
-    // Map to the original representation of the byte
-    let header = Header::new(data.len() as u64, frequencies);
+pub fn compress(data: &[u8], model_kind: ModelKind) -> io::Result<Vec<u8>> {
+    let (model, opt_freq) = DynModel::for_compress(model_kind, data);
 
-    let model = Order0Model::new(&frequencies);
+    let header = match opt_freq {
+        Some(freq) => Header::new_order0(data.len() as u64, freq),
+        None => Header::new_adaptive(model_kind, data.len() as u64),
+    };
+
+    let header_reserve = match model_kind {
+        ModelKind::Order0 => HEADER_ORDER0_SIZE,
+        _ => HEADER_MIN_SIZE,
+    };
+
     let mut bitwriter = BitWriter::endian(Vec::new(), BigEndian);
     {
         let mut encoder = Encoder::new(model, &mut bitwriter);
@@ -47,7 +66,7 @@ pub fn compress(data: &[u8]) -> io::Result<Vec<u8>> {
         .expect("in-memory byte-align should never fail");
     let payload = bitwriter.into_writer();
 
-    let mut output = Vec::with_capacity(HEADER_SIZE + payload.len());
+    let mut output = Vec::with_capacity(header_reserve + payload.len());
     header.write_to(&mut output)?;
     output.extend_from_slice(&payload);
     Ok(output)
@@ -58,35 +77,89 @@ mod tests {
     use super::*;
     use crate::decompress::decompress;
 
+    fn round_trip(data: &[u8], kind: ModelKind) {
+        let compressed = compress(data, kind).unwrap();
+        let recovered = decompress(&compressed).unwrap();
+        assert_eq!(recovered, data, "round-trip failed for model {:?}", kind);
+    }
+
     #[test]
-    fn compress_produces_valid_header() {
-        let data = b"hello world";
-        let compressed = compress(data).unwrap();
-        assert!(compressed.len() >= HEADER_SIZE);
+    fn order0_produces_valid_magic() {
+        let compressed = compress(b"hello world", ModelKind::Order0).unwrap();
         assert_eq!(&compressed[..4], b"TAI1");
+        assert_eq!(compressed[4], ModelKind::Order0 as u8);
     }
 
     #[test]
-    fn compress_decompress_round_trip() {
-        let data = b"the quick brown fox jumps over the lazy dog";
-        let compressed = compress(data).unwrap();
-        let recovered = decompress(&compressed).unwrap();
-        assert_eq!(recovered, data);
+    fn order1_produces_valid_magic() {
+        let compressed = compress(b"hello world", ModelKind::Order1).unwrap();
+        assert_eq!(&compressed[..4], b"TAI1");
+        assert_eq!(compressed[4], ModelKind::Order1 as u8);
     }
 
     #[test]
-    fn compress_decompress_all_byte_values() {
+    fn order0_round_trip() {
+        round_trip(
+            b"the quick brown fox jumps over the lazy dog",
+            ModelKind::Order0,
+        );
+    }
+
+    #[test]
+    fn order1_round_trip() {
+        round_trip(
+            b"the quick brown fox jumps over the lazy dog",
+            ModelKind::Order1,
+        );
+    }
+
+    #[test]
+    fn order2_round_trip() {
+        round_trip(
+            b"the quick brown fox jumps over the lazy dog",
+            ModelKind::Order2,
+        );
+    }
+
+    #[test]
+    fn order3_round_trip() {
+        round_trip(
+            b"the quick brown fox jumps over the lazy dog",
+            ModelKind::Order3,
+        );
+    }
+
+    #[test]
+    fn all_byte_values_round_trip_order0() {
         let data: Vec<u8> = (0u8..=255).collect();
-        let compressed = compress(&data).unwrap();
-        let recovered = decompress(&compressed).unwrap();
-        assert_eq!(recovered, data);
+        round_trip(&data, ModelKind::Order0);
     }
 
     #[test]
-    fn compress_empty_input() {
-        let data: &[u8] = &[];
-        let compressed = compress(data).unwrap();
-        let recovered = decompress(&compressed).unwrap();
-        assert_eq!(recovered, data);
+    fn all_byte_values_round_trip_order1() {
+        let data: Vec<u8> = (0u8..=255).collect();
+        round_trip(&data, ModelKind::Order1);
+    }
+
+    #[test]
+    fn all_byte_values_round_trip_order2() {
+        let data: Vec<u8> = (0u8..=255).collect();
+        round_trip(&data, ModelKind::Order2);
+    }
+
+    #[test]
+    fn empty_input_round_trip_order1() {
+        round_trip(&[], ModelKind::Order1);
+    }
+
+    #[test]
+    fn empty_input_round_trip_order0() {
+        round_trip(&[], ModelKind::Order0);
+    }
+
+    #[test]
+    fn repetitive_data_round_trip_order1() {
+        let data: Vec<u8> = b"aaaaaaaaaaaaaaaaaaaabbbbbbbbbbbbbbbb".to_vec();
+        round_trip(&data, ModelKind::Order1);
     }
 }

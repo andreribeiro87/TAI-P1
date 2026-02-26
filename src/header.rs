@@ -1,42 +1,70 @@
 //! Compressed-file header serialization and deserialization.
 //!
 //! The header is written at the beginning of every `.tai` compressed file and
-//! contains the information required by the decompressor to reconstruct the
-//! exact same [`Order0Model`] that was used during compression.
+//! contains enough information for the decompressor to reconstruct the exact
+//! model and output-length expected by the encoder.
 //!
-//! ## Binary layout (1036 bytes total)
+//! ## Binary layout
 //!
-//! | Offset | Size | Field          | Description                            |
-//! |--------|------|----------------|----------------------------------------|
-//! | 0      | 4    | magic          | ASCII `TAI1`                           |
-//! | 4      | 8    | original_size  | Original file length in bytes (LE u64) |
-//! | 12     | 1024 | frequencies    | 256 × u32 LE scaled symbol counts      |
+//! | Offset | Size | Field          | Description                                     |
+//! |--------|------|----------------|-------------------------------------------------|
+//! | 0      | 4    | magic          | ASCII `TAI1`                                    |
+//! | 4      | 1    | model_kind     | Model selector byte (see [`ModelKind`])         |
+//! | 5      | 8    | original_size  | Original file length in bytes (LE u64)          |
+//! | 13     | 1024 | frequencies    | 256 × u32 LE — **only present for `Order0`**   |
 //!
-//! [`Order0Model`]: crate::model::Order0Model
+//! Total header size:
+//! - **13 bytes** for adaptive models (Order1 / Order2 / Order3).
+//! - **1037 bytes** for the static Order0 model.
 
 use std::io::{self, Read, Write};
+
+use crate::model::ModelKind;
 
 /// Magic bytes that identify a TAI compressed file.
 pub const MAGIC: &[u8; 4] = b"TAI1";
 
-/// Total serialized size of the header in bytes.
-pub const HEADER_SIZE: usize = 4 + 8 + 256 * 4;
+/// Minimum header size in bytes (magic + model_kind + original_size).
+///
+/// Adaptive models (Order1, Order2, Order3) produce headers of exactly this
+/// size.  The static Order0 model appends an additional 1024-byte frequency
+/// table, for a total of [`HEADER_ORDER0_SIZE`].
+pub const HEADER_MIN_SIZE: usize = 4 + 1 + 8;
+
+/// Header size in bytes for the static [`ModelKind::Order0`] model.
+pub const HEADER_ORDER0_SIZE: usize = HEADER_MIN_SIZE + 256 * 4;
 
 /// Metadata prepended to every compressed file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
+    /// Which probability model was used during compression.
+    pub model_kind: ModelKind,
     /// Number of bytes in the original (uncompressed) file.
     pub original_size: u64,
-    /// Scaled per-symbol frequency counts used to reconstruct the model.
-    pub frequencies: [u32; 256],
+    /// Scaled per-symbol frequency counts — `Some` only for [`ModelKind::Order0`].
+    pub frequencies: Option<[u32; 256]>,
 }
 
 impl Header {
-    /// Creates a new header.
-    pub fn new(original_size: u64, frequencies: [u32; 256]) -> Self {
+    /// Creates a header for an adaptive Markov model (no frequency table).
+    pub fn new_adaptive(model_kind: ModelKind, original_size: u64) -> Self {
+        debug_assert!(
+            model_kind != ModelKind::Order0,
+            "use Header::new_order0 for the static model"
+        );
         Self {
+            model_kind,
             original_size,
-            frequencies,
+            frequencies: None,
+        }
+    }
+
+    /// Creates a header for the static Order0 model with its frequency table.
+    pub fn new_order0(original_size: u64, frequencies: [u32; 256]) -> Self {
+        Self {
+            model_kind: ModelKind::Order0,
+            original_size,
+            frequencies: Some(frequencies),
         }
     }
 
@@ -47,9 +75,12 @@ impl Header {
     /// Returns an [`io::Error`] if the underlying write fails.
     pub fn write_to<W: Write>(&self, writer: &mut W) -> io::Result<()> {
         writer.write_all(MAGIC)?;
+        writer.write_all(&[self.model_kind as u8])?;
         writer.write_all(&self.original_size.to_le_bytes())?;
-        for &f in &self.frequencies {
-            writer.write_all(&f.to_le_bytes())?;
+        if let Some(freq) = &self.frequencies {
+            for &f in freq {
+                writer.write_all(&f.to_le_bytes())?;
+            }
         }
         Ok(())
     }
@@ -58,8 +89,10 @@ impl Header {
     ///
     /// # Errors
     ///
-    /// Returns an [`io::Error`] if the underlying read fails or the magic
-    /// bytes do not match [`MAGIC`].
+    /// Returns an [`io::Error`] if:
+    /// - the magic bytes do not match [`MAGIC`],
+    /// - the model-kind byte is unrecognised,
+    /// - or the underlying read fails.
     pub fn read_from<R: Read>(reader: &mut R) -> io::Result<Self> {
         let mut magic = [0u8; 4];
         reader.read_exact(&mut magic)?;
@@ -70,18 +103,28 @@ impl Header {
             ));
         }
 
+        let mut kind_buf = [0u8; 1];
+        reader.read_exact(&mut kind_buf)?;
+        let model_kind = ModelKind::try_from(kind_buf[0])?;
+
         let mut size_buf = [0u8; 8];
         reader.read_exact(&mut size_buf)?;
         let original_size = u64::from_le_bytes(size_buf);
 
-        let mut frequencies = [0u32; 256];
-        for f in frequencies.iter_mut() {
-            let mut buf = [0u8; 4];
-            reader.read_exact(&mut buf)?;
-            *f = u32::from_le_bytes(buf);
-        }
+        let frequencies = if model_kind == ModelKind::Order0 {
+            let mut freq = [0u32; 256];
+            for f in freq.iter_mut() {
+                let mut buf = [0u8; 4];
+                reader.read_exact(&mut buf)?;
+                *f = u32::from_le_bytes(buf);
+            }
+            Some(freq)
+        } else {
+            None
+        };
 
         Ok(Self {
+            model_kind,
             original_size,
             frequencies,
         })
@@ -93,15 +136,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn round_trip_serialization() {
+    fn order0_round_trip_serialization() {
         let mut freq = [1u32; 256];
         freq[65] = 100;
         freq[66] = 200;
-        let original = Header::new(123_456_789, freq);
+        let original = Header::new_order0(123_456_789, freq);
 
         let mut buf: Vec<u8> = Vec::new();
         original.write_to(&mut buf).unwrap();
-        assert_eq!(buf.len(), HEADER_SIZE);
+        assert_eq!(buf.len(), HEADER_ORDER0_SIZE);
+        assert_eq!(&buf[..4], b"TAI1");
 
         let mut cursor = std::io::Cursor::new(&buf);
         let decoded = Header::read_from(&mut cursor).unwrap();
@@ -109,8 +153,33 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_round_trip_serialization() {
+        for kind in [ModelKind::Order1, ModelKind::Order2, ModelKind::Order3] {
+            let original = Header::new_adaptive(kind, 42_000);
+            let mut buf: Vec<u8> = Vec::new();
+            original.write_to(&mut buf).unwrap();
+            assert_eq!(buf.len(), HEADER_MIN_SIZE);
+            assert_eq!(&buf[..4], b"TAI1");
+
+            let mut cursor = std::io::Cursor::new(&buf);
+            let decoded = Header::read_from(&mut cursor).unwrap();
+            assert_eq!(original, decoded);
+        }
+    }
+
+    #[test]
     fn bad_magic_returns_error() {
-        let bad = b"XXXX\x00\x00\x00\x00\x00\x00\x00\x00";
+        let bad = b"XXXX\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+        let mut cursor = std::io::Cursor::new(bad);
+        assert!(Header::read_from(&mut cursor).is_err());
+    }
+
+    #[test]
+    fn unknown_model_kind_returns_error() {
+        // TAI1 + 0xFF (bad kind) + 8 zero bytes for size
+        let mut bad = b"TAI1".to_vec();
+        bad.push(0xFF);
+        bad.extend_from_slice(&[0u8; 8]);
         let mut cursor = std::io::Cursor::new(bad);
         assert!(Header::read_from(&mut cursor).is_err());
     }
