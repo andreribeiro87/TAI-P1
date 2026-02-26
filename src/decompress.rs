@@ -24,7 +24,7 @@ use arithmetic_coding::Decoder;
 use bitstream_io::{BigEndian, BitReader};
 
 use crate::header::Header;
-use crate::model::DynModel;
+use crate::model::order0::r#static::DynModel;
 
 /// Decompresses the output of [`crate::compress::compress`] and returns the
 /// original bytes.
