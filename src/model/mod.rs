@@ -78,13 +78,14 @@ pub enum ModelKind {
 }
 
 impl ModelKind {
-    const LABELS: [&'static str; 6] = [
+    const LABELS: [&'static str; 7] = [
         "order-0 (static histogram)",            // 0
         "order-1 (adaptive Markov)",             // 1
         "order-2 (adaptive Markov)",             // 2
         "order-3 (adaptive Markov, lazy)",       // 3
         "order-0 (adaptive with uniform prior)", // 4
-        "ppm-lite (blended orders 0–4)",         // 5
+        "ppm-lite (blended orders 0-4)",         // 5
+        "ppmz (PPM C with SEE)",                 // 6
     ];
 
     pub fn label(self) -> &'static str {
