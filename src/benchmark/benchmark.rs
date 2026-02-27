@@ -39,6 +39,7 @@ const ALL_MODELS: &[(ModelKind, &str)] = &[
     (ModelKind::Order1, "order-1"),
     (ModelKind::Order2, "order-2"),
     (ModelKind::Order3, "order-3"),
+    (ModelKind::PpmLite, "ppm-lite"),
 ];
 
 /// File names (relative to `data_dir`) that the benchmark targets.
@@ -50,6 +51,7 @@ const PALETTE: &[RGBColor] = &[
     RGBColor(255, 165, 0),  // orange       – order-1
     RGBColor(60, 179, 113), // sea-green    – order-2
     RGBColor(220, 20, 60),  // crimson      – order-3
+    RGBColor(23, 190, 207),  // teal         – ppm-lite
 ];
 
 // ── Public data type ──────────────────────────────────────────────────────────

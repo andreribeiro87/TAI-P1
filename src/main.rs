@@ -20,6 +20,8 @@ enum CliModel {
     Order2,
     /// Adaptive order-3 Markov / 4-gram context (≤ 1 GB RAM, lazy table).
     Order3,
+    /// PPM-lite with blended orders 0–4 (≤ 1 GB RAM, lazy tables).
+    PpmLite,
 }
 
 impl From<CliModel> for ModelKind {
@@ -30,6 +32,7 @@ impl From<CliModel> for ModelKind {
             CliModel::Order1 => ModelKind::Order1,
             CliModel::Order2 => ModelKind::Order2,
             CliModel::Order3 => ModelKind::Order3,
+            CliModel::PpmLite => ModelKind::PpmLite,
         }
     }
 }

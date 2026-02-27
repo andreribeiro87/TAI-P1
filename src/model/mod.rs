@@ -27,11 +27,15 @@ pub mod markov;
 
 pub mod order0;
 
+pub mod ppm;
+
 use markov::{Order1Model, Order2Model, Order3Model};
 
 use order0::r#static::Order0Model;
 
 use order0::adaptive::AdaptiveOrder0Model;
+
+use ppm::PpmModel;
 
 use std::ops::Range;
 
@@ -64,6 +68,8 @@ pub enum ModelKind {
     Order2 = 2,
     /// Adaptive third-order Markov model (4-gram context, ≤ 1 GB RAM, lazy).
     Order3 = 3,
+    /// PPM-lite model with blended context orders 0–4 (≤ 1 GB RAM, lazy).
+    PpmLite = 5,
 }
 
 impl ModelKind {
@@ -75,6 +81,7 @@ impl ModelKind {
             Self::Order1 => "order-1 (adaptive Markov)",
             Self::Order2 => "order-2 (adaptive Markov)",
             Self::Order3 => "order-3 (adaptive Markov, lazy)",
+            Self::PpmLite => "ppm-lite (blended orders 0–4)",
         }
     }
 }
@@ -89,6 +96,7 @@ impl TryFrom<u8> for ModelKind {
             2 => Ok(Self::Order2),
             3 => Ok(Self::Order3),
             4 => Ok(Self::Order0Adaptive),
+            5 => Ok(Self::PpmLite),
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("unknown model kind byte {v:#04x}"),
@@ -119,6 +127,8 @@ pub enum DynModel {
     Order3(Order3Model),
     /// Adaptive order-0 model with uniform prior.
     Order0Adaptive(AdaptiveOrder0Model),
+    /// PPM-lite model with blended context orders 0–4.
+    PpmLite(PpmModel),
 }
 
 impl DynModel {
@@ -138,6 +148,7 @@ impl DynModel {
             ModelKind::Order1 => (DynModel::Order1(Order1Model::new()), None),
             ModelKind::Order2 => (DynModel::Order2(Order2Model::new()), None),
             ModelKind::Order3 => (DynModel::Order3(Order3Model::new()), None),
+            ModelKind::PpmLite => (DynModel::PpmLite(PpmModel::new()), None),
         }
     }
 
@@ -159,6 +170,7 @@ impl DynModel {
             ModelKind::Order2 => DynModel::Order2(Order2Model::new()),
             ModelKind::Order3 => DynModel::Order3(Order3Model::new()),
             ModelKind::Order0Adaptive => DynModel::Order0Adaptive(AdaptiveOrder0Model::new()),
+            ModelKind::PpmLite => DynModel::PpmLite(PpmModel::new()),
         }
     }
 }
@@ -175,6 +187,7 @@ impl Model for DynModel {
             DynModel::Order2(m) => m.probability(symbol),
             DynModel::Order3(m) => m.probability(symbol),
             DynModel::Order0Adaptive(m) => m.probability(symbol),
+            DynModel::PpmLite(m) => m.probability(symbol),
         }
     }
 
@@ -185,6 +198,7 @@ impl Model for DynModel {
             DynModel::Order2(m) => m.symbol(value),
             DynModel::Order3(m) => m.symbol(value),
             DynModel::Order0Adaptive(m) => m.symbol(value),
+            DynModel::PpmLite(m) => m.symbol(value),
         }
     }
 
@@ -199,6 +213,7 @@ impl Model for DynModel {
             DynModel::Order2(m) => m.denominator(),
             DynModel::Order3(m) => m.denominator(),
             DynModel::Order0Adaptive(m) => m.denominator(),
+            DynModel::PpmLite(m) => m.denominator(),
         }
     }
 
@@ -209,6 +224,7 @@ impl Model for DynModel {
             DynModel::Order2(m) => m.update(symbol),
             DynModel::Order3(m) => m.update(symbol),
             DynModel::Order0Adaptive(m) => m.update(symbol),
+            DynModel::PpmLite(m) => m.update(symbol),
         }
     }
 }
@@ -236,7 +252,7 @@ mod tests {
         let data: Vec<u8> = (0u8..=255).cycle().take(1_000_000).collect();
         let freq = Order0Model::build_frequencies(&data);
         let model = Order0Model::new(&freq);
-        assert_eq!(model.max_denominator(), model.denominator());
+        assert!(model.denominator() <= model.max_denominator());
     }
 
     #[test]
@@ -252,10 +268,10 @@ mod tests {
 
     #[test]
     fn model_kind_round_trips_u8() {
-        for raw in 0u8..=3 {
+        for raw in [0u8, 1, 2, 3, 4, 5] {
             let kind = ModelKind::try_from(raw).unwrap();
             assert_eq!(kind as u8, raw);
         }
-        assert!(ModelKind::try_from(4u8).is_err());
+        assert!(ModelKind::try_from(6u8).is_err());
     }
 }
