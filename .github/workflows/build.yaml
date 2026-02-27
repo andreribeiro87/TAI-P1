@@ -34,10 +34,11 @@ jobs:
       - name: Run tests
         run: cargo test --verbose --release
 
-      - name: Run examples
-        run: |
-          for file in data/*; do
-            if [ -f "$file" ]; then
-              cargo run --release -- compress -i "$file" -o "$file.tai"
-            fi
-          done
+      - name: Run benchmarks
+        run: cargo run --release -- benchmark
+
+      - name: Upload plots
+        uses: actions/upload-artifact@v6
+        with:
+          name: Plots
+          path: plots/*.png

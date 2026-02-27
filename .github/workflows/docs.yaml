@@ -1,0 +1,33 @@
+name: Generate docs using cargo doc and deploy to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  docs:
+    runs-on: arc-runner-set
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Set up GCC
+        run: sudo apt update && sudo apt install build-essential pkg-config libfontconfig1-dev -y
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+
+      - name: Generate documentation
+        run: cargo doc --no-deps --release
+
+      - name: Generate index.html
+        run: echo "<meta http-equiv='refresh' content='0; url=tai_p1/index.html'>" > target/doc/index.html
+
+      - name: Deploy to GitHub Pages
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./target/doc
