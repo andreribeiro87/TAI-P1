@@ -46,19 +46,24 @@ impl Order0Model {
     /// receives frequency 1.  If the resulting total would exceed [`MAX_DENOM`]
     /// the counts are scaled down proportionally, preserving the minimum of 1.
     pub fn build_frequencies(data: &[u8]) -> [u32; 256] {
-        let mut freq = [1u32; 256];
+        let mut raw = [1u64; 256];
         for &byte in data {
-            freq[byte as usize] += 1;
+            raw[byte as usize] += 1;
         }
+        let raw_total: u64 = raw.iter().sum();
 
-        let total: u64 = freq.iter().map(|&f| f as u64).sum::<u64>() + 1; // +1 for EOF slot
-        if total > MAX_DENOM as u64 {
-            let scale = (total / MAX_DENOM as u64) + 1;
-            for f in freq.iter_mut() {
-                *f = ((*f as u64) / scale).max(1) as u32;
-            }
+        // Reserve one unit per byte slot plus one for the EOF sentinel so every
+        // symbol always has a non-zero probability.  Distribute the remaining
+        // budget (MAX_DENOM - 257) proportionally using integer floor division.
+        //
+        // Each freq[i] = 1 + floor(raw[i] * budget / raw_total).
+        // Sum of all 256 ≤ 256 + budget = MAX_DENOM - 1.
+        // After adding EOF (1) in new() the total ≤ MAX_DENOM. ✓
+        let budget = (MAX_DENOM as u64) - 257;
+        let mut freq = [0u32; 256];
+        for (i, &r) in raw.iter().enumerate() {
+            freq[i] = 1 + ((r * budget) / raw_total) as u32;
         }
-
         freq
     }
 

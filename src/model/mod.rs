@@ -29,13 +29,17 @@ pub mod order0;
 
 pub mod ppm;
 
+pub mod ppmz;
+
 use markov::{Order1Model, Order2Model, Order3Model};
 
 use order0::r#static::Order0Model;
 
 use order0::adaptive::AdaptiveOrder0Model;
 
-use ppm::PpmModel;
+use ppm::{PpmModel, active_mask_from_data, freq_to_mask, mask_to_freq};
+
+use ppmz::PpmzModel;
 
 use std::ops::Range;
 
@@ -70,6 +74,8 @@ pub enum ModelKind {
     Order3 = 3,
     /// PPM-lite model with blended context orders 0–4 (≤ 1 GB RAM, lazy).
     PpmLite = 5,
+    /// PPMZ: PPM C with full exclusion and Secondary Escape Estimation (≤ 1 GB RAM, lazy).
+    PpmZ = 6,
 }
 
 impl ModelKind {
@@ -82,6 +88,7 @@ impl ModelKind {
             Self::Order2 => "order-2 (adaptive Markov)",
             Self::Order3 => "order-3 (adaptive Markov, lazy)",
             Self::PpmLite => "ppm-lite (blended orders 0–4)",
+            Self::PpmZ => "ppmz (PPM C with full exclusion + SEE, orders 0–3)",
         }
     }
 }
@@ -97,6 +104,7 @@ impl TryFrom<u8> for ModelKind {
             3 => Ok(Self::Order3),
             4 => Ok(Self::Order0Adaptive),
             5 => Ok(Self::PpmLite),
+            6 => Ok(Self::PpmZ),
             _ => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("unknown model kind byte {v:#04x}"),
@@ -129,6 +137,8 @@ pub enum DynModel {
     Order0Adaptive(AdaptiveOrder0Model),
     /// PPM-lite model with blended context orders 0–4.
     PpmLite(PpmModel),
+    /// PPMZ model: PPM C with full exclusion and SEE.
+    PpmZ(PpmzModel),
 }
 
 impl DynModel {
@@ -148,7 +158,16 @@ impl DynModel {
             ModelKind::Order1 => (DynModel::Order1(Order1Model::new()), None),
             ModelKind::Order2 => (DynModel::Order2(Order2Model::new()), None),
             ModelKind::Order3 => (DynModel::Order3(Order3Model::new()), None),
-            ModelKind::PpmLite => (DynModel::PpmLite(PpmModel::new()), None),
+            ModelKind::PpmLite => {
+                let mask = active_mask_from_data(data);
+                let freq = mask_to_freq(&mask);
+                (DynModel::PpmLite(PpmModel::new_with_active(&mask)), Some(freq))
+            }
+            ModelKind::PpmZ => {
+                let mask = active_mask_from_data(data);
+                let freq = mask_to_freq(&mask);
+                (DynModel::PpmZ(PpmzModel::new_with_active(&mask)), Some(freq))
+            }
         }
     }
 
@@ -170,7 +189,18 @@ impl DynModel {
             ModelKind::Order2 => DynModel::Order2(Order2Model::new()),
             ModelKind::Order3 => DynModel::Order3(Order3Model::new()),
             ModelKind::Order0Adaptive => DynModel::Order0Adaptive(AdaptiveOrder0Model::new()),
-            ModelKind::PpmLite => DynModel::PpmLite(PpmModel::new()),
+            ModelKind::PpmLite => {
+                let mask = freq_to_mask(
+                    frequencies.expect("PpmLite decompression requires the alphabet table"),
+                );
+                DynModel::PpmLite(PpmModel::new_with_active(&mask))
+            }
+            ModelKind::PpmZ => {
+                let mask = freq_to_mask(
+                    frequencies.expect("PpmZ decompression requires the alphabet table"),
+                );
+                DynModel::PpmZ(PpmzModel::new_with_active(&mask))
+            }
         }
     }
 }
@@ -188,6 +218,7 @@ impl Model for DynModel {
             DynModel::Order3(m) => m.probability(symbol),
             DynModel::Order0Adaptive(m) => m.probability(symbol),
             DynModel::PpmLite(m) => m.probability(symbol),
+            DynModel::PpmZ(m) => m.probability(symbol),
         }
     }
 
@@ -199,6 +230,7 @@ impl Model for DynModel {
             DynModel::Order3(m) => m.symbol(value),
             DynModel::Order0Adaptive(m) => m.symbol(value),
             DynModel::PpmLite(m) => m.symbol(value),
+            DynModel::PpmZ(m) => m.symbol(value),
         }
     }
 
@@ -214,6 +246,7 @@ impl Model for DynModel {
             DynModel::Order3(m) => m.denominator(),
             DynModel::Order0Adaptive(m) => m.denominator(),
             DynModel::PpmLite(m) => m.denominator(),
+            DynModel::PpmZ(m) => m.denominator(),
         }
     }
 
@@ -225,6 +258,7 @@ impl Model for DynModel {
             DynModel::Order3(m) => m.update(symbol),
             DynModel::Order0Adaptive(m) => m.update(symbol),
             DynModel::PpmLite(m) => m.update(symbol),
+            DynModel::PpmZ(m) => m.update(symbol),
         }
     }
 }
@@ -268,10 +302,10 @@ mod tests {
 
     #[test]
     fn model_kind_round_trips_u8() {
-        for raw in [0u8, 1, 2, 3, 4, 5] {
+        for raw in [0u8, 1, 2, 3, 4, 5, 6] {
             let kind = ModelKind::try_from(raw).unwrap();
             assert_eq!(kind as u8, raw);
         }
-        assert!(ModelKind::try_from(6u8).is_err());
+        assert!(ModelKind::try_from(7u8).is_err());
     }
 }

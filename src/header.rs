@@ -68,6 +68,19 @@ impl Header {
         }
     }
 
+    /// Creates a header for any model that stores a frequency / alphabet table.
+    pub fn new_with_freq(
+        model_kind: ModelKind,
+        original_size: u64,
+        frequencies: [u32; 256],
+    ) -> Self {
+        Self {
+            model_kind,
+            original_size,
+            frequencies: Some(frequencies),
+        }
+    }
+
     /// Serializes the header into `writer`.
     ///
     /// # Errors
@@ -111,7 +124,10 @@ impl Header {
         reader.read_exact(&mut size_buf)?;
         let original_size = u64::from_le_bytes(size_buf);
 
-        let frequencies = if model_kind == ModelKind::Order0 {
+        let frequencies = if model_kind == ModelKind::Order0
+            || model_kind == ModelKind::PpmLite
+            || model_kind == ModelKind::PpmZ
+        {
             let mut freq = [0u32; 256];
             for f in freq.iter_mut() {
                 let mut buf = [0u8; 4];

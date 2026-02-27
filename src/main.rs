@@ -22,6 +22,8 @@ enum CliModel {
     Order3,
     /// PPM-lite with blended orders 0–4 (≤ 1 GB RAM, lazy tables).
     PpmLite,
+    /// PPMZ: PPM C with full exclusion and SEE (≤ 1 GB RAM, lazy tables).
+    PpmZ,
 }
 
 impl From<CliModel> for ModelKind {
@@ -33,6 +35,7 @@ impl From<CliModel> for ModelKind {
             CliModel::Order2 => ModelKind::Order2,
             CliModel::Order3 => ModelKind::Order3,
             CliModel::PpmLite => ModelKind::PpmLite,
+            CliModel::PpmZ => ModelKind::PpmZ,
         }
     }
 }

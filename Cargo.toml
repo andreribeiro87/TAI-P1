@@ -3,6 +3,9 @@ name = "tai-p1"
 version = "0.1.0"
 edition = "2024"
 
+[profile.dev]
+opt-level = 3
+
 [dependencies]
 arcode = "0.2.4"
 arithmetic-coding = "0.4.0"

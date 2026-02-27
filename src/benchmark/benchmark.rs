@@ -40,6 +40,7 @@ const ALL_MODELS: &[(ModelKind, &str)] = &[
     (ModelKind::Order2, "order-2"),
     (ModelKind::Order3, "order-3"),
     (ModelKind::PpmLite, "ppm-lite"),
+    (ModelKind::PpmZ, "ppm-z"),
 ];
 
 /// File names (relative to `data_dir`) that the benchmark targets.
@@ -47,11 +48,13 @@ const DEFAULT_FILES: &[&str] = &["A", "B", "C", "D", "E", "F", "G", "H"];
 
 /// Colour palette — one entry per model, in the same order as [`ALL_MODELS`].
 const PALETTE: &[RGBColor] = &[
-    RGBColor(70, 130, 180), // steel-blue   – order-0
-    RGBColor(255, 165, 0),  // orange       – order-1
-    RGBColor(60, 179, 113), // sea-green    – order-2
-    RGBColor(220, 20, 60),  // crimson      – order-3
+    RGBColor(70, 130, 180),  // steel-blue   – order-0
+    RGBColor(255, 165, 0),   // orange       – order-0-adaptive
+    RGBColor(60, 179, 113),  // sea-green    – order-1
+    RGBColor(220, 20, 60),   // crimson      – order-2
+    RGBColor(148, 103, 189), // purple       – order-3
     RGBColor(23, 190, 207),  // teal         – ppm-lite
+    RGBColor(214, 39, 40),   // red          – ppm-z
 ];
 
 // ── Public data type ──────────────────────────────────────────────────────────

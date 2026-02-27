@@ -46,12 +46,12 @@ pub fn compress(data: &[u8], model_kind: ModelKind) -> io::Result<Vec<u8>> {
     let (model, opt_freq) = DynModel::for_compress(model_kind, data);
 
     let header = match opt_freq {
-        Some(freq) => Header::new_order0(data.len() as u64, freq),
+        Some(freq) => Header::new_with_freq(model_kind, data.len() as u64, freq),
         None => Header::new_adaptive(model_kind, data.len() as u64),
     };
 
     let header_reserve = match model_kind {
-        ModelKind::Order0 => HEADER_ORDER0_SIZE,
+        ModelKind::Order0 | ModelKind::PpmLite | ModelKind::PpmZ => HEADER_ORDER0_SIZE,
         _ => HEADER_MIN_SIZE,
     };
 
