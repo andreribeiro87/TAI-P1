@@ -8,15 +8,24 @@
 //!
 //! ## Available models
 //!
-//! | Model                 | Kind               | Adaptive | Context     |
-//! |-----------------------|--------------------|----------|-------------|
-//! | [`Order0Model`]       | Static histogram   | No       | None        |
-//! | [`Order1Model`]       | Markov             | Yes      | last 1 byte |
-//! | [`Order2Model`]       | Markov             | Yes      | last 2 bytes|
-//! | [`Order3Model`]       | Markov             | Yes      | last 3 bytes|
+//! | Model                    | Kind               | Adaptive | Context      |
+//! |--------------------------|--------------------|---------:|--------------|
+//! | [`Order0Model`]          | Static histogram   | No       | None         |
+//! | [`AdaptiveOrder0Model`]  | Adaptive histogram | Yes      | None         |
+//! | [`Order1Model`]          | Markov             | Yes      | last 1 byte  |
+//! | [`Order2Model`]          | Markov             | Yes      | last 2 bytes |
+//! | [`Order3Model`]          | Markov             | Yes      | last 3 bytes |
+//! | [`PpmModel`]             | PPM blend          | Yes      | orders 0–3   |
+//! | [`PpmzModel`]            | PPM C + SEE        | Yes      | orders 0–4   |
 //!
 //! Use [`DynModel`] to select a model at runtime (e.g. from a CLI argument)
 //! while keeping the encoding pipeline monomorphic.
+//!
+//! ## Adding a new model
+//!
+//! 1. Create a new module with a struct that implements [`arithmetic_coding::Model`].
+//! 2. Implement [`CompressModel`] on it.
+//! 3. Add a single entry to the [`define_models!`] invocation at the bottom of this file.
 //!
 //! ## Credit
 //!
@@ -24,25 +33,19 @@
 //! Jordan – <https://crates.io/crates/arithmetic-coding>.
 
 pub mod markov;
-
 pub mod order0;
-
 pub mod ppm;
-
 pub mod ppmz;
 
 use clap::ValueEnum;
-use markov::{Order1Model, Order2Model, Order3Model};
-
-use order0::r#static::Order0Model;
-
-use order0::adaptive::AdaptiveOrder0Model;
-
-use ppm::{PpmModel, active_mask_from_data, freq_to_mask, mask_to_freq};
-
-use ppmz::PpmzModel;
 
 use arithmetic_coding::Model;
+
+use markov::{Order1Model, Order2Model, Order3Model};
+use order0::adaptive::AdaptiveOrder0Model;
+use order0::r#static::Order0Model;
+use ppm::{PpmModel, active_mask_from_data, freq_to_mask, mask_to_freq};
+use ppmz::PpmzModel;
 
 /// Maximum allowed total frequency (denominator) shared by all models.
 ///
@@ -51,204 +54,233 @@ use arithmetic_coding::Model;
 /// headroom for 257 probability slots while still fitting in a `u32`.
 pub const MAX_DENOM: u32 = 1 << 14;
 
-// ── Model selector ────────────────────────────────────────────────────────────
+// ── CompressModel trait ───────────────────────────────────────────────────────
 
-/// Identifies which probability model was used to compress a file.
+/// Construction and metadata trait for the compress / decompress pipeline.
 ///
-/// This value is stored as a single byte in the compressed-file header so the
-/// decompressor can reconstruct the exact same model without any additional
-/// configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-#[repr(u8)]
-pub enum ModelKind {
-    /// Static order-0 histogram model. Frequency table is stored in the header.
-    Order0 = 0,
-    /// Adaptive order-0 model with a uniform prior. No header data required.
-    Order0Adaptive = 4,
-    /// Adaptive first-order Markov model (bigram context, ≈ 130 KB RAM).
-    Order1 = 1,
-    /// Adaptive second-order Markov model (trigram context, ≈ 33 MB RAM).
-    Order2 = 2,
-    /// Adaptive third-order Markov model (4-gram context, ≤ 1 GB RAM, lazy).
-    Order3 = 3,
-    /// PPM-lite model with blended context orders 0–4 (≤ 1 GB RAM, lazy).
-    PpmLite = 5,
-    /// PPMZ: PPM C with full exclusion and Secondary Escape Estimation (≤ 1 GB RAM, lazy).
-    PpmZ = 6,
-}
+/// Every concrete model usable with [`DynModel`] must implement this trait.
+/// It supplies two factory methods and a flag that controls whether a
+/// frequency table is written to the compressed-file header.
+pub trait CompressModel:
+    Model<B = u32, Symbol = u8, ValueError = std::convert::Infallible>
+{
+    /// `true` when the model stores a 256×u32 frequency / alphabet table in the header.
+    const HAS_FREQ_TABLE: bool;
 
-impl ModelKind {
-    const LABELS: [&'static str; 7] = [
-        "order-0 (static histogram)",            // 0
-        "order-1 (adaptive Markov)",             // 1
-        "order-2 (adaptive Markov)",             // 2
-        "order-3 (adaptive Markov, lazy)",       // 3
-        "order-0 (adaptive with uniform prior)", // 4
-        "ppm-lite (blended orders 0-4)",         // 5
-        "ppmz (PPM C with SEE)",                 // 6
-    ];
-
-    pub fn label(self) -> &'static str {
-        Self::LABELS[self as usize]
-    }
-}
-
-impl TryFrom<u8> for ModelKind {
-    type Error = std::io::Error;
-
-    fn try_from(v: u8) -> Result<Self, Self::Error> {
-        match v {
-            0 => Ok(Self::Order0),
-            1 => Ok(Self::Order1),
-            2 => Ok(Self::Order2),
-            3 => Ok(Self::Order3),
-            4 => Ok(Self::Order0Adaptive),
-            5 => Ok(Self::PpmLite),
-            6 => Ok(Self::PpmZ),
-            _ => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("unknown model kind byte {v:#04x}"),
-            )),
-        }
-    }
-}
-
-// ── Runtime-dispatched model wrapper ─────────────────────────────────────────
-
-/// A runtime-selected model that covers all supported model kinds.
-///
-/// `DynModel` wraps each concrete model variant and implements
-/// [`arithmetic_coding::Model`], forwarding all method calls to the active
-/// inner model.  Using an enum rather than trait objects keeps dispatch
-/// zero-cost (monomorphic) while still permitting model selection at runtime.
-///
-/// Construct the right variant with [`DynModel::for_compress`] (compression)
-/// or [`DynModel::from_header`] (decompression).
-pub enum DynModel {
-    /// Static order-0 model (two-pass, frequency table stored in header).
-    Order0(Order0Model),
-    /// Adaptive order-1 Markov model.
-    Order1(Order1Model),
-    /// Adaptive order-2 Markov model.
-    Order2(Order2Model),
-    /// Adaptive order-3 Markov model (lazy HashMap).
-    Order3(Order3Model),
-    /// Adaptive order-0 model with uniform prior.
-    Order0Adaptive(AdaptiveOrder0Model),
-    /// PPM-lite model with blended context orders 0–4.
-    PpmLite(PpmModel),
-    /// PPMZ model: PPM C with full exclusion and SEE.
-    PpmZ(PpmzModel),
-}
-
-impl DynModel {
-    /// Builds the model for compression.
+    /// Build the model at compression time.
     ///
-    /// Returns the constructed model together with an optional frequency table.
-    /// For [`ModelKind::Order0`] the table is `Some(freq)` — it must be
-    /// written to the compressed-file header.  For adaptive models it is
-    /// `None` (no header data required).
-    pub fn for_compress(kind: ModelKind, data: &[u8]) -> (Self, Option<[u32; 256]>) {
-        match kind {
-            ModelKind::Order0 => {
-                let freq = Order0Model::build_frequencies(data);
-                (DynModel::Order0(Order0Model::new_freq(&freq)), Some(freq))
+    /// Returns the model together with an optional frequency table
+    /// (`Some` when [`HAS_FREQ_TABLE`](Self::HAS_FREQ_TABLE) is `true`).
+    fn build_for_compress(data: &[u8]) -> (Self, Option<[u32; 256]>)
+    where
+        Self: Sized;
+
+    /// Reconstruct the model at decompression time from the header data.
+    fn build_from_header(frequencies: Option<&[u32; 256]>) -> Self
+    where
+        Self: Sized;
+}
+
+// ── CompressModel implementations ─────────────────────────────────────────────
+
+impl CompressModel for Order0Model {
+    const HAS_FREQ_TABLE: bool = true;
+
+    fn build_for_compress(data: &[u8]) -> (Self, Option<[u32; 256]>) {
+        let freq = Self::build_frequencies(data);
+        (Self::new_freq(&freq), Some(freq))
+    }
+
+    fn build_from_header(frequencies: Option<&[u32; 256]>) -> Self {
+        Self::new_freq(frequencies.expect("Order0 decompression requires a frequency table"))
+    }
+}
+
+macro_rules! impl_adaptive_compress_model {
+    ($($ty:ty),* $(,)?) => { $(
+        impl CompressModel for $ty {
+            const HAS_FREQ_TABLE: bool = false;
+
+            fn build_for_compress(_data: &[u8]) -> (Self, Option<[u32; 256]>) {
+                (Self::new(), None)
             }
-            ModelKind::Order0Adaptive => {
-                (DynModel::Order0Adaptive(AdaptiveOrder0Model::new()), None)
+
+            fn build_from_header(_frequencies: Option<&[u32; 256]>) -> Self {
+                Self::new()
             }
-            ModelKind::Order1 => (DynModel::Order1(Order1Model::new()), None),
-            ModelKind::Order2 => (DynModel::Order2(Order2Model::new()), None),
-            ModelKind::Order3 => (DynModel::Order3(Order3Model::new()), None),
-            ModelKind::PpmLite => {
+        }
+    )* };
+}
+
+impl_adaptive_compress_model!(AdaptiveOrder0Model, Order1Model, Order2Model, Order3Model);
+
+macro_rules! impl_ppm_compress_model {
+    ($($ty:ty => $name:expr),* $(,)?) => { $(
+        impl CompressModel for $ty {
+            const HAS_FREQ_TABLE: bool = true;
+
+            fn build_for_compress(data: &[u8]) -> (Self, Option<[u32; 256]>) {
                 let mask = active_mask_from_data(data);
                 let freq = mask_to_freq(&mask);
-                (
-                    DynModel::PpmLite(PpmModel::new_with_active(&mask)),
-                    Some(freq),
-                )
+                (Self::new_with_active(&mask), Some(freq))
             }
-            ModelKind::PpmZ => {
-                let mask = active_mask_from_data(data);
-                let freq = mask_to_freq(&mask);
-                (
-                    DynModel::PpmZ(PpmzModel::new_with_active(&mask)),
-                    Some(freq),
-                )
-            }
-        }
-    }
 
-    /// Reconstructs the model for decompression from the compressed-file header.
-    ///
-    /// For [`ModelKind::Order0`] the header's frequency table is required;
-    /// for adaptive models the model is constructed from scratch (identical
-    /// initial state as during compression).
-    ///
-    /// # Panics
-    ///
-    /// Panics if `kind` is `Order0` but `frequencies` is `None`.
-    pub fn from_header(kind: ModelKind, frequencies: Option<&[u32; 256]>) -> Self {
-        match kind {
-            ModelKind::Order0 => DynModel::Order0(Order0Model::new_freq(
-                frequencies.expect("Order0 decompression requires a frequency table"),
-            )),
-            ModelKind::Order1 => DynModel::Order1(Order1Model::new()),
-            ModelKind::Order2 => DynModel::Order2(Order2Model::new()),
-            ModelKind::Order3 => DynModel::Order3(Order3Model::new()),
-            ModelKind::Order0Adaptive => DynModel::Order0Adaptive(AdaptiveOrder0Model::new()),
-            ModelKind::PpmLite => {
+            fn build_from_header(frequencies: Option<&[u32; 256]>) -> Self {
                 let mask = freq_to_mask(
-                    frequencies.expect("PpmLite decompression requires the alphabet table"),
+                    frequencies.expect(concat!($name, " decompression requires the alphabet table")),
                 );
-                DynModel::PpmLite(PpmModel::new_with_active(&mask))
-            }
-            ModelKind::PpmZ => {
-                let mask = freq_to_mask(
-                    frequencies.expect("PpmZ decompression requires the alphabet table"),
-                );
-                DynModel::PpmZ(PpmzModel::new_with_active(&mask))
+                Self::new_with_active(&mask)
             }
         }
-    }
+    )* };
 }
 
-macro_rules! dyn_model_dispatch {
-    ($self:expr, |$m:ident| $body:expr) => {
-        match $self {
-            DynModel::Order0($m) => $body,
-            DynModel::Order1($m) => $body,
-            DynModel::Order2($m) => $body,
-            DynModel::Order3($m) => $body,
-            DynModel::Order0Adaptive($m) => $body,
-            DynModel::PpmLite($m) => $body,
-            DynModel::PpmZ($m) => $body,
+impl_ppm_compress_model!(
+    PpmModel  => "PpmLite",
+    PpmzModel => "PpmZ",
+);
+
+// ── Single-source model registry ─────────────────────────────────────────────
+
+/// Generates [`ModelKind`], [`DynModel`], and all associated boilerplate from
+/// a single table.  To add a new model, append one entry here and implement
+/// [`CompressModel`] on the concrete type above.
+macro_rules! define_models {
+    ($(
+        $(#[$meta:meta])*
+        $variant:ident = $disc:expr, $label:expr, $model_ty:ty;
+    )*) => {
+        /// Identifies which probability model was used to compress a file.
+        ///
+        /// Stored as a single byte in the compressed-file header so the
+        /// decompressor can reconstruct the exact same model.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+        #[repr(u8)]
+        pub enum ModelKind {
+            $(
+                $(#[$meta])*
+                $variant = $disc,
+            )*
+        }
+
+        impl ModelKind {
+            /// All supported model kinds, in definition order.
+            pub const ALL: &'static [ModelKind] = &[$(ModelKind::$variant),*];
+
+            /// Human-readable label for display and logging.
+            pub fn label(self) -> &'static str {
+                match self {
+                    $(ModelKind::$variant => $label,)*
+                }
+            }
+
+            /// Whether this model stores a frequency / alphabet table in the header.
+            pub fn has_freq_table(self) -> bool {
+                match self {
+                    $(ModelKind::$variant => <$model_ty as CompressModel>::HAS_FREQ_TABLE,)*
+                }
+            }
+        }
+
+        impl TryFrom<u8> for ModelKind {
+            type Error = std::io::Error;
+
+            fn try_from(v: u8) -> Result<Self, Self::Error> {
+                match v {
+                    $($disc => Ok(ModelKind::$variant),)*
+                    _ => Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("unknown model kind byte {v:#04x}"),
+                    )),
+                }
+            }
+        }
+
+        /// Runtime-selected model that wraps every concrete variant.
+        ///
+        /// Uses enum dispatch (zero-cost) rather than trait objects.
+        /// Construct via [`DynModel::for_compress`] or [`DynModel::from_header`].
+        pub enum DynModel {
+            $(
+                $(#[$meta])*
+                $variant($model_ty),
+            )*
+        }
+
+        impl DynModel {
+            /// Builds the model for compression.
+            ///
+            /// Returns the model and an optional frequency table
+            /// (to be stored in the header).
+            pub fn for_compress(kind: ModelKind, data: &[u8]) -> (Self, Option<[u32; 256]>) {
+                match kind {
+                    $(ModelKind::$variant => {
+                        let (m, f) = <$model_ty as CompressModel>::build_for_compress(data);
+                        (DynModel::$variant(m), f)
+                    })*
+                }
+            }
+
+            /// Reconstructs the model for decompression from header data.
+            ///
+            /// # Panics
+            ///
+            /// Panics when `frequencies` is `None` for a model that requires it.
+            pub fn from_header(kind: ModelKind, frequencies: Option<&[u32; 256]>) -> Self {
+                match kind {
+                    $(ModelKind::$variant => {
+                        DynModel::$variant(
+                            <$model_ty as CompressModel>::build_from_header(frequencies),
+                        )
+                    })*
+                }
+            }
+        }
+
+        impl Model for DynModel {
+            type B = u32;
+            type Symbol = u8;
+            type ValueError = std::convert::Infallible;
+
+            fn probability(
+                &self,
+                symbol: Option<&u8>,
+            ) -> Result<std::ops::Range<u32>, Self::ValueError> {
+                match self { $(DynModel::$variant(m) => m.probability(symbol),)* }
+            }
+
+            fn symbol(&self, value: u32) -> Option<u8> {
+                match self { $(DynModel::$variant(m) => m.symbol(value),)* }
+            }
+
+            fn max_denominator(&self) -> u32 {
+                MAX_DENOM
+            }
+
+            fn denominator(&self) -> u32 {
+                match self { $(DynModel::$variant(m) => m.denominator(),)* }
+            }
+
+            fn update(&mut self, symbol: Option<&u8>) {
+                match self { $(DynModel::$variant(m) => m.update(symbol),)* }
+            }
         }
     };
 }
 
-impl Model for DynModel {
-    type B = u32;
-    type Symbol = u8;
-    type ValueError = std::convert::Infallible;
-
-    fn probability(&self, symbol: Option<&u8>) -> Result<std::ops::Range<u32>, Self::ValueError> {
-        dyn_model_dispatch!(self, |m| m.probability(symbol))
-    }
-
-    fn symbol(&self, value: u32) -> Option<u8> {
-        dyn_model_dispatch!(self, |m| m.symbol(value))
-    }
-
-    fn max_denominator(&self) -> u32 {
-        MAX_DENOM
-    }
-
-    fn denominator(&self) -> u32 {
-        dyn_model_dispatch!(self, |m| m.denominator())
-    }
-
-    fn update(&mut self, symbol: Option<&u8>) {
-        dyn_model_dispatch!(self, |m| m.update(symbol))
-    }
+define_models! {
+    /// Static order-0 histogram model. Frequency table is stored in the header.
+    Order0 = 0, "order-0 (static histogram)", Order0Model;
+    /// Adaptive first-order Markov model (bigram context, ≈ 130 KB RAM).
+    Order1 = 1, "order-1 (adaptive Markov)", Order1Model;
+    /// Adaptive second-order Markov model (trigram context, ≈ 33 MB RAM).
+    Order2 = 2, "order-2 (adaptive Markov)", Order2Model;
+    /// Adaptive third-order Markov model (4-gram context, ≤ 1 GB RAM, lazy).
+    Order3 = 3, "order-3 (adaptive Markov, lazy)", Order3Model;
+    /// Adaptive order-0 model with a uniform prior. No header data required.
+    Order0Adaptive = 4, "order-0 (adaptive with uniform prior)", AdaptiveOrder0Model;
+    /// PPM-lite model with blended context orders 0–4 (≤ 1 GB RAM, lazy).
+    PpmLite = 5, "ppm-lite (blended orders 0-4)", PpmModel;
+    /// PPMZ: PPM C with full exclusion and Secondary Escape Estimation (≤ 1 GB RAM, lazy).
+    PpmZ = 6, "ppmz (PPM C with SEE)", PpmzModel;
 }

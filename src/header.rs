@@ -46,11 +46,11 @@ pub struct Header {
 }
 
 impl Header {
-    /// Creates a header for an adaptive Markov model (no frequency table).
+    /// Creates a header for an adaptive model (no frequency table).
     pub fn new_adaptive(model_kind: ModelKind, original_size: u64) -> Self {
         debug_assert!(
-            model_kind != ModelKind::Order0,
-            "use Header::new_order0 for the static model"
+            !model_kind.has_freq_table(),
+            "use Header::new_with_freq for models with frequency tables"
         );
         Self {
             model_kind,
@@ -124,10 +124,7 @@ impl Header {
         reader.read_exact(&mut size_buf)?;
         let original_size = u64::from_le_bytes(size_buf);
 
-        let frequencies = if model_kind == ModelKind::Order0
-            || model_kind == ModelKind::PpmLite
-            || model_kind == ModelKind::PpmZ
-        {
+        let frequencies = if model_kind.has_freq_table() {
             let mut freq = [0u32; 256];
             for f in freq.iter_mut() {
                 let mut buf = [0u8; 4];

@@ -50,9 +50,10 @@ pub fn compress(data: &[u8], model_kind: ModelKind) -> io::Result<Vec<u8>> {
         None => Header::new_adaptive(model_kind, data.len() as u64),
     };
 
-    let header_reserve = match model_kind {
-        ModelKind::Order0 | ModelKind::PpmLite | ModelKind::PpmZ => HEADER_ORDER0_SIZE,
-        _ => HEADER_MIN_SIZE,
+    let header_reserve = if model_kind.has_freq_table() {
+        HEADER_ORDER0_SIZE
+    } else {
+        HEADER_MIN_SIZE
     };
 
     let mut bitwriter = BitWriter::endian(Vec::new(), BigEndian);
