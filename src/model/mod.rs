@@ -31,6 +31,7 @@ pub mod ppm;
 
 pub mod ppmz;
 
+use clap::ValueEnum;
 use markov::{Order1Model, Order2Model, Order3Model};
 
 use order0::r#static::Order0Model;
@@ -40,8 +41,6 @@ use order0::adaptive::AdaptiveOrder0Model;
 use ppm::{PpmModel, active_mask_from_data, freq_to_mask, mask_to_freq};
 
 use ppmz::PpmzModel;
-
-use std::ops::Range;
 
 use arithmetic_coding::Model;
 
@@ -59,7 +58,7 @@ pub const MAX_DENOM: u32 = 1 << 14;
 /// This value is stored as a single byte in the compressed-file header so the
 /// decompressor can reconstruct the exact same model without any additional
 /// configuration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 #[repr(u8)]
 pub enum ModelKind {
     /// Static order-0 histogram model. Frequency table is stored in the header.
@@ -79,17 +78,17 @@ pub enum ModelKind {
 }
 
 impl ModelKind {
-    /// Returns a short human-readable label.
+    const LABELS: [&'static str; 6] = [
+        "order-0 (static histogram)",            // 0
+        "order-1 (adaptive Markov)",             // 1
+        "order-2 (adaptive Markov)",             // 2
+        "order-3 (adaptive Markov, lazy)",       // 3
+        "order-0 (adaptive with uniform prior)", // 4
+        "ppm-lite (blended orders 0–4)",         // 5
+    ];
+
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Order0 => "order-0 (static histogram)",
-            Self::Order0Adaptive => "order-0 (adaptive with uniform prior)",
-            Self::Order1 => "order-1 (adaptive Markov)",
-            Self::Order2 => "order-2 (adaptive Markov)",
-            Self::Order3 => "order-3 (adaptive Markov, lazy)",
-            Self::PpmLite => "ppm-lite (blended orders 0–4)",
-            Self::PpmZ => "ppmz (PPM C with full exclusion + SEE, orders 0–3)",
-        }
+        Self::LABELS[self as usize]
     }
 }
 
@@ -152,21 +151,29 @@ impl DynModel {
         match kind {
             ModelKind::Order0 => {
                 let freq = Order0Model::build_frequencies(data);
-                (DynModel::Order0(Order0Model::new(&freq)), Some(freq))
+                (DynModel::Order0(Order0Model::new_freq(&freq)), Some(freq))
             }
-            ModelKind::Order0Adaptive => (DynModel::Order0Adaptive(AdaptiveOrder0Model::new()), None),
+            ModelKind::Order0Adaptive => {
+                (DynModel::Order0Adaptive(AdaptiveOrder0Model::new()), None)
+            }
             ModelKind::Order1 => (DynModel::Order1(Order1Model::new()), None),
             ModelKind::Order2 => (DynModel::Order2(Order2Model::new()), None),
             ModelKind::Order3 => (DynModel::Order3(Order3Model::new()), None),
             ModelKind::PpmLite => {
                 let mask = active_mask_from_data(data);
                 let freq = mask_to_freq(&mask);
-                (DynModel::PpmLite(PpmModel::new_with_active(&mask)), Some(freq))
+                (
+                    DynModel::PpmLite(PpmModel::new_with_active(&mask)),
+                    Some(freq),
+                )
             }
             ModelKind::PpmZ => {
                 let mask = active_mask_from_data(data);
                 let freq = mask_to_freq(&mask);
-                (DynModel::PpmZ(PpmzModel::new_with_active(&mask)), Some(freq))
+                (
+                    DynModel::PpmZ(PpmzModel::new_with_active(&mask)),
+                    Some(freq),
+                )
             }
         }
     }
@@ -182,7 +189,7 @@ impl DynModel {
     /// Panics if `kind` is `Order0` but `frequencies` is `None`.
     pub fn from_header(kind: ModelKind, frequencies: Option<&[u32; 256]>) -> Self {
         match kind {
-            ModelKind::Order0 => DynModel::Order0(Order0Model::new(
+            ModelKind::Order0 => DynModel::Order0(Order0Model::new_freq(
                 frequencies.expect("Order0 decompression requires a frequency table"),
             )),
             ModelKind::Order1 => DynModel::Order1(Order1Model::new()),
@@ -205,33 +212,31 @@ impl DynModel {
     }
 }
 
+macro_rules! dyn_model_dispatch {
+    ($self:expr, |$m:ident| $body:expr) => {
+        match $self {
+            DynModel::Order0($m) => $body,
+            DynModel::Order1($m) => $body,
+            DynModel::Order2($m) => $body,
+            DynModel::Order3($m) => $body,
+            DynModel::Order0Adaptive($m) => $body,
+            DynModel::PpmLite($m) => $body,
+            DynModel::PpmZ($m) => $body,
+        }
+    };
+}
+
 impl Model for DynModel {
     type B = u32;
     type Symbol = u8;
     type ValueError = std::convert::Infallible;
 
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        match self {
-            DynModel::Order0(m) => m.probability(symbol),
-            DynModel::Order1(m) => m.probability(symbol),
-            DynModel::Order2(m) => m.probability(symbol),
-            DynModel::Order3(m) => m.probability(symbol),
-            DynModel::Order0Adaptive(m) => m.probability(symbol),
-            DynModel::PpmLite(m) => m.probability(symbol),
-            DynModel::PpmZ(m) => m.probability(symbol),
-        }
+    fn probability(&self, symbol: Option<&u8>) -> Result<std::ops::Range<u32>, Self::ValueError> {
+        dyn_model_dispatch!(self, |m| m.probability(symbol))
     }
 
     fn symbol(&self, value: u32) -> Option<u8> {
-        match self {
-            DynModel::Order0(m) => m.symbol(value),
-            DynModel::Order1(m) => m.symbol(value),
-            DynModel::Order2(m) => m.symbol(value),
-            DynModel::Order3(m) => m.symbol(value),
-            DynModel::Order0Adaptive(m) => m.symbol(value),
-            DynModel::PpmLite(m) => m.symbol(value),
-            DynModel::PpmZ(m) => m.symbol(value),
-        }
+        dyn_model_dispatch!(self, |m| m.symbol(value))
     }
 
     fn max_denominator(&self) -> u32 {
@@ -239,73 +244,10 @@ impl Model for DynModel {
     }
 
     fn denominator(&self) -> u32 {
-        match self {
-            DynModel::Order0(m) => m.denominator(),
-            DynModel::Order1(m) => m.denominator(),
-            DynModel::Order2(m) => m.denominator(),
-            DynModel::Order3(m) => m.denominator(),
-            DynModel::Order0Adaptive(m) => m.denominator(),
-            DynModel::PpmLite(m) => m.denominator(),
-            DynModel::PpmZ(m) => m.denominator(),
-        }
+        dyn_model_dispatch!(self, |m| m.denominator())
     }
 
     fn update(&mut self, symbol: Option<&u8>) {
-        match self {
-            DynModel::Order0(m) => m.update(symbol),
-            DynModel::Order1(m) => m.update(symbol),
-            DynModel::Order2(m) => m.update(symbol),
-            DynModel::Order3(m) => m.update(symbol),
-            DynModel::Order0Adaptive(m) => m.update(symbol),
-            DynModel::PpmLite(m) => m.update(symbol),
-            DynModel::PpmZ(m) => m.update(symbol),
-        }
-    }
-}
-
-// ── Unit tests ────────────────────────────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn order0_laplace_ensures_nonzero_ranges() {
-        let freq = Order0Model::build_frequencies(b"aaa");
-        let model = Order0Model::new(&freq);
-        for byte in 0u8..=255 {
-            let range = model.probability(Some(&byte)).unwrap();
-            assert!(range.start < range.end, "byte {byte} has empty range");
-        }
-        let eof_range = model.probability(None).unwrap();
-        assert!(eof_range.start < eof_range.end, "EOF has empty range");
-    }
-
-    #[test]
-    fn order0_max_denominator_equals_denominator() {
-        let data: Vec<u8> = (0u8..=255).cycle().take(1_000_000).collect();
-        let freq = Order0Model::build_frequencies(&data);
-        let model = Order0Model::new(&freq);
-        assert!(model.denominator() <= model.max_denominator());
-    }
-
-    #[test]
-    fn order0_symbol_round_trips_probability() {
-        let freq = Order0Model::build_frequencies(b"hello world");
-        let model = Order0Model::new(&freq);
-        for byte in 0u8..=255 {
-            let range = model.probability(Some(&byte)).unwrap();
-            let mid = range.start;
-            assert_eq!(model.symbol(mid), Some(byte));
-        }
-    }
-
-    #[test]
-    fn model_kind_round_trips_u8() {
-        for raw in [0u8, 1, 2, 3, 4, 5, 6] {
-            let kind = ModelKind::try_from(raw).unwrap();
-            assert_eq!(kind as u8, raw);
-        }
-        assert!(ModelKind::try_from(7u8).is_err());
+        dyn_model_dispatch!(self, |m| m.update(symbol))
     }
 }

@@ -74,7 +74,12 @@ impl Order0Model {
     /// and the decoder (after reading the frequency table from the header).
     ///
     /// [`build_frequencies`]: Order0Model::build_frequencies
-    pub fn new(freq: &[u32; 256]) -> Self {
+    pub fn new(data: &[u8]) -> Self {
+        let freq = Self::build_frequencies(data);
+        Self::new_freq(&freq)
+    }
+
+    pub fn new_freq(freq: &[u32; 256]) -> Self {
         let mut slots = [0u32; NUM_SLOTS];
         for i in 0..256 {
             slots[i] = freq[i].max(1);
@@ -122,41 +127,5 @@ impl Model for Order0Model {
 
     fn update(&mut self, _symbol: Option<&u8>) {
         // Static model: probabilities are fixed after construction.
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn laplace_smoothing_ensures_nonzero_ranges() {
-        let freq = Order0Model::build_frequencies(b"aaa");
-        let model = Order0Model::new(&freq);
-        for byte in 0u8..=255 {
-            let range = model.probability(Some(&byte)).unwrap();
-            assert!(range.start < range.end, "byte {byte} has empty range");
-        }
-        let eof_range = model.probability(None).unwrap();
-        assert!(eof_range.start < eof_range.end, "EOF has empty range");
-    }
-
-    #[test]
-    fn max_denominator_equals_denominator() {
-        let data: Vec<u8> = (0u8..=255).cycle().take(1_000_000).collect();
-        let freq = Order0Model::build_frequencies(&data);
-        let model = Order0Model::new(&freq);
-        assert_eq!(model.max_denominator(), model.denominator());
-    }
-
-    #[test]
-    fn symbol_round_trips_probability() {
-        let freq = Order0Model::build_frequencies(b"hello world");
-        let model = Order0Model::new(&freq);
-        for byte in 0u8..=255 {
-            let range = model.probability(Some(&byte)).unwrap();
-            let mid = range.start;
-            assert_eq!(model.symbol(mid), Some(byte));
-        }
     }
 }

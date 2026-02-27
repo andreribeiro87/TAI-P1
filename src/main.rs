@@ -1,44 +1,8 @@
 use std::{fs, path::PathBuf, time::Instant};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Parser, Subcommand};
 
 use tai_p1::{compress::compress, decompress::decompress, model::ModelKind};
-
-/// CLI representation of the available probability models.
-///
-/// This thin enum mirrors [`ModelKind`] but derives [`ValueEnum`] so that
-/// `clap` can parse it from `--model order1` style arguments.
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum CliModel {
-    /// Static order-0 histogram (two-pass, ≈ 0 extra RAM).
-    Order0,
-    /// Adaptive order-0 with uniform prior (single-pass, ≈ 2 KB RAM).
-    Order0Adaptive,
-    /// Adaptive order-1 Markov / bigram context (≈ 130 KB RAM).
-    Order1,
-    /// Adaptive order-2 Markov / trigram context (≈ 33 MB RAM).
-    Order2,
-    /// Adaptive order-3 Markov / 4-gram context (≤ 1 GB RAM, lazy table).
-    Order3,
-    /// PPM-lite with blended orders 0–4 (≤ 1 GB RAM, lazy tables).
-    PpmLite,
-    /// PPMZ: PPM C with full exclusion and SEE (≤ 1 GB RAM, lazy tables).
-    PpmZ,
-}
-
-impl From<CliModel> for ModelKind {
-    fn from(m: CliModel) -> Self {
-        match m {
-            CliModel::Order0 => ModelKind::Order0,
-            CliModel::Order0Adaptive => ModelKind::Order0Adaptive,
-            CliModel::Order1 => ModelKind::Order1,
-            CliModel::Order2 => ModelKind::Order2,
-            CliModel::Order3 => ModelKind::Order3,
-            CliModel::PpmLite => ModelKind::PpmLite,
-            CliModel::PpmZ => ModelKind::PpmZ,
-        }
-    }
-}
 
 #[derive(Parser)]
 #[command(
@@ -67,7 +31,7 @@ enum Command {
         /// The model is recorded in the compressed-file header; no `--model`
         /// flag is needed when decompressing.
         #[arg(short, long, default_value = "order1")]
-        model: CliModel,
+        model: ModelKind,
     },
     /// Decompress a file produced by the `compress` subcommand.
     ///
@@ -104,7 +68,7 @@ enum Command {
         ///
         /// Example: `--model order1 --model order2`
         #[arg(long = "model", value_name = "MODEL")]
-        models: Vec<CliModel>,
+        models: Vec<ModelKind>,
     },
 }
 
@@ -122,11 +86,10 @@ fn main() {
                 std::process::exit(1);
             });
 
-            let kind = ModelKind::from(model);
-            println!("model: {}", kind.label());
+            println!("model: {}", model.label());
 
             let t0 = Instant::now();
-            let compressed = compress(&data, kind).unwrap_or_else(|e| {
+            let compressed = compress(&data, model).unwrap_or_else(|e| {
                 eprintln!("error: compression failed: {e}");
                 std::process::exit(1);
             });
