@@ -30,3 +30,6 @@ target
 /ideias/*.pdf
 
 .DS_Store
+
+plots/
+results.csv
