@@ -2,6 +2,7 @@
 name = "tai-p1"
 version = "0.1.0"
 edition = "2024"
+default-run = "tai-p1"
 
 [profile.dev]
 opt-level = 3

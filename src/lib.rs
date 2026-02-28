@@ -24,6 +24,7 @@
 //! ```
 
 pub mod benchmark;
+pub mod bins;
 pub mod compress;
 pub mod decompress;
 pub mod header;
