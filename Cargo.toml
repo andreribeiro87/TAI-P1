@@ -19,4 +19,5 @@ plotters = { version = "0.3.7", features = [
     "bitmap_encoder",
 ] }
 ratatui = "0.30.0"
+rayon = "1.11.0"
 simple-arithmetic-coding = "0.2.2"
