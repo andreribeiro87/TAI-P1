@@ -33,3 +33,5 @@ target
 
 plots/
 results.csv
+
+src/bin/

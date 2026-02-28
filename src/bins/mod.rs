@@ -6,4 +6,4 @@
 
 pub mod runner;
 
-pub use runner::{run_compress, run_decompress};
+pub use runner::{named_compress_main, named_decompress_main, run_compress, run_decompress};
