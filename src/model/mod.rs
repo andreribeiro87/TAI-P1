@@ -17,6 +17,9 @@
 //! | [`Order3Model`]          | Markov             | Yes      | last 3 bytes |
 //! | [`PpmModel`]             | PPM blend          | Yes      | orders 0–3   |
 //! | [`PpmzModel`]            | PPM C + SEE        | Yes      | orders 0–4   |
+//! | [`FenwickOrder0Model`]   | Fenwick tree       | Yes      | None         |
+//! | [`FenwickOrder1Model`]   | Fenwick tree       | Yes      | last 1 byte  |
+//! | [`FenwickOrder2Model`]   | Fenwick tree       | Yes      | last 2 bytes |
 //!
 //! Use [`DynModel`] to select a model at runtime (e.g. from a CLI argument)
 //! while keeping the encoding pipeline monomorphic.
@@ -32,6 +35,7 @@
 //! The arithmetic-coding crate used for the range-coding stage is authored by
 //! Jordan – <https://crates.io/crates/arithmetic-coding>.
 
+pub mod fenwick;
 pub mod markov;
 pub mod order0;
 pub mod ppm;
@@ -41,6 +45,7 @@ use clap::ValueEnum;
 
 use arithmetic_coding::Model;
 
+use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};
 use markov::{Order1Model, Order2Model, Order3Model};
 use order0::adaptive::AdaptiveOrder0Model;
 use order0::r#static::Order0Model;
@@ -112,7 +117,15 @@ macro_rules! impl_adaptive_compress_model {
     )* };
 }
 
-impl_adaptive_compress_model!(AdaptiveOrder0Model, Order1Model, Order2Model, Order3Model);
+impl_adaptive_compress_model!(
+    AdaptiveOrder0Model,
+    Order1Model,
+    Order2Model,
+    Order3Model,
+    FenwickOrder0Model,
+    FenwickOrder1Model,
+    FenwickOrder2Model
+);
 
 macro_rules! impl_ppm_compress_model {
     ($($ty:ty => $name:expr),* $(,)?) => { $(
@@ -283,4 +296,10 @@ define_models! {
     PpmLite = 5, "ppm-lite (blended orders 0-4)", PpmModel;
     /// PPMZ: PPM C with full exclusion and Secondary Escape Estimation (≤ 1 GB RAM, lazy).
     PpmZ = 6, "ppmz (PPM C with SEE)", PpmzModel;
+    /// Adaptive order-0 model using a Fenwick tree for O(log n) updates.
+    FenwickOrder0 = 7, "fenwick-order-0 (adaptive Fenwick tree, no context)", FenwickOrder0Model;
+    /// Adaptive order-1 model using per-context Fenwick trees (≈ 512 KiB RAM).
+    FenwickOrder1 = 8, "fenwick-order-1 (adaptive Fenwick tree, 1-byte context)", FenwickOrder1Model;
+    /// Adaptive order-2 model using lazy per-context Fenwick trees (≤ 128 MiB RAM).
+    FenwickOrder2 = 9, "fenwick-order-2 (adaptive Fenwick tree, 2-byte context, lazy)", FenwickOrder2Model;
 }

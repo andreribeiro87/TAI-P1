@@ -2,7 +2,12 @@ use std::{fs, path::PathBuf, time::Instant};
 
 use clap::{Parser, Subcommand};
 
-use tai_p1::{compress::{compress, compress_parallel}, decompress::decompress, mmap::mmap_read, model::ModelKind};
+use tai_p1::{
+    compress::{compress, compress_parallel},
+    decompress::decompress,
+    mmap::mmap_read,
+    model::ModelKind,
+};
 
 #[derive(Parser)]
 #[command(
@@ -53,11 +58,10 @@ enum Command {
         output: PathBuf,
     },
     /// Run every available model against a set of data files, save the metrics
-    /// to a CSV file, and generate grouped-bar PNG charts.
+    /// to a CSV file, and generate grouped-bar+line PNG charts.
     ///
-    /// By default all four models (order-0 … order-3) are benchmarked against
-    /// the files `A`–`H` found in `data/`.  All defaults can be overridden
-    /// with the flags below.
+    /// By default all models are benchmarked against the files `A`–`H` found
+    /// in `data/`.  All defaults can be overridden with the flags below.
     Benchmark {
         /// Directory that contains the data files to benchmark against.
         #[arg(long, default_value = "data")]
@@ -72,11 +76,27 @@ enum Command {
         plots_dir: String,
 
         /// Models to include.  Repeat the flag to select multiple models.
-        /// Omit entirely to run all four models.
+        /// Omit entirely to run all built-in models.
         ///
         /// Example: `--model order1 --model order2`
         #[arg(long = "model", value_name = "MODEL")]
         models: Vec<ModelKind>,
+
+        /// Skip running built-in benchmarks and instead read results directly
+        /// from the given CSV file.  The CSV must have been produced by a
+        /// previous benchmark run.  Plots and aggregate stats are generated
+        /// from the loaded data.
+        ///
+        /// Example: `--from-csv results.csv`
+        #[arg(long, value_name = "CSV")]
+        from_csv: Option<String>,
+
+        /// After built-in benchmarks (or CSV load), also run external
+        /// compressors (gzip -1/-9, bzip2 -1/-9, xz -1/-6/-9,
+        /// zstd -1/-9/-19, lzma -1/-9) against the same data files.
+        /// Results are appended to the output CSV and included in plots.
+        #[arg(long, default_value_t = false)]
+        external: bool,
     },
 }
 
@@ -157,15 +177,33 @@ fn main() {
             output,
             plots_dir,
             models,
+            from_csv,
+            external,
         } => {
-            use tai_p1::benchmark::benchmark::{generate_plots, run_benchmarks, write_csv};
+            use tai_p1::benchmark::benchmark::{
+                append_csv, generate_plots, read_csv, run_benchmarks, run_external_benchmarks,
+                write_csv,
+            };
 
             println!("=== Arithmetic-Coding Benchmark ===\n");
 
-            let model_kinds: Vec<ModelKind> = models.into_iter().map(ModelKind::from).collect();
+            let mut results = if let Some(ref csv_path) = from_csv {
+                println!("Loading results from {csv_path} …");
+                read_csv(csv_path)
+            } else {
+                let model_kinds: Vec<ModelKind> = models.into_iter().map(ModelKind::from).collect();
+                let r = run_benchmarks(&data_dir, &model_kinds, &[]);
+                write_csv(&r, &output);
+                r
+            };
 
-            let results = run_benchmarks(&data_dir, &model_kinds, &[]);
-            write_csv(&results, &output);
+            if external {
+                println!("\n=== External Compressors ===\n");
+                let ext = run_external_benchmarks(&data_dir, &[]);
+                append_csv(&ext, &output);
+                results.extend(ext);
+            }
+
             generate_plots(&results, &plots_dir);
             println!("\nDone.");
         }
