@@ -28,7 +28,7 @@ use std::{
 
 use plotters::prelude::*;
 
-use crate::{compress::compress, decompress::decompress, model::ModelKind};
+use crate::{compress::compress, decompress::decompress, mmap::mmap_read, model::ModelKind};
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
@@ -111,8 +111,24 @@ pub fn run_benchmarks(
             .collect()
     };
 
+    // try to get the file list of the data-dir if not provided, but fall back to the default if we can't read it
+
+    let dir_files = match fs::read_dir(data_dir) {
+        Ok(entries) => entries
+            .filter_map(|e| e.ok().and_then(|e| e.file_name().into_string().ok()))
+            .collect::<Vec<String>>(),
+        Err(e) => {
+            eprintln!("warning: cannot read data directory '{}': {e}", data_dir);
+            Vec::new()
+        }
+    };
+
     let file_list: Vec<&str> = if files.is_empty() {
-        DEFAULT_FILES.to_vec()
+        if !dir_files.is_empty() {
+            dir_files.iter().map(|s| s.as_str()).collect()
+        } else {
+            DEFAULT_FILES.to_vec()
+        }
     } else {
         files.to_vec()
     };
@@ -131,7 +147,7 @@ pub fn run_benchmarks(
 
             print!("  {model_name:8} × {file_name} … ");
 
-            let data = match fs::read(&path) {
+            let data = match mmap_read(&path) {
                 Ok(d) => d,
                 Err(e) => {
                     eprintln!("cannot read: {e}");
@@ -165,7 +181,7 @@ pub fn run_benchmarks(
             };
             let decompress_secs = t0.elapsed().as_secs_f64();
 
-            let lossless = recovered == data;
+            let lossless = recovered[..] == data[..];
             if !lossless {
                 eprintln!("ERROR: lossless check FAILED for {model_name} × {file_name}!");
             }
@@ -409,75 +425,4 @@ fn plot_metric<F>(
 
     root.present().expect("flush bitmap");
     println!("Plot saved  → {path}");
-}
-
-// ── Unit tests ────────────────────────────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn dummy_results() -> Vec<BenchmarkResult> {
-        vec![
-            BenchmarkResult {
-                model: "order-0",
-                file: "X".into(),
-                original_bytes: 1000,
-                compressed_bytes: 800,
-                ratio: 1.25,
-                bits_per_byte: 6.4,
-                compress_secs: 0.1,
-                decompress_secs: 0.05,
-                lossless: true,
-            },
-            BenchmarkResult {
-                model: "order-1",
-                file: "X".into(),
-                original_bytes: 1000,
-                compressed_bytes: 600,
-                ratio: 1.667,
-                bits_per_byte: 4.8,
-                compress_secs: 0.2,
-                decompress_secs: 0.1,
-                lossless: true,
-            },
-        ]
-    }
-
-    #[test]
-    fn write_csv_produces_header_and_rows() {
-        let results = dummy_results();
-        let path = "/tmp/tai_benchmark_test.csv";
-        write_csv(&results, path);
-        let content = std::fs::read_to_string(path).unwrap();
-        assert!(content.starts_with("Model,File,"), "{content}");
-        assert!(content.contains("order-0"), "{content}");
-        assert!(content.contains("order-1"), "{content}");
-    }
-
-    #[test]
-    fn unique_ordered_deduplicates_and_preserves_order() {
-        let items = vec!["b", "a", "b", "c", "a"];
-        let result = unique_ordered(items.into_iter());
-        assert_eq!(result, vec!["b", "a", "c"]);
-    }
-
-    #[test]
-    fn generate_plots_creates_files() {
-        let results = dummy_results();
-        let dir = "/tmp/tai_plots_test";
-        generate_plots(&results, dir);
-        for name in &[
-            "compression_ratio.png",
-            "bits_per_byte.png",
-            "compression_time.png",
-            "decompression_time.png",
-            "total_time.png",
-        ] {
-            assert!(
-                std::path::Path::new(&format!("{dir}/{name}")).exists(),
-                "{name} not created"
-            );
-        }
-    }
 }

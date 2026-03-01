@@ -2,7 +2,7 @@ use std::{fs, path::PathBuf, time::Instant};
 
 use clap::{Parser, Subcommand};
 
-use tai_p1::{compress::compress, decompress::decompress, model::ModelKind};
+use tai_p1::{compress::compress, decompress::decompress, mmap::mmap_read, model::ModelKind};
 
 #[derive(Parser)]
 #[command(
@@ -81,7 +81,7 @@ fn main() {
             output,
             model,
         } => {
-            let data = fs::read(&input).unwrap_or_else(|e| {
+            let data = mmap_read(&input).unwrap_or_else(|e| {
                 eprintln!("error: cannot read {}: {e}", input.display());
                 std::process::exit(1);
             });
@@ -111,7 +111,7 @@ fn main() {
         }
 
         Command::Decompress { input, output } => {
-            let data = fs::read(&input).unwrap_or_else(|e| {
+            let data = mmap_read(&input).unwrap_or_else(|e| {
                 eprintln!("error: cannot read {}: {e}", input.display());
                 std::process::exit(1);
             });

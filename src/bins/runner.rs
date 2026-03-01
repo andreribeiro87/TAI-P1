@@ -15,6 +15,8 @@ use std::{fs, path::PathBuf, time::Instant};
 
 use clap::Parser;
 
+use crate::mmap::mmap_read;
+
 // ── Argument structs for the named per-model entries ─────────────────────────
 
 /// CLI arguments shared by every model-specific compress binary.
@@ -53,7 +55,7 @@ use crate::{compress::compress, decompress::decompress, model::ModelKind};
 /// Prints a one-line summary (sizes, compression ratio, elapsed time) to
 /// stdout on success. Exits the process with status 1 on any error.
 pub fn run_compress(model: ModelKind, input: PathBuf, output: PathBuf) {
-    let data = fs::read(&input).unwrap_or_else(|e| {
+    let data = mmap_read(&input).unwrap_or_else(|e| {
         eprintln!("error: cannot read {}: {e}", input.display());
         std::process::exit(1);
     });
@@ -92,7 +94,7 @@ pub fn run_compress(model: ModelKind, input: PathBuf, output: PathBuf) {
 /// Prints a one-line summary (size, elapsed time) to stdout on success.
 /// Exits the process with status 1 on any error.
 pub fn run_decompress(input: PathBuf, output: PathBuf) {
-    let data = fs::read(&input).unwrap_or_else(|e| {
+    let data = mmap_read(&input).unwrap_or_else(|e| {
         eprintln!("error: cannot read {}: {e}", input.display());
         std::process::exit(1);
     });

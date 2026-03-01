@@ -14,10 +14,13 @@ bitbit = "0.2.0"
 bitstream-io = "2.6.0"
 clap = { version = "4.5.60", features = ["derive"] }
 constriction = "0.4.2"
+memmap2 = "0.9.10"
 plotters = { version = "0.3.7", features = [
     "bitmap_backend",
     "bitmap_encoder",
 ] }
+rand = "0.10.0"
+rand_distr = "0.6.0"
 ratatui = "0.30.0"
 rayon = "1.11.0"
 simple-arithmetic-coding = "0.2.2"
