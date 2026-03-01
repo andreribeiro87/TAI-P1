@@ -27,6 +27,7 @@ use std::{
 };
 
 use plotters::prelude::*;
+use plotters::style::text_anchor::{HPos, Pos, VPos};
 
 use crate::{compress::compress, decompress::decompress, mmap::mmap_read, model::ModelKind};
 
@@ -256,7 +257,8 @@ pub fn generate_plots(results: &[BenchmarkResult], output_dir: &str) {
         .unwrap_or_else(|e| eprintln!("warning: cannot create '{output_dir}': {e}"));
 
     let models = unique_ordered(results.iter().map(|r| r.model));
-    let files = unique_ordered(results.iter().map(|r| r.file.as_str()));
+    let mut files = unique_ordered(results.iter().map(|r| r.file.as_str()));
+    files.sort_unstable();
 
     plot_metric(
         results,
@@ -312,6 +314,19 @@ pub fn generate_plots(results: &[BenchmarkResult], output_dir: &str) {
 
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
+/// Returns the shortest human-readable form of a metric value for bar annotations.
+fn format_bar_value(v: f64) -> String {
+    if v >= 100.0 {
+        format!("{:.0}", v)
+    } else if v >= 10.0 {
+        format!("{:.1}", v)
+    } else if v >= 1.0 {
+        format!("{:.2}", v)
+    } else {
+        format!("{:.3}", v)
+    }
+}
+
 /// Returns the items of `iter` deduplicated while preserving first-seen order.
 fn unique_ordered<'a>(iter: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     let mut seen = HashSet::new();
@@ -326,8 +341,10 @@ fn unique_ordered<'a>(iter: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
 
 /// Renders a grouped-bar chart for a single metric.
 ///
-/// X axis: file names.  Within each file group there is one bar per model,
-/// coloured by [`PALETTE`].  The chart is written as a 1200 × 640 PNG.
+/// X axis: file names (drawn manually at each group centre via pixel offsets).
+/// Within each file group there is one bar per model, coloured by [`PALETTE`].
+/// Each bar carries a small numeric annotation at its top.
+/// The chart is written as a 1400 × 720 PNG.
 fn plot_metric<F>(
     results: &[BenchmarkResult],
     models: &[&str],
@@ -364,35 +381,36 @@ fn plot_metric<F>(
         if raw < 1e-12 { 1.0 } else { raw * 1.15 }
     };
 
-    let root = BitMapBackend::new(&path, (1200, 640)).into_drawing_area();
+    let root = BitMapBackend::new(&path, (16 * 1000, 9 * 1000)).into_drawing_area();
     root.fill(&WHITE).expect("fill background");
 
     let mut chart = ChartBuilder::on(&root)
         .caption(title, ("sans-serif", 22).into_font())
-        .margin(25)
+        .margin(30)
         .x_label_area_size(50)
         .y_label_area_size(80)
         .build_cartesian_2d(0i32..total_w, 0.0f64..max_val)
         .expect("build chart");
 
-    // Pre-compute which x-coordinates should display a file label (group centre).
-    let label_at: HashMap<i32, &str> = files
-        .iter()
-        .enumerate()
-        .map(|(fi, &name)| {
-            let centre = fi as i32 * group_w + (n_models as i32 - 1) / 2;
-            (centre, name)
-        })
-        .collect();
-
+    // Suppress automatic x-axis labels; file group names are drawn manually below.
     chart
         .configure_mesh()
-        .x_labels(n_files * 2 + 2)
-        .x_label_formatter(&|x| label_at.get(x).map(|s| s.to_string()).unwrap_or_default())
+        .x_labels(1)
+        .x_label_formatter(&|_| String::new())
         .y_desc(y_label)
         .disable_x_mesh()
         .draw()
         .expect("draw mesh");
+
+    let value_style = ("sans-serif", 15u32)
+        .into_font()
+        .color(&BLACK)
+        .pos(Pos::new(HPos::Center, VPos::Bottom));
+
+    let group_label_style = ("sans-serif", 14u32)
+        .into_font()
+        .color(&BLACK)
+        .pos(Pos::new(HPos::Center, VPos::Top));
 
     for (mi, &model) in models.iter().enumerate() {
         let color = PALETTE[mi % PALETTE.len()];
@@ -411,7 +429,32 @@ fn plot_metric<F>(
             .draw_series(bars)
             .expect("draw bars")
             .label(model)
-            .legend(move |(x, y)| Rectangle::new([(x, y - 6), (x + 18, y + 6)], color.filled()));
+            .legend(move |(x, y)| Rectangle::new([(x, y - 6), (x + 32, y + 6)], color.filled()));
+
+        // Numeric annotation just above each bar top.
+        for (fi, _) in files.iter().enumerate() {
+            if let Some(&val) = lookup.get(&(mi, fi)) {
+                let x0 = fi as i32 * group_w + mi as i32;
+                chart
+                    .draw_series(std::iter::once(
+                        EmptyElement::at((x0, val))
+                            + Text::new(format_bar_value(val), (10, -8), value_style.clone()),
+                    ))
+                    .expect("draw value label");
+            }
+        }
+    }
+
+    // File group names centred below each group, drawn in the x-label area
+    // via a downward pixel offset from the chart baseline (y = 0).
+    for (fi, &name) in files.iter().enumerate() {
+        let centre = fi as i32 * group_w + n_models as i32 / 2;
+        chart
+            .draw_series(std::iter::once(
+                EmptyElement::at((centre, 0.0_f64))
+                    + Text::new(name.to_string(), (0, 8), group_label_style.clone()),
+            ))
+            .expect("draw group label");
     }
 
     chart
