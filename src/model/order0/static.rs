@@ -15,13 +15,6 @@
 use std::ops::Range;
 
 use arithmetic_coding::Model;
-use rayon::{
-    iter::{
-        IndexedParallelIterator, IntoParallelRefIterator, IntoParallelRefMutIterator,
-        ParallelIterator,
-    },
-    slice::ParallelSlice,
-};
 
 /// Number of coding slots: one per possible byte value plus one EOF sentinel.
 const NUM_SLOTS: usize = 257;
@@ -53,28 +46,19 @@ impl Order0Model {
     /// receives frequency 1.  If the resulting total would exceed [`MAX_DENOM`]
     /// the counts are scaled down proportionally, preserving the minimum of 1.
     pub fn build_frequencies(data: &[u8]) -> [u32; 256] {
-        let (raw, raw_total) = data
-            .par_chunks(data.len() / rayon::current_num_threads().max(1))
-            .fold(
-                || ([1u64; 256], 0u64),
-                |(mut local, mut total), chunk| {
-                    for &byte in chunk {
-                        local[byte as usize] += 1;
-                    }
-                    total += chunk.len() as u64;
-                    (local, total)
-                },
-            )
-            .reduce(
-                || ([1u64; 256], 0u64),
-                |(mut a, ta), (b, tb)| {
-                    for i in 0..256 {
-                        a[i] += b[i];
-                    }
-                    (a, ta + tb)
-                },
-            );
+        let mut raw = [1u64; 256];
+        for &byte in data {
+            raw[byte as usize] += 1;
+        }
+        let raw_total: u64 = raw.iter().sum();
 
+        // Reserve one unit per byte slot plus one for the EOF sentinel so every
+        // symbol always has a non-zero probability.  Distribute the remaining
+        // budget (MAX_DENOM - 257) proportionally using integer floor division.
+        //
+        // Each freq[i] = 1 + floor(raw[i] * budget / raw_total).
+        // Sum of all 256 ≤ 256 + budget = MAX_DENOM - 1.
+        // After adding EOF (1) in new() the total ≤ MAX_DENOM. ✓
         let budget = (MAX_DENOM as u64) - 257;
         let mut freq = [0u32; 256];
         for (i, &r) in raw.iter().enumerate() {
@@ -96,12 +80,11 @@ impl Order0Model {
     }
 
     pub fn new_freq(freq: &[u32; 256]) -> Self {
-        let mut slots = [1u32; NUM_SLOTS];
-
-        slots[..256]
-            .par_iter_mut()
-            .zip(freq.par_iter())
-            .for_each(|(s, &f)| *s = f.max(1));
+        let mut slots = [0u32; NUM_SLOTS];
+        for i in 0..256 {
+            slots[i] = freq[i].max(1);
+        }
+        slots[256] = 1; // EOF sentinel
 
         let mut cumul = [0u32; NUM_SLOTS + 1];
         for i in 0..NUM_SLOTS {
