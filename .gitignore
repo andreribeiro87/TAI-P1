@@ -32,7 +32,9 @@ target
 .DS_Store
 
 plots/
+plots*/
 results.csv
+results*.csv
 
 src/generated/*
 !src/generated/.gitkeep
