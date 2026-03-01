@@ -21,7 +21,7 @@
 
 use std::{fs::File, io, path::Path};
 
-use memmap2::Mmap;
+use memmap2::{Advice, Mmap, MmapOptions};
 
 /// Memory-maps the file at `path` as a read-only byte slice.
 ///
@@ -42,5 +42,7 @@ pub fn mmap_read<P: AsRef<Path>>(path: P) -> io::Result<Mmap> {
 
     // SAFETY: we assume exclusive read access — the file is not being
     // written to concurrently.
-    unsafe { Mmap::map(&file) }
+    let mmap = unsafe { MmapOptions::new().map(&file)? };
+    mmap.advise(Advice::Sequential)?;
+    Ok(mmap)
 }
