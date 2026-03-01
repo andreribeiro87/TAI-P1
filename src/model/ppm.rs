@@ -292,17 +292,17 @@ impl PpmModel {
         }
 
         // Scale into [1, MAX_DENOM]: reserve one unit per slot for the
-        // mandatory minimum, distribute the rest with a single f64 reciprocal.
-        let budget = (MAX_DENOM as u64 - ns as u64) as f64;
-        let inv_total = if blend_total > 0 {
-            budget / blend_total as f64
-        } else {
-            0.0
-        };
+        // mandatory minimum, distribute the rest proportionally using
+        // integer-only arithmetic (no f64 reciprocal on the hot path).
+        let budget = MAX_DENOM as u64 - ns as u64;
 
         self.cumul[0] = 0;
         for i in 0..ns {
-            let scaled = 1 + (blend[i] as f64 * inv_total) as u32;
+            let scaled = if blend_total > 0 {
+                1 + ((blend[i] * budget) / blend_total) as u32
+            } else {
+                1
+            };
             self.cumul[i + 1] = self.cumul[i] + scaled;
         }
 

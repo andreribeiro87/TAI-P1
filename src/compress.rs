@@ -16,8 +16,9 @@ use std::io;
 
 use arithmetic_coding::Encoder;
 use bitstream_io::{BigEndian, BitWrite, BitWriter};
+use rayon::prelude::*;
 
-use crate::header::{HEADER_MIN_SIZE, HEADER_ORDER0_SIZE, Header};
+use crate::header::{HEADER_MIN_SIZE, HEADER_ORDER0_SIZE, Header, MAGIC_PARALLEL};
 
 use crate::model::{DynModel, ModelKind};
 
@@ -71,6 +72,52 @@ pub fn compress(data: &[u8], model_kind: ModelKind) -> io::Result<Vec<u8>> {
     let mut output = Vec::with_capacity(header_reserve + payload.len());
     header.write_to(&mut output)?;
     output.extend_from_slice(&payload);
+    Ok(output)
+}
+
+/// Compresses `data` using parallel block-based compression.
+///
+/// The input is split into blocks of `block_size` bytes (the last block may
+/// be smaller).  Each block is compressed independently using its own model
+/// instance via rayon's thread pool.
+///
+/// The output uses the `TAI2` parallel format:
+///
+/// | Field             | Size   | Description                         |
+/// |-------------------|--------|-------------------------------------|
+/// | magic             | 4      | ASCII `TAI2`                        |
+/// | num_blocks        | 4      | Number of blocks (LE u32)           |
+/// | block_compressed  | varies | Per-block: `[len: u32][TAI1 data]`  |
+///
+/// # Errors
+///
+/// Propagates any [`io::Error`] from individual block compression.
+pub fn compress_parallel(
+    data: &[u8],
+    model_kind: ModelKind,
+    block_size: usize,
+) -> io::Result<Vec<u8>> {
+    let blocks: Vec<&[u8]> = data.chunks(block_size).collect();
+    let num_blocks = blocks.len() as u32;
+
+    let compressed_blocks: Result<Vec<Vec<u8>>, io::Error> =
+        blocks.par_iter().map(|block| compress(block, model_kind)).collect();
+    let compressed_blocks = compressed_blocks?;
+
+    let total_payload: usize = compressed_blocks
+        .iter()
+        .map(|b| 4 + b.len())
+        .sum::<usize>();
+    let mut output = Vec::with_capacity(4 + 4 + total_payload);
+
+    output.extend_from_slice(MAGIC_PARALLEL);
+    output.extend_from_slice(&num_blocks.to_le_bytes());
+
+    for block in &compressed_blocks {
+        output.extend_from_slice(&(block.len() as u32).to_le_bytes());
+        output.extend_from_slice(block);
+    }
+
     Ok(output)
 }
 

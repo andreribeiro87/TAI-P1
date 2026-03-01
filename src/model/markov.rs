@@ -63,6 +63,7 @@ const NUM_SLOTS: usize = 257;
 #[derive(Clone)]
 struct FreqEntry {
     counts: [u16; NUM_SLOTS],
+    cumul: [u32; NUM_SLOTS + 1],
     total: u32,
 }
 
@@ -70,8 +71,13 @@ impl FreqEntry {
     /// Returns a new entry with Laplace smoothing (all counts initialised to 1).
     #[inline]
     fn laplace() -> Self {
+        let mut cumul = [0u32; NUM_SLOTS + 1];
+        for i in 0..NUM_SLOTS {
+            cumul[i + 1] = (i + 1) as u32;
+        }
         Self {
             counts: [1; NUM_SLOTS],
+            cumul,
             total: NUM_SLOTS as u32,
         }
     }
@@ -85,8 +91,7 @@ impl FreqEntry {
     #[inline]
     fn probability(&self, symbol: Option<&u8>) -> Range<u32> {
         let idx = symbol.map_or(NUM_SLOTS - 1, |&b| b as usize);
-        let lower: u32 = self.counts[..idx].iter().map(|&c| c as u32).sum();
-        lower..lower + self.counts[idx] as u32
+        self.cumul[idx]..self.cumul[idx + 1]
     }
 
     /// Returns the symbol whose probability interval contains `value`.
@@ -96,14 +101,11 @@ impl FreqEntry {
     /// once per decoded symbol and the inner loop is branch-predictor-friendly.
     #[inline]
     fn symbol(&self, value: u32) -> Option<u8> {
-        let mut acc = 0u32;
-        for (i, &c) in self.counts.iter().enumerate() {
-            acc += c as u32;
-            if value < acc {
-                return if i < 256 { Some(i as u8) } else { None };
-            }
-        }
-        None
+        let idx = self
+            .cumul
+            .partition_point(|&c| c <= value)
+            .saturating_sub(1);
+        if idx < 256 { Some(idx as u8) } else { None }
     }
 
     /// Increments the count for `symbol`, rescaling the entire entry first if
@@ -120,11 +122,18 @@ impl FreqEntry {
             for c in self.counts.iter_mut() {
                 *c = ((*c as u32) / 2).max(1) as u16;
             }
-            self.total = self.counts.iter().map(|&c| c as u32).sum();
+            self.cumul[0] = 0;
+            for i in 0..NUM_SLOTS {
+                self.cumul[i + 1] = self.cumul[i] + self.counts[i] as u32;
+            }
+            self.total = self.cumul[NUM_SLOTS];
         }
         let idx = symbol.map_or(NUM_SLOTS - 1, |&b| b as usize);
         self.counts[idx] += 1;
         self.total += 1;
+        for i in (idx + 1)..=NUM_SLOTS {
+            self.cumul[i] += 1;
+        }
     }
 }
 
@@ -272,7 +281,7 @@ impl Model for Order2Model {
 ///
 /// At this limit the per-context data consumes at most
 /// `MAX_ORDER3_CONTEXTS × 522 bytes ≈ 1 GB`.
-const MAX_ORDER3_CONTEXTS: usize = 2_000_000;
+const MAX_ORDER3_CONTEXTS: usize = 1_500_000;
 
 /// Adaptive third-order Markov model (4-gram context).
 ///

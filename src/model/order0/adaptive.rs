@@ -134,11 +134,7 @@ impl Model for AdaptiveOrder0Model {
             .cumul
             .partition_point(|&c| c <= value)
             .saturating_sub(1);
-        if idx >= 256 {
-            None
-        } else {
-            Some(idx as u8)
-        }
+        if idx >= 256 { None } else { Some(idx as u8) }
     }
 
     /// Increments the count for `symbol` and updates the cumulative table.
@@ -168,7 +164,11 @@ mod tests {
         let model = AdaptiveOrder0Model::new();
         for byte in 0u8..=255 {
             let r = model.probability(Some(&byte)).unwrap();
-            assert_eq!(r.end - r.start, INITIAL_COUNT, "byte {byte} wrong initial width");
+            assert_eq!(
+                r.end - r.start,
+                INITIAL_COUNT,
+                "byte {byte} wrong initial width"
+            );
         }
         let eof = model.probability(None).unwrap();
         assert_eq!(eof.end - eof.start, INITIAL_COUNT);
@@ -249,9 +249,15 @@ mod tests {
         }
         for byte in 0u8..=255 {
             let r = model.probability(Some(&byte)).unwrap();
-            assert!(r.start < r.end, "byte {byte} has zero-width range after rescaling");
+            assert!(
+                r.start < r.end,
+                "byte {byte} has zero-width range after rescaling"
+            );
         }
         let eof = model.probability(None).unwrap();
-        assert!(eof.start < eof.end, "EOF has zero-width range after rescaling");
+        assert!(
+            eof.start < eof.end,
+            "EOF has zero-width range after rescaling"
+        );
     }
 }

@@ -84,6 +84,12 @@ const SEE_U: usize = 8;
 /// Number of ratio columns in each SEE table.
 const SEE_R: usize = 8;
 
+/// Fixed-point fractional bits used for weight blending (24-bit precision).
+const FP_BITS: u32 = 24;
+
+/// 1.0 in fixed-point representation.
+const FP_ONE: u64 = 1u64 << FP_BITS;
+
 // ── Active-alphabet helpers ──────────────────────────────────────────────────
 
 /// Returns a `[bool; 256]` presence mask: `mask[b]` is `true` iff byte `b`
@@ -128,14 +134,17 @@ struct SeeCell {
 }
 
 impl SeeCell {
-    /// Primed cell: small `escapes / (hits + escapes)` reflecting that most
-    /// symbols whose contexts exist are eventually predicted successfully.
     const fn primed() -> Self {
         Self { hits: 6, escapes: 2 }
     }
 
-    fn escape_prob(self) -> f64 {
-        self.escapes as f64 / (self.hits + self.escapes) as f64
+    #[inline]
+    fn escape_prob_fp(self) -> u64 {
+        let denom = (self.hits + self.escapes) as u64;
+        if denom == 0 {
+            return FP_ONE / 2;
+        }
+        ((self.escapes as u64) << FP_BITS) / denom
     }
 }
 
@@ -326,14 +335,13 @@ impl PpmzModel {
     fn rebuild_cumul(&mut self) {
         let ns = self.num_slots;
 
-        // Stack-allocated buffers: no heap allocation on this hot path.
-        let mut blend_arr = [0.0f64; 257];
+        let mut blend_arr = [0u64; 257];
         let blend = &mut blend_arr[..ns];
 
         let mut excl_arr = [false; 257];
         let excl = &mut excl_arr[..ns];
 
-        let mut weight = 1.0f64;
+        let mut weight: u64 = FP_ONE;
 
         // ── Order 3 ─────────────────────────────────────────────────────────
         if self.seen >= 3 {
@@ -341,16 +349,16 @@ impl PpmzModel {
                 let (active_unique, active_total) = count_active(e, excl, ns);
                 if active_unique > 0 {
                     let (u, r) = see_index(active_unique, active_total);
-                    let esc = self.see[2][u][r].escape_prob();
-                    let match_w = weight * (1.0 - esc);
-                    let inv_at = 1.0 / active_total as f64;
+                    let esc_fp = self.see[2][u][r].escape_prob_fp();
+                    let match_w = (weight * (FP_ONE - esc_fp)) >> FP_BITS;
+                    let at = active_total as u64;
                     for s in 0..ns {
                         if !excl[s] && e.counts[s] > 0 {
-                            blend[s] += match_w * e.counts[s] as f64 * inv_at;
+                            blend[s] += match_w * e.counts[s] as u64 / at;
                             excl[s] = true;
                         }
                     }
-                    weight *= esc;
+                    weight = (weight * esc_fp) >> FP_BITS;
                 }
             }
         }
@@ -361,16 +369,16 @@ impl PpmzModel {
                 let (active_unique, active_total) = count_active(e, excl, ns);
                 if active_unique > 0 {
                     let (u, r) = see_index(active_unique, active_total);
-                    let esc = self.see[1][u][r].escape_prob();
-                    let match_w = weight * (1.0 - esc);
-                    let inv_at = 1.0 / active_total as f64;
+                    let esc_fp = self.see[1][u][r].escape_prob_fp();
+                    let match_w = (weight * (FP_ONE - esc_fp)) >> FP_BITS;
+                    let at = active_total as u64;
                     for s in 0..ns {
                         if !excl[s] && e.counts[s] > 0 {
-                            blend[s] += match_w * e.counts[s] as f64 * inv_at;
+                            blend[s] += match_w * e.counts[s] as u64 / at;
                             excl[s] = true;
                         }
                     }
-                    weight *= esc;
+                    weight = (weight * esc_fp) >> FP_BITS;
                 }
             }
         }
@@ -381,56 +389,53 @@ impl PpmzModel {
             let (active_unique, active_total) = count_active(e, excl, ns);
             if active_unique > 0 {
                 let (u, r) = see_index(active_unique, active_total);
-                let esc = self.see[0][u][r].escape_prob();
-                let match_w = weight * (1.0 - esc);
-                let inv_at = 1.0 / active_total as f64;
+                let esc_fp = self.see[0][u][r].escape_prob_fp();
+                let match_w = (weight * (FP_ONE - esc_fp)) >> FP_BITS;
+                let at = active_total as u64;
                 for s in 0..ns {
                     if !excl[s] && e.counts[s] > 0 {
-                        blend[s] += match_w * e.counts[s] as f64 * inv_at;
+                        blend[s] += match_w * e.counts[s] as u64 / at;
                         excl[s] = true;
                     }
                 }
-                weight *= esc;
+                weight = (weight * esc_fp) >> FP_BITS;
             }
         }
 
         // ── Order 0 (Laplace fallback) ───────────────────────────────────────
-        // Distributes the remaining `weight` over non-excluded slots using
-        // the Laplace-initialised counts (so every slot has ≥ 1 count).
         {
-            let mut active_total_0: u32 = 0;
+            let mut active_total_0: u64 = 0;
             for s in 0..ns {
                 if !excl[s] {
-                    active_total_0 += self.entry0.counts[s] as u32;
+                    active_total_0 += self.entry0.counts[s] as u64;
                 }
             }
-            if active_total_0 > 0 && weight > 0.0 {
-                let inv_at = weight / active_total_0 as f64;
+            if active_total_0 > 0 && weight > 0 {
                 for s in 0..ns {
                     if !excl[s] {
-                        blend[s] += self.entry0.counts[s] as f64 * inv_at;
+                        blend[s] += weight * self.entry0.counts[s] as u64 / active_total_0;
                     }
                 }
-            } else if weight > 0.0 {
-                // All slots already handled by higher orders; spread residual weight uniformly
-                // so that no blended probability is zero.
-                let inv_ns = weight / ns as f64;
-                for b in blend.iter_mut() {
-                    *b += inv_ns;
+            } else if weight > 0 {
+                let per_slot = weight / ns as u64;
+                for b in blend[..ns].iter_mut() {
+                    *b += per_slot;
                 }
             }
         }
 
         // ── Scale to integers with budget approach ───────────────────────────
-        // Reserve `ns` units (1 per slot as minimum) and distribute the
-        // remainder proportionally.  Guarantees denominator ≤ MAX_DENOM.
-        let blend_total: f64 = blend.iter().sum();
-        let budget = (MAX_DENOM - ns as u32) as f64;
-        let inv = budget / blend_total;
+        let blend_total: u64 = blend[..ns].iter().sum();
+        let budget = MAX_DENOM as u64 - ns as u64;
 
         self.cumul[0] = 0;
         for i in 0..ns {
-            self.cumul[i + 1] = self.cumul[i] + 1 + (blend[i] * inv) as u32;
+            let scaled = if blend_total > 0 {
+                1 + ((blend[i] * budget) / blend_total) as u32
+            } else {
+                1
+            };
+            self.cumul[i + 1] = self.cumul[i] + scaled;
         }
 
         debug_assert!(

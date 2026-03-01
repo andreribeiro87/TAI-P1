@@ -18,18 +18,21 @@
 //! Credit for the arithmetic-coding implementation:
 //! Jordan – <https://crates.io/crates/arithmetic-coding>
 
-use std::io::{self, Cursor};
+use std::io::{self, Cursor, Read};
 
 use arithmetic_coding::Decoder;
 use bitstream_io::{BigEndian, BitReader};
+use rayon::prelude::*;
 
-use crate::{header::Header, model::DynModel};
+use crate::{
+    header::{Header, MAGIC_PARALLEL},
+    model::DynModel,
+};
 
-/// Decompresses the output of [`crate::compress::compress`] and returns the
-/// original bytes.
+/// Decompresses any TAI format (sequential `TAI1` or parallel `TAI2`).
 ///
-/// The model is reconstructed automatically from the compressed-file header;
-/// no external configuration is required.
+/// Auto-detects the format from the 4-byte magic header and delegates to the
+/// appropriate implementation.
 ///
 /// # Errors
 ///
@@ -38,6 +41,20 @@ use crate::{header::Header, model::DynModel};
 /// - the bit stream is truncated or corrupt,
 /// - the number of decoded bytes does not match the header's `original_size`.
 pub fn decompress(data: &[u8]) -> io::Result<Vec<u8>> {
+    if data.len() < 4 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "input too short to contain a TAI header",
+        ));
+    }
+    match &data[..4] {
+        b"TAI2" => decompress_parallel(data),
+        _ => decompress_sequential(data),
+    }
+}
+
+/// Decompresses a sequential `TAI1` compressed file.
+fn decompress_sequential(data: &[u8]) -> io::Result<Vec<u8>> {
     let mut cursor = Cursor::new(data);
     let header = Header::read_from(&mut cursor)?;
 
@@ -60,6 +77,70 @@ pub fn decompress(data: &[u8]) -> io::Result<Vec<u8>> {
                 header.original_size
             ),
         ));
+    }
+
+    Ok(output)
+}
+
+/// Decompresses a parallel `TAI2` block-compressed file.
+///
+/// Reads the block table, decompresses each block in parallel using rayon,
+/// and concatenates the results in order.
+fn decompress_parallel(data: &[u8]) -> io::Result<Vec<u8>> {
+    let mut cursor = Cursor::new(data);
+
+    let mut magic = [0u8; 4];
+    cursor.read_exact(&mut magic)?;
+    if &magic != MAGIC_PARALLEL {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "not a TAI2 parallel file",
+        ));
+    }
+
+    let mut num_blocks_buf = [0u8; 4];
+    cursor.read_exact(&mut num_blocks_buf)?;
+    let num_blocks = u32::from_le_bytes(num_blocks_buf) as usize;
+
+    let pos = cursor.position() as usize;
+    let remaining = &data[pos..];
+
+    let mut block_slices = Vec::with_capacity(num_blocks);
+    let mut offset = 0;
+    for _ in 0..num_blocks {
+        if offset + 4 > remaining.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated parallel block table",
+            ));
+        }
+        let len = u32::from_le_bytes([
+            remaining[offset],
+            remaining[offset + 1],
+            remaining[offset + 2],
+            remaining[offset + 3],
+        ]) as usize;
+        offset += 4;
+        if offset + len > remaining.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated parallel block data",
+            ));
+        }
+        block_slices.push(&remaining[offset..offset + len]);
+        offset += len;
+    }
+
+    let decompressed_blocks: Result<Vec<Vec<u8>>, io::Error> = block_slices
+        .par_iter()
+        .map(|block| decompress_sequential(block))
+        .collect();
+    let decompressed_blocks = decompressed_blocks?;
+
+    let total_len: usize = decompressed_blocks.iter().map(|b| b.len()).sum();
+    let mut output = Vec::with_capacity(total_len);
+    for block in decompressed_blocks {
+        output.extend_from_slice(&block);
     }
 
     Ok(output)

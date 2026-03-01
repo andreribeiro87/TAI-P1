@@ -2,7 +2,7 @@ use std::{fs, path::PathBuf, time::Instant};
 
 use clap::{Parser, Subcommand};
 
-use tai_p1::{compress::compress, decompress::decompress, mmap::mmap_read, model::ModelKind};
+use tai_p1::{compress::{compress, compress_parallel}, decompress::decompress, mmap::mmap_read, model::ModelKind};
 
 #[derive(Parser)]
 #[command(
@@ -32,6 +32,14 @@ enum Command {
         /// flag is needed when decompressing.
         #[arg(short, long, default_value = "order1")]
         model: ModelKind,
+        /// Block size in bytes for parallel block-based compression.
+        ///
+        /// When specified, the input is split into blocks of this size and
+        /// each block is compressed independently using rayon.  Improves
+        /// wall-clock time on multi-core systems at a small cost to
+        /// compression ratio (each block starts with a fresh model).
+        #[arg(long, value_name = "BYTES")]
+        block_size: Option<usize>,
     },
     /// Decompress a file produced by the `compress` subcommand.
     ///
@@ -80,6 +88,7 @@ fn main() {
             input,
             output,
             model,
+            block_size,
         } => {
             let data = mmap_read(&input).unwrap_or_else(|e| {
                 eprintln!("error: cannot read {}: {e}", input.display());
@@ -87,9 +96,16 @@ fn main() {
             });
 
             println!("model: {}", model.label());
+            if let Some(bs) = block_size {
+                println!("parallel block size: {} bytes", bs);
+            }
 
             let t0 = Instant::now();
-            let compressed = compress(&data, model).unwrap_or_else(|e| {
+            let compressed = match block_size {
+                Some(bs) => compress_parallel(&data, model, bs),
+                None => compress(&data, model),
+            }
+            .unwrap_or_else(|e| {
                 eprintln!("error: compression failed: {e}");
                 std::process::exit(1);
             });

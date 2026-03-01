@@ -21,8 +21,11 @@ use std::io::{self, Read, Write};
 
 use crate::model::ModelKind;
 
-/// Magic bytes that identify a TAI compressed file.
+/// Magic bytes that identify a TAI compressed file (sequential format).
 pub const MAGIC: &[u8; 4] = b"TAI1";
+
+/// Magic bytes that identify a TAI parallel-block compressed file.
+pub const MAGIC_PARALLEL: &[u8; 4] = b"TAI2";
 
 /// Minimum header size in bytes (magic + model_kind + original_size).
 ///
