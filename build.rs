@@ -48,7 +48,7 @@ fn main() {
 
     let manifest_dir =
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is always set by Cargo");
-    let bin_dir = Path::new(&manifest_dir).join("src").join("generated");
+    let bin_dir = Path::new(&manifest_dir).join("src").join("bin");
 
     for &(suffix, variant) in MODELS {
         write_if_changed(

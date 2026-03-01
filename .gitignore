@@ -36,5 +36,5 @@ plots*/
 results.csv
 results*.csv
 
-src/generated/*
-!src/generated/.gitkeep
+src/bin/*
+!src/bin/.gitkeep
