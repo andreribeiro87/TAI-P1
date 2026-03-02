@@ -26,6 +26,25 @@
 //! Both encoder and decoder execute the same state machine, so they remain
 //! perfectly synchronised without any side channel.
 //!
+//! ## Memory layout — Structure of Arrays (SoA)
+//!
+//! The trie is stored as four parallel vectors rather than a vector of
+//! `TrieNode` structs.  Each vector is indexed by node id.
+//!
+//! | Field            | Element type | Notes                                        |
+//! |------------------|--------------|----------------------------------------------|
+//! | `node_counts`    | `u16`        | flat, stride = `num_slots`; one allocation   |
+//! | `node_unique`    | `u16`        | distinct non-zero slots per node             |
+//! | `node_total`     | `u32`        | sum of counts per node                       |
+//! | `node_children`  | `HashMap<u8,u32>` | sparse child map per node              |
+//!
+//! The key optimisation versus an AoS layout (`Vec<TrieNode>` with
+//! `counts: Vec<u16>`) is that `node_counts` is a **single allocation** no
+//! matter how many nodes are created.  With 500 000 nodes at N = 256 active
+//! bytes the old design caused 500 000 individual heap allocations for the
+//! count vectors; the SoA design replaces all of those with one allocation of
+//! 500 000 × 257 × 2 B ≈ 257 MB.
+//!
 //! ## Probability blend
 //!
 //! At each step two levels are blended with **Method D escape** and
@@ -34,25 +53,11 @@
 //! | Level | Context                            | Notes                            |
 //! |-------|------------------------------------|----------------------------------|
 //! | L1    | current trie node's counts         | primary / richest signal         |
-//! | L0    | global Laplace fallback            | ensures every slot has mass > 0  |
+//! | L0    | root node's counts (Laplace +1)    | ensures every slot has mass > 0  |
 //!
 //! When the current node is at root (empty phrase) L1 and L0 coincide — the
 //! root counts *are* the global unigram distribution — so the model
 //! automatically degrades to order-0 at phrase boundaries.
-//!
-//! ## Memory layout
-//!
-//! | Structure             | Size                                            |
-//! |-----------------------|-------------------------------------------------|
-//! | Root counts (L0)      | `num_slots × 2 B` ≈ 514 B (N = 256)            |
-//! | Trie nodes (L1)       | ≤ [`MAX_TRIE_NODES`] × (counts + children)      |
-//! |                       | counts: `num_slots × 2 B`                       |
-//! |                       | children: `HashMap<u8, u32>` ≈ sparse            |
-//! | Total (N=256, 500K)   | ≈ **257 MB** counts + ≈ 20 MB children          |
-//!
-//! New trie nodes beyond [`MAX_TRIE_NODES`] are silently dropped: the
-//! current node is reset to root without creating a child.  Both encoder
-//! and decoder apply this cap identically, so synchrony is preserved.
 //!
 //! ## Credit
 //!
@@ -67,9 +72,9 @@ use arithmetic_coding::Model;
 
 /// Maximum number of trie nodes (including root).
 ///
-/// Each node costs roughly `num_slots × 2` bytes for its count vector plus
-/// sparse `HashMap<u8, u32>` children.  At N = 256 and 500 000 nodes the
-/// count arrays alone occupy ≈ 257 MB — well under the 8 GB limit.
+/// With the SoA layout the only truly large allocation is `node_counts`:
+/// `MAX_TRIE_NODES × num_slots × 2 B`.  At N = 256, 500 000 nodes
+/// that equals ≈ 257 MB — well under the 8 GB limit.
 pub const MAX_TRIE_NODES: usize = 500_000;
 
 /// Denominator cap shared across all models in this crate.
@@ -111,60 +116,17 @@ pub fn freq_to_mask(freq: &[u32; 256]) -> [bool; 256] {
     mask
 }
 
-// ── Trie node ────────────────────────────────────────────────────────────────
-
-/// One node in the LZ78 phrase trie.
-///
-/// Stores the observed frequency of each coding slot (byte or EOF) following
-/// this context phrase, plus a sparse map of byte → child-node index.
-struct TrieNode {
-    /// Per-slot occurrence counts (raw, Laplace-free; starts at 0).
-    counts: Vec<u16>,
-    /// Number of distinct slots seen at least once.
-    unique: u16,
-    /// Sum of all counts.
-    total: u32,
-    /// `byte → child_node_idx` in the flat [`Lz78Model::nodes`] vector.
-    ///
-    /// Uses a `HashMap` so that the full 256-slot children array is not
-    /// allocated until actually needed (sparse = lower memory).
-    children: HashMap<u8, u32>,
-}
-
-impl TrieNode {
-    fn new_empty(num_slots: usize) -> Self {
-        Self {
-            counts: vec![0u16; num_slots],
-            unique: 0,
-            total: 0,
-            children: HashMap::new(),
-        }
-    }
-
-    fn update(&mut self, slot: usize) {
-        if self.total >= MAX_DENOM {
-            for c in self.counts.iter_mut() {
-                if *c > 0 {
-                    *c = (*c / 2).max(1);
-                }
-            }
-            self.total = self.counts.iter().map(|&c| c as u32).sum();
-        }
-        if self.counts[slot] == 0 {
-            self.unique += 1;
-        }
-        self.counts[slot] += 1;
-        self.total += 1;
-    }
-}
-
-// ── LZ78 model ───────────────────────────────────────────────────────────────
+// ── LZ78 model (Structure of Arrays) ─────────────────────────────────────────
 
 /// LZ78 trie probability model.
 ///
 /// Builds a phrase trie online; the current trie node's frequency distribution
 /// conditions each symbol's probability.  The model degrades gracefully to
 /// order-0 at phrase boundaries (when `current_node == 0` = root).
+///
+/// The trie is stored as four parallel vectors (Structure of Arrays) to avoid
+/// the per-node heap allocation for count vectors that an AoS layout would
+/// incur.  See the module-level memory-layout table for details.
 ///
 /// Construct with [`Lz78Model::new_with_active`] for compression and
 /// decompression (both sides must receive the same active-byte mask).  Use
@@ -177,9 +139,23 @@ pub struct Lz78Model {
     /// Maps slot index → raw byte value (length = `num_slots − 1`).
     slot_to_byte: Vec<u8>,
 
-    /// Flat storage for all trie nodes.  Root is at index 0.
-    nodes: Vec<TrieNode>,
-    /// Index of the current trie node (the active phrase-prefix context).
+    // ── Trie — Structure of Arrays ────────────────────────────────────────────
+    /// All per-node slot counts in one flat allocation, indexed as
+    /// `node_counts[node_id * num_slots .. (node_id + 1) * num_slots]`.
+    ///
+    /// This replaces the per-node `Vec<u16>` from the AoS design, collapsing
+    /// N separate heap allocations into one.
+    node_counts: Vec<u16>,
+    /// Number of distinct non-zero slots for each node (parallel to below).
+    node_unique: Vec<u16>,
+    /// Sum of all counts for each node.
+    node_total: Vec<u32>,
+    /// Sparse `byte → child_node_id` map for each node.
+    node_children: Vec<HashMap<u8, u32>>,
+    /// Number of nodes currently allocated (= `node_unique.len()`).
+    num_nodes: usize,
+
+    /// Index of the current trie node (active phrase-prefix context).
     current_node: usize,
 
     /// Cached cumulative distribution (`cumul[i]` = sum of weights for slots `0..i`).
@@ -203,19 +179,20 @@ impl Lz78Model {
         }
         let num_slots = slot_to_byte.len() + 1; // +1 for EOF sentinel
 
-        // Pre-allocate root node (index 0).
-        let root = TrieNode::new_empty(num_slots);
-        let mut nodes = Vec::with_capacity(1024);
-        nodes.push(root);
-
+        // Reserve capacity for the root node (index 0).
         let mut model = Self {
             num_slots,
             byte_to_slot,
             slot_to_byte,
-            nodes,
+            node_counts: Vec::with_capacity(num_slots * 1024),
+            node_unique: Vec::with_capacity(1024),
+            node_total: Vec::with_capacity(1024),
+            node_children: Vec::with_capacity(1024),
+            num_nodes: 0,
             current_node: 0,
             cumul: vec![0u32; num_slots + 1],
         };
+        model.push_node(); // root node at index 0
         model.rebuild_cumul();
         model
     }
@@ -226,6 +203,51 @@ impl Lz78Model {
     /// [`new_with_active`](Self::new_with_active).
     pub fn new() -> Self {
         Self::new_with_active(&[true; 256])
+    }
+
+    /// Appends a new all-zero node, returning its index.
+    #[inline]
+    fn push_node(&mut self) -> usize {
+        let idx = self.num_nodes;
+        self.node_counts
+            .extend(std::iter::repeat(0u16).take(self.num_slots));
+        self.node_unique.push(0);
+        self.node_total.push(0);
+        self.node_children.push(HashMap::new());
+        self.num_nodes += 1;
+        idx
+    }
+
+    /// Returns the count slice for `node`.
+    #[inline]
+    fn counts_of(&self, node: usize) -> &[u16] {
+        let base = node * self.num_slots;
+        &self.node_counts[base..base + self.num_slots]
+    }
+
+    /// Increments the count for `slot` in `node`, rescaling first if needed.
+    #[inline]
+    fn update_node(&mut self, node: usize, slot: usize) {
+        if self.node_total[node] >= MAX_DENOM {
+            let base = node * self.num_slots;
+            let ns = self.num_slots;
+            let mut new_total = 0u32;
+            for i in 0..ns {
+                let c = &mut self.node_counts[base + i];
+                if *c > 0 {
+                    *c = (*c / 2).max(1);
+                    new_total += *c as u32;
+                }
+            }
+            self.node_total[node] = new_total;
+            // unique is unchanged because .max(1) keeps all non-zero counts non-zero
+        }
+        let c = &mut self.node_counts[node * self.num_slots + slot];
+        if *c == 0 {
+            self.node_unique[node] += 1;
+        }
+        *c += 1;
+        self.node_total[node] += 1;
     }
 
     /// Rebuilds the cumulative distribution from the current trie node.
@@ -249,15 +271,16 @@ impl Lz78Model {
 
         // ── L1: current node (phrase-context) ───────────────────────────────
         if self.current_node != 0 {
-            let node = &self.nodes[self.current_node];
-            let (active_unique, active_total) = count_active_node(node, excl, ns);
+            let (active_unique, active_total) =
+                count_active_soa(self.counts_of(self.current_node), excl, ns);
             if active_unique > 0 {
                 let esc_fp = (active_unique as u64 * FP_ONE) / (active_total as u64 + 1);
                 let match_w = (weight * (FP_ONE - esc_fp)) >> FP_BITS;
                 let at = active_total as u64;
+                let cur_counts = self.counts_of(self.current_node);
                 for s in 0..ns {
-                    if !excl[s] && node.counts[s] > 0 {
-                        blend[s] += match_w * node.counts[s] as u64 / at;
+                    if !excl[s] && cur_counts[s] > 0 {
+                        blend[s] += match_w * cur_counts[s] as u64 / at;
                         excl[s] = true;
                     }
                 }
@@ -265,20 +288,19 @@ impl Lz78Model {
             }
         }
 
-        // ── L0: root counts (global fallback) ───────────────────────────────
+        // ── L0: root counts (global fallback with Laplace +1) ───────────────
         if weight > 0 {
-            let root = &self.nodes[0];
+            let root_counts = self.counts_of(0);
             let mut active_total_0: u64 = 0;
             for s in 0..ns {
                 if !excl[s] {
-                    // Add 1 for Laplace smoothing at the root level.
-                    active_total_0 += root.counts[s] as u64 + 1;
+                    active_total_0 += root_counts[s] as u64 + 1;
                 }
             }
+            let root_counts = self.counts_of(0); // re-borrow after loop
             for s in 0..ns {
                 if !excl[s] {
-                    let smoothed = root.counts[s] as u64 + 1;
-                    blend[s] += weight * smoothed / active_total_0;
+                    blend[s] += weight * (root_counts[s] as u64 + 1) / active_total_0;
                 }
             }
         }
@@ -312,10 +334,9 @@ impl Lz78Model {
             Some(&b) => self.byte_to_slot[b as usize] as usize,
         };
 
-        // Update the current node's counts.
-        self.nodes[self.current_node].update(slot);
+        self.update_node(self.current_node, slot);
 
-        // For EOF we do not extend the trie — just reset to root.
+        // For EOF, do not extend the trie — just reset to root.
         let b = match symbol {
             None => {
                 self.current_node = 0;
@@ -324,39 +345,34 @@ impl Lz78Model {
             Some(&b) => b,
         };
 
-        // Advance or create trie child.
-        let child_idx = self.nodes[self.current_node].children.get(&b).copied();
+        // Advance trie state or create a new child.
+        let child_idx = self.node_children[self.current_node].get(&b).copied();
 
         match child_idx {
             Some(idx) => {
-                // Phrase continues: move deeper into the trie.
                 self.current_node = idx as usize;
             }
             None => {
-                // New phrase boundary.
-                if self.nodes.len() < MAX_TRIE_NODES {
-                    let new_idx = self.nodes.len() as u32;
-                    self.nodes.push(TrieNode::new_empty(self.num_slots));
-                    self.nodes[self.current_node]
-                        .children
-                        .insert(b, new_idx);
+                if self.num_nodes < MAX_TRIE_NODES {
+                    let new_idx = self.push_node() as u32;
+                    self.node_children[self.current_node].insert(b, new_idx);
                 }
-                // Reset to root for the next phrase (whether or not we added a node).
                 self.current_node = 0;
             }
         }
     }
 }
 
-/// Counts non-excluded slots with non-zero count, returning `(unique, total)`.
+/// Counts non-excluded slots with non-zero count in a flat count slice,
+/// returning `(active_unique, active_total)`.
 #[inline]
-fn count_active_node(node: &TrieNode, excl: &[bool], ns: usize) -> (u16, u32) {
+fn count_active_soa(counts: &[u16], excl: &[bool], ns: usize) -> (u16, u32) {
     let mut unique: u16 = 0;
     let mut total: u32 = 0;
     for s in 0..ns {
-        if !excl[s] && node.counts[s] > 0 {
+        if !excl[s] && counts[s] > 0 {
             unique += 1;
-            total += node.counts[s] as u32;
+            total += counts[s] as u32;
         }
     }
     (unique, total)

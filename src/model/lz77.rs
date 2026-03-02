@@ -177,12 +177,17 @@ impl LaplaceEntry {
     }
 }
 
-/// Non-Laplace frequency entry for conditioned levels (counts start at 0).
+/// Non-Laplace frequency entry for the LZ context table (level 2).
 ///
 /// `unique` tracks distinct seen slots; used for Method D escape estimation.
+/// Uses `Box<[u16]>` instead of `Vec<u16>` to eliminate the surplus capacity
+/// field — entries are never resized after creation.
+///
+/// **Level-1 (prev-byte) entries** are stored flat in [`Lz77Model`]
+/// (fields `entries1_counts`, `entries1_unique`, `entries1_total`).
 #[derive(Clone)]
 struct ContextEntry {
-    counts: Vec<u16>,
+    counts: Box<[u16]>,
     unique: u16,
     total: u32,
 }
@@ -190,7 +195,7 @@ struct ContextEntry {
 impl ContextEntry {
     fn new_empty(num_slots: usize) -> Self {
         Self {
-            counts: vec![0u16; num_slots],
+            counts: vec![0u16; num_slots].into_boxed_slice(),
             unique: 0,
             total: 0,
         }
@@ -254,8 +259,15 @@ pub struct Lz77Model {
     // ── Probability tables -----------------------------------------------------
     /// Level-0: Laplace global fallback.
     entry0: LaplaceEntry,
-    /// Level-1: one entry per previous byte (256 pre-allocated).
-    entries1: Box<[ContextEntry]>,
+    /// Level-1: one contiguous allocation of `256 × num_slots` u16 values.
+    ///
+    /// Context `ctx` occupies indices `ctx * num_slots .. (ctx+1) * num_slots`.
+    /// This replaces 256 separate `Vec<u16>` heap allocations with one block.
+    entries1_counts: Box<[u16]>,
+    /// Distinct non-zero slot count per prev-byte context (length 256).
+    entries1_unique: Box<[u16]>,
+    /// Sum of counts per prev-byte context (length 256).
+    entries1_total: Box<[u32]>,
     /// Level-2: LZ context table keyed by `(match_byte as u16) << 8 | prev_byte`.
     ///
     /// Lazily allocated; capped at [`MAX_LZ_CONTEXTS`] entries.
@@ -289,10 +301,9 @@ impl Lz77Model {
         }
         let num_slots = slot_to_byte.len() + 1;
 
-        let entries1 = (0..256)
-            .map(|_| ContextEntry::new_empty(num_slots))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
+        let entries1_counts = vec![0u16; 256 * num_slots].into_boxed_slice();
+        let entries1_unique = vec![0u16; 256].into_boxed_slice();
+        let entries1_total = vec![0u32; 256].into_boxed_slice();
 
         let mut model = Self {
             num_slots,
@@ -305,7 +316,9 @@ impl Lz77Model {
             hash3_chain: vec![NO_POS; WINDOW_SIZE].into_boxed_slice(),
             hash2_head: vec![NO_POS; 65536].into_boxed_slice(),
             entry0: LaplaceEntry::new(num_slots),
-            entries1,
+            entries1_counts,
+            entries1_unique,
+            entries1_total,
             entries_lz: HashMap::new(),
             stream_pos: 0,
             prev_byte: 0,
@@ -326,6 +339,31 @@ impl Lz77Model {
     }
 
     // ── Hash helpers ─────────────────────────────────────────────────────────
+
+    /// Increments `slot` in the level-1 table for context `ctx`,
+    /// rescaling first if the total has reached [`MAX_DENOM`].
+    #[inline]
+    fn update_e1(&mut self, ctx: usize, slot: usize) {
+        if self.entries1_total[ctx] >= MAX_DENOM {
+            let base = ctx * self.num_slots;
+            let ns = self.num_slots;
+            let mut new_total = 0u32;
+            for i in 0..ns {
+                let c = &mut self.entries1_counts[base + i];
+                if *c > 0 {
+                    *c = (*c / 2).max(1);
+                    new_total += *c as u32;
+                }
+            }
+            self.entries1_total[ctx] = new_total;
+        }
+        let c = &mut self.entries1_counts[ctx * self.num_slots + slot];
+        if *c == 0 {
+            self.entries1_unique[ctx] += 1;
+        }
+        *c += 1;
+        self.entries1_total[ctx] += 1;
+    }
 
     /// Computes a 3-byte rolling hash from bytes `(a, b, c)`.
     ///
@@ -416,14 +454,15 @@ impl Lz77Model {
         if self.has_match {
             let lz_key = (self.match_byte as u16) << 8 | self.prev_byte as u16;
             if let Some(e) = self.entries_lz.get(&lz_key) {
-                apply_method_d(e, excl, ns, &mut weight, blend);
+                apply_method_d(&e.counts, excl, ns, &mut weight, blend);
             }
         }
 
         // ── Level 1: prev_byte context ───────────────────────────────────────
         if weight > 0 {
-            let e = &self.entries1[self.prev_byte as usize];
-            apply_method_d(e, excl, ns, &mut weight, blend);
+            let ctx = self.prev_byte as usize;
+            let base = ctx * ns;
+            apply_method_d(&self.entries1_counts[base..base + ns], excl, ns, &mut weight, blend);
         }
 
         // ── Level 0: Laplace global fallback ─────────────────────────────────
@@ -482,7 +521,7 @@ impl Lz77Model {
 
         // Update frequency tables.
         self.entry0.update(slot);
-        self.entries1[self.prev_byte as usize].update(slot);
+        self.update_e1(self.prev_byte as usize, slot);
 
         if self.has_match {
             let lz_key = (self.match_byte as u16) << 8 | self.prev_byte as u16;
@@ -539,12 +578,13 @@ impl Lz77Model {
 
 /// Applies one level's Method D contribution to the blend with full exclusion.
 ///
-/// Computes `active_unique` and `active_total` (excluding already-excluded
-/// slots), then distributes `weight × (1 − esc)` among active unseen slots.
-/// Updates `weight` and marks contributed slots as excluded.
+/// Accepts the raw count slice `counts` directly (flat array slice for level-1
+/// or `&entry.counts` for the LZ HashMap table).
+/// Distributes `weight × (1 − esc)` among active unseen slots,
+/// updates `weight`, and marks contributed slots as excluded.
 #[inline]
 fn apply_method_d(
-    entry: &ContextEntry,
+    counts: &[u16],
     excl: &mut [bool],
     ns: usize,
     weight: &mut u64,
@@ -553,9 +593,9 @@ fn apply_method_d(
     let mut active_unique: u16 = 0;
     let mut active_total: u32 = 0;
     for s in 0..ns {
-        if !excl[s] && entry.counts[s] > 0 {
+        if !excl[s] && counts[s] > 0 {
             active_unique += 1;
-            active_total += entry.counts[s] as u32;
+            active_total += counts[s] as u32;
         }
     }
     if active_unique == 0 {
@@ -567,8 +607,8 @@ fn apply_method_d(
     let at = active_total as u64;
 
     for s in 0..ns {
-        if !excl[s] && entry.counts[s] > 0 {
-            blend[s] += match_w * entry.counts[s] as u64 / at;
+        if !excl[s] && counts[s] > 0 {
+            blend[s] += match_w * counts[s] as u64 / at;
             excl[s] = true;
         }
     }

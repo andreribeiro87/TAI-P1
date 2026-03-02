@@ -163,12 +163,17 @@ impl LaplaceEntry {
     }
 }
 
-/// Per-context frequency entry for orders 1 through [`MAX_ORDER`].
+/// Per-context frequency entry for orders **2** through [`MAX_ORDER`].
 ///
 /// Counts start at zero; `unique` tracks distinct observed slots.
+/// Uses `Box<[u16]>` instead of `Vec<u16>` to eliminate the surplus capacity
+/// field — entries are never resized after creation.
+///
+/// **Order-1 entries** are stored as three flat arrays in [`PpmStarModel`]
+/// (fields `entries1_counts`, `entries1_unique`, `entries1_total`).
 #[derive(Clone)]
 struct ContextEntry {
-    counts: Vec<u16>,
+    counts: Box<[u16]>,
     /// Number of distinct slots with `counts[s] > 0`.
     unique: u16,
     total: u32,
@@ -177,7 +182,7 @@ struct ContextEntry {
 impl ContextEntry {
     fn new_empty(num_slots: usize) -> Self {
         Self {
-            counts: vec![0u16; num_slots],
+            counts: vec![0u16; num_slots].into_boxed_slice(),
             unique: 0,
             total: 0,
         }
@@ -197,13 +202,6 @@ impl ContextEntry {
         }
         self.counts[slot] += 1;
         self.total += 1;
-    }
-
-    /// Returns `true` if this context is deterministic: only one distinct
-    /// symbol has been observed and it has been seen enough times.
-    #[inline]
-    fn is_deterministic(&self) -> bool {
-        self.unique == 1 && self.total >= MIN_TOTAL_DETERMINISTIC
     }
 }
 
@@ -225,8 +223,15 @@ pub struct PpmStarModel {
 
     /// Laplace-initialised order-0 global entry.
     entry0: LaplaceEntry,
-    /// Order-1 tables, eagerly pre-allocated (one per possible preceding byte).
-    entries1: Box<[ContextEntry]>,
+    /// Order-1 counts — one flat allocation of `256 × num_slots` u16 values.
+    ///
+    /// Context `ctx` occupies indices `ctx * num_slots .. (ctx+1) * num_slots`.
+    /// Replaces 256 separate `Vec<u16>` allocations with one contiguous block.
+    entries1_counts: Box<[u16]>,
+    /// Distinct non-zero slot count per order-1 context (length 256).
+    entries1_unique: Box<[u16]>,
+    /// Sum of counts per order-1 context (length 256).
+    entries1_total: Box<[u32]>,
     /// Orders 2–[`MAX_ORDER`]: one lazy `HashMap` per order.
     ///
     /// Index `i` corresponds to order `i + 2`.  Keys pack the last `k` bytes
@@ -263,10 +268,9 @@ impl PpmStarModel {
         }
         let num_slots = slot_to_byte.len() + 1;
 
-        let entries1 = (0..256)
-            .map(|_| ContextEntry::new_empty(num_slots))
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
+        let entries1_counts = vec![0u16; 256 * num_slots].into_boxed_slice();
+        let entries1_unique = vec![0u16; 256].into_boxed_slice();
+        let entries1_total = vec![0u32; 256].into_boxed_slice();
 
         let entries_high = (0..MAX_ORDER - 1)
             .map(|_| HashMap::<u64, ContextEntry>::new())
@@ -278,7 +282,9 @@ impl PpmStarModel {
             byte_to_slot,
             slot_to_byte,
             entry0: LaplaceEntry::new(num_slots),
-            entries1,
+            entries1_counts,
+            entries1_unique,
+            entries1_total,
             entries_high,
             ctx_buf: 0,
             ctx_buf_hi: 0,
@@ -287,6 +293,31 @@ impl PpmStarModel {
         };
         model.rebuild_cumul();
         model
+    }
+
+    /// Increments `slot` in the order-1 table for context `ctx`,
+    /// rescaling first if the total has reached [`MAX_DENOM`].
+    #[inline]
+    fn update_e1(&mut self, ctx: usize, slot: usize) {
+        if self.entries1_total[ctx] >= MAX_DENOM {
+            let base = ctx * self.num_slots;
+            let ns = self.num_slots;
+            let mut new_total = 0u32;
+            for i in 0..ns {
+                let c = &mut self.entries1_counts[base + i];
+                if *c > 0 {
+                    *c = (*c / 2).max(1);
+                    new_total += *c as u32;
+                }
+            }
+            self.entries1_total[ctx] = new_total;
+        }
+        let c = &mut self.entries1_counts[ctx * self.num_slots + slot];
+        if *c == 0 {
+            self.entries1_unique[ctx] += 1;
+        }
+        *c += 1;
+        self.entries1_total[ctx] += 1;
     }
 
     /// Constructs a model covering all 256 byte values plus EOF.
@@ -338,12 +369,15 @@ impl PpmStarModel {
             }
 
             if k == 1 {
-                let e = &self.entries1[(ctx_buf & 0xFF) as usize];
-                apply_order(e, excl, ns, &mut weight, blend);
+                let idx = (ctx_buf & 0xFF) as usize;
+                let base = idx * ns;
+                apply_order(&self.entries1_counts[base..base + ns],
+                            self.entries1_unique[idx], self.entries1_total[idx],
+                            excl, ns, &mut weight, blend);
             } else {
                 let key = Self::ctx_key(ctx_buf, ctx_buf_hi, k);
                 if let Some(e) = self.entries_high[k - 2].get(&key) {
-                    apply_order(e, excl, ns, &mut weight, blend);
+                    apply_order(&e.counts, e.unique, e.total, excl, ns, &mut weight, blend);
                 }
             }
         }
@@ -403,7 +437,7 @@ impl PpmStarModel {
 
         if self.seen >= 1 {
             let idx = (self.ctx_buf & 0xFF) as usize;
-            self.entries1[idx].update(slot);
+            self.update_e1(idx, slot);
         }
 
         for k in 2..=self.seen.min(MAX_ORDER) {
@@ -434,6 +468,9 @@ impl PpmStarModel {
 /// Applies one order's contribution to the blend, with the PPM* deterministic
 /// shortcut and Method D escape for non-deterministic contexts.
 ///
+/// Accepts the raw count slice `counts` plus pre-extracted `unique` and
+/// `total` (from the flat order-1 arrays or from a `ContextEntry`).
+///
 /// * **Deterministic** (`unique == 1` and sufficient evidence): escape = 0,
 ///   full `weight` flows to the one known symbol.
 /// * **Non-deterministic**: Method D escape `unique / (total + 1)`, partial
@@ -442,7 +479,9 @@ impl PpmStarModel {
 /// Marks contributed slots as excluded so lower orders skip them.
 #[inline]
 fn apply_order(
-    entry: &ContextEntry,
+    counts: &[u16],
+    entry_unique: u16,
+    entry_total: u32,
     excl: &mut [bool],
     ns: usize,
     weight: &mut u64,
@@ -451,18 +490,18 @@ fn apply_order(
     let mut active_unique: u16 = 0;
     let mut active_total: u32 = 0;
     for s in 0..ns {
-        if !excl[s] && entry.counts[s] > 0 {
+        if !excl[s] && counts[s] > 0 {
             active_unique += 1;
-            active_total += entry.counts[s] as u32;
+            active_total += counts[s] as u32;
         }
     }
     if active_unique == 0 {
         return;
     }
 
-    // Deterministic shortcut: if exactly one active symbol with sufficient
-    // evidence, assign all remaining weight to it (no escape).
-    let deterministic = active_unique == 1 && entry.is_deterministic();
+    let deterministic = active_unique == 1
+        && entry_unique == 1
+        && entry_total >= MIN_TOTAL_DETERMINISTIC;
 
     let (match_w, new_weight) = if deterministic {
         (*weight, 0u64)
@@ -475,8 +514,8 @@ fn apply_order(
 
     let at = active_total as u64;
     for s in 0..ns {
-        if !excl[s] && entry.counts[s] > 0 {
-            blend[s] += match_w * entry.counts[s] as u64 / at;
+        if !excl[s] && counts[s] > 0 {
+            blend[s] += match_w * counts[s] as u64 / at;
             excl[s] = true;
         }
     }
