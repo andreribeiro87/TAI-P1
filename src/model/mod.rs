@@ -23,6 +23,7 @@
 //! | [`Lz78Model`]            | LZ78 trie coder    | Yes      | phrase trie  |
 //! | [`LstmModel`]            | LSTM (H=16, Adam)  | Yes      | full sequence|
 //! | [`CMixModel`]            | Context mixing     | Yes      | orders 0–4   |
+//! | [`FxCmixModel`]          | FxCmix (fx2-cmix)  | Yes      | orders+sparse+match|
 //! | [`FenwickOrder0Model`]   | Fenwick tree       | Yes      | None         |
 //! | [`FenwickOrder1Model`]   | Fenwick tree       | Yes      | last 1 byte  |
 //! | [`FenwickOrder2Model`]   | Fenwick tree       | Yes      | last 2 bytes |
@@ -43,6 +44,7 @@
 
 pub mod cmix;
 pub mod fenwick;
+pub mod fxcmix;
 pub mod lstm;
 pub mod lz77;
 pub mod lz78;
@@ -58,6 +60,7 @@ use clap::ValueEnum;
 use arithmetic_coding::Model;
 
 use cmix::CMixModel;
+use fxcmix::FxCmixModel;
 use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};
 use markov::{Order1Model, Order2Model, Order3Model};
 use order0::adaptive::AdaptiveOrder0Model;
@@ -175,6 +178,7 @@ impl_ppm_compress_model!(
     Lz78Model    => "Lz78",
     LstmModel    => "Lstm",
     CMixModel    => "CMix",
+    FxCmixModel  => "FxCmix",
 );
 
 // ── Single-source model registry ─────────────────────────────────────────────
@@ -342,4 +346,8 @@ define_models! {
     /// Context-mixing model: blends five order-(0–4) adaptive sub-models via
     /// online exponential weighting (PAQ-style mixer).
     CMix = 15, "cmix (context mixing, orders 0-4, exp-weight mixer)", CMixModel;
+    /// FxCmix: context-dependent mixer (256 weight vectors), 8 sub-models
+    /// (orders 0–4 + sparse-2a + sparse-2b + match model), weight-update
+    /// skipping.  Inspired by fx2-cmix by Kaido Orav & Byron Knoll.
+    FxCmix = 16, "fxcmix (fx2-cmix: ctx-dep weights, sparse+match, update-skip)", FxCmixModel;
 }
