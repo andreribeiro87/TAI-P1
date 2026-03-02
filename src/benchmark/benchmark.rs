@@ -55,6 +55,8 @@ pub const ALL_MODELS: &[(ModelKind, &str)] = &[
     (ModelKind::FenwickOrder2, "fenwick-order-2"),
     (ModelKind::PpmD, "ppm-d"),
     (ModelKind::PpmStar, "ppm-star"),
+    (ModelKind::Lz77, "lz77"),
+    (ModelKind::Lz78, "lz78"),
 ];
 
 /// File names (relative to `data_dir`) that the benchmark targets.
@@ -74,6 +76,8 @@ const PALETTE: &[RGBColor] = &[
     RGBColor(255, 105, 180), // hot-pink      – fenwick-order-2
     RGBColor(128, 128, 0),   // olive        – ppm-d
     RGBColor(0, 128, 128),   // teal         – ppm-star
+    RGBColor(34, 139, 34),   // forest-green – lz77
+    RGBColor(255, 69, 0),    // orange-red   – lz78
 ];
 
 // ── Public data type ──────────────────────────────────────────────────────────

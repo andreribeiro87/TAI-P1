@@ -19,6 +19,8 @@
 //! | [`PpmzModel`]            | PPM C + SEE        | Yes      | orders 0–4   |
 //! | [`PpmdModel`]            | PPM-D Method D     | Yes      | orders 0–8   |
 //! | [`PpmStarModel`]         | PPM* deterministic | Yes      | orders 0–16  |
+//! | [`Lz77Model`]            | LZ77 match coder   | Yes      | window 256 KB|
+//! | [`Lz78Model`]            | LZ78 trie coder    | Yes      | phrase trie  |
 //! | [`FenwickOrder0Model`]   | Fenwick tree       | Yes      | None         |
 //! | [`FenwickOrder1Model`]   | Fenwick tree       | Yes      | last 1 byte  |
 //! | [`FenwickOrder2Model`]   | Fenwick tree       | Yes      | last 2 bytes |
@@ -38,6 +40,8 @@
 //! Jordan – <https://crates.io/crates/arithmetic-coding>.
 
 pub mod fenwick;
+pub mod lz77;
+pub mod lz78;
 pub mod markov;
 pub mod order0;
 pub mod ppm;
@@ -57,6 +61,8 @@ use ppm::{PpmModel, active_mask_from_data, freq_to_mask, mask_to_freq};
 use ppmd::PpmdModel;
 use ppmstar::PpmStarModel;
 use ppmz::PpmzModel;
+use lz77::Lz77Model;
+use lz78::Lz78Model;
 
 /// Maximum allowed total frequency (denominator) shared by all models.
 ///
@@ -159,6 +165,8 @@ impl_ppm_compress_model!(
     PpmzModel    => "PpmZ",
     PpmdModel    => "PpmD",
     PpmStarModel => "PpmStar",
+    Lz77Model    => "Lz77",
+    Lz78Model    => "Lz78",
 );
 
 // ── Single-source model registry ─────────────────────────────────────────────
@@ -314,4 +322,10 @@ define_models! {
     PpmD = 10, "ppm-d (Shkarin Method D escape, orders 0-8)", PpmdModel;
     /// PPM*: deterministic-context shortcut + Method D escape, context orders 0–16.
     PpmStar = 11, "ppm-star (deterministic shortcut + Method D, orders 0-16)", PpmStarModel;
+    /// LZ77-inspired model: sliding-window hash-chain match finder drives a
+    /// three-level Method D probability blend (match-byte × prev-byte context).
+    Lz77 = 12, "lz77 (sliding-window match-byte context, 256 KB window)", Lz77Model;
+    /// LZ78 trie model: phrase trie conditions the probability distribution;
+    /// current trie node blended with global root fallback via Method D.
+    Lz78 = 13, "lz78 (phrase-trie context, up to 500K nodes)", Lz78Model;
 }
