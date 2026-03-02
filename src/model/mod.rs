@@ -21,6 +21,8 @@
 //! | [`PpmStarModel`]         | PPM* deterministic | Yes      | orders 0–16  |
 //! | [`Lz77Model`]            | LZ77 match coder   | Yes      | window 256 KB|
 //! | [`Lz78Model`]            | LZ78 trie coder    | Yes      | phrase trie  |
+//! | [`LstmModel`]            | LSTM (H=16, Adam)  | Yes      | full sequence|
+//! | [`CMixModel`]            | Context mixing     | Yes      | orders 0–4   |
 //! | [`FenwickOrder0Model`]   | Fenwick tree       | Yes      | None         |
 //! | [`FenwickOrder1Model`]   | Fenwick tree       | Yes      | last 1 byte  |
 //! | [`FenwickOrder2Model`]   | Fenwick tree       | Yes      | last 2 bytes |
@@ -39,7 +41,9 @@
 //! The arithmetic-coding crate used for the range-coding stage is authored by
 //! Jordan – <https://crates.io/crates/arithmetic-coding>.
 
+pub mod cmix;
 pub mod fenwick;
+pub mod lstm;
 pub mod lz77;
 pub mod lz78;
 pub mod markov;
@@ -53,11 +57,13 @@ use clap::ValueEnum;
 
 use arithmetic_coding::Model;
 
+use cmix::CMixModel;
 use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};
 use markov::{Order1Model, Order2Model, Order3Model};
 use order0::adaptive::AdaptiveOrder0Model;
 use order0::r#static::Order0Model;
 use ppm::{PpmModel, active_mask_from_data, freq_to_mask, mask_to_freq};
+use lstm::LstmModel;
 use ppmd::PpmdModel;
 use ppmstar::PpmStarModel;
 use ppmz::PpmzModel;
@@ -167,6 +173,8 @@ impl_ppm_compress_model!(
     PpmStarModel => "PpmStar",
     Lz77Model    => "Lz77",
     Lz78Model    => "Lz78",
+    LstmModel    => "Lstm",
+    CMixModel    => "CMix",
 );
 
 // ── Single-source model registry ─────────────────────────────────────────────
@@ -328,4 +336,10 @@ define_models! {
     /// LZ78 trie model: phrase trie conditions the probability distribution;
     /// current trie node blended with global root fallback via Method D.
     Lz78 = 13, "lz78 (phrase-trie context, up to 500K nodes)", Lz78Model;
+    /// Online LSTM model: single-layer LSTM (H = 64) trained with Adam after
+    /// every symbol; pure Rust, no ML library required.
+    Lstm = 14, "lstm (online LSTM H=16, Adam, grad-accum-8)", LstmModel;
+    /// Context-mixing model: blends five order-(0–4) adaptive sub-models via
+    /// online exponential weighting (PAQ-style mixer).
+    CMix = 15, "cmix (context mixing, orders 0-4, exp-weight mixer)", CMixModel;
 }

@@ -57,6 +57,8 @@ pub const ALL_MODELS: &[(ModelKind, &str)] = &[
     (ModelKind::PpmStar, "ppm-star"),
     (ModelKind::Lz77, "lz77"),
     (ModelKind::Lz78, "lz78"),
+    (ModelKind::Lstm, "lstm"),
+    (ModelKind::CMix, "cmix"),
 ];
 
 /// File names (relative to `data_dir`) that the benchmark targets.
@@ -78,6 +80,8 @@ const PALETTE: &[RGBColor] = &[
     RGBColor(0, 128, 128),   // teal         – ppm-star
     RGBColor(34, 139, 34),   // forest-green – lz77
     RGBColor(255, 69, 0),    // orange-red   – lz78
+    RGBColor(100, 149, 237), // cornflower   – lstm
+    RGBColor(0, 200, 100),   // spring-green – cmix
 ];
 
 // ── Public data type ──────────────────────────────────────────────────────────
