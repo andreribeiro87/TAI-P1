@@ -17,6 +17,8 @@
 //! | [`Order3Model`]          | Markov             | Yes      | last 3 bytes |
 //! | [`PpmModel`]             | PPM blend          | Yes      | orders 0–3   |
 //! | [`PpmzModel`]            | PPM C + SEE        | Yes      | orders 0–4   |
+//! | [`PpmdModel`]            | PPM-D Method D     | Yes      | orders 0–8   |
+//! | [`PpmStarModel`]         | PPM* deterministic | Yes      | orders 0–16  |
 //! | [`FenwickOrder0Model`]   | Fenwick tree       | Yes      | None         |
 //! | [`FenwickOrder1Model`]   | Fenwick tree       | Yes      | last 1 byte  |
 //! | [`FenwickOrder2Model`]   | Fenwick tree       | Yes      | last 2 bytes |
@@ -39,6 +41,8 @@ pub mod fenwick;
 pub mod markov;
 pub mod order0;
 pub mod ppm;
+pub mod ppmd;
+pub mod ppmstar;
 pub mod ppmz;
 
 use clap::ValueEnum;
@@ -50,6 +54,8 @@ use markov::{Order1Model, Order2Model, Order3Model};
 use order0::adaptive::AdaptiveOrder0Model;
 use order0::r#static::Order0Model;
 use ppm::{PpmModel, active_mask_from_data, freq_to_mask, mask_to_freq};
+use ppmd::PpmdModel;
+use ppmstar::PpmStarModel;
 use ppmz::PpmzModel;
 
 /// Maximum allowed total frequency (denominator) shared by all models.
@@ -149,8 +155,10 @@ macro_rules! impl_ppm_compress_model {
 }
 
 impl_ppm_compress_model!(
-    PpmModel  => "PpmLite",
-    PpmzModel => "PpmZ",
+    PpmModel     => "PpmLite",
+    PpmzModel    => "PpmZ",
+    PpmdModel    => "PpmD",
+    PpmStarModel => "PpmStar",
 );
 
 // ── Single-source model registry ─────────────────────────────────────────────
@@ -302,4 +310,8 @@ define_models! {
     FenwickOrder1 = 8, "fenwick-order-1 (adaptive Fenwick tree, 1-byte context)", FenwickOrder1Model;
     /// Adaptive order-2 model using lazy per-context Fenwick trees (≤ 128 MiB RAM).
     FenwickOrder2 = 9, "fenwick-order-2 (adaptive Fenwick tree, 2-byte context, lazy)", FenwickOrder2Model;
+    /// PPM-D: full exclusion with Shkarin's Method D escape, context orders 0–8.
+    PpmD = 10, "ppm-d (Shkarin Method D escape, orders 0-8)", PpmdModel;
+    /// PPM*: deterministic-context shortcut + Method D escape, context orders 0–16.
+    PpmStar = 11, "ppm-star (deterministic shortcut + Method D, orders 0-16)", PpmStarModel;
 }

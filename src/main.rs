@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf, time::Instant};
+use std::{collections::HashSet, fs, path::PathBuf, time::Instant};
 
 use clap::{Parser, Subcommand};
 
@@ -97,6 +97,15 @@ enum Command {
         /// Results are appended to the output CSV and included in plots.
         #[arg(long, default_value_t = false)]
         external: bool,
+
+        /// Smart incremental mode: read the existing output CSV, detect which
+        /// models have already been benchmarked, run only the missing ones,
+        /// append the new rows, and regenerate the plots.
+        ///
+        /// Useful for resuming an interrupted benchmark or adding a newly
+        /// implemented model without re-running everything.
+        #[arg(long, default_value_t = false)]
+        smart: bool,
     },
 }
 
@@ -179,6 +188,7 @@ fn main() {
             models,
             from_csv,
             external,
+            smart,
         } => {
             use tai_p1::benchmark::benchmark::{
                 append_csv, generate_plots, read_csv, run_benchmarks, run_external_benchmarks,
@@ -187,7 +197,47 @@ fn main() {
 
             println!("=== Arithmetic-Coding Benchmark ===\n");
 
-            let mut results = if let Some(ref csv_path) = from_csv {
+            let mut results = if smart {
+                // ── Smart incremental mode ───────────────────────────────────
+                // Determine which models already have results in the output CSV.
+                let already_done: HashSet<String> =
+                    if std::path::Path::new(&output).exists() {
+                        read_csv(&output)
+                            .into_iter()
+                            .map(|r| r.model)
+                            .collect()
+                    } else {
+                        HashSet::new()
+                    };
+
+                // Map short CLI names back to ModelKind so we can filter ALL_MODELS.
+                use tai_p1::benchmark::benchmark::ALL_MODELS;
+                let missing_kinds: Vec<tai_p1::model::ModelKind> = ALL_MODELS
+                    .iter()
+                    .filter(|(_, label)| !already_done.contains(*label))
+                    .map(|(kind, _)| *kind)
+                    .collect();
+
+                if missing_kinds.is_empty() {
+                    println!("Smart mode: all models already present in '{output}', nothing to run.");
+                    read_csv(&output)
+                } else {
+                    let missing_labels: Vec<&str> = ALL_MODELS
+                        .iter()
+                        .filter(|(_, label)| !already_done.contains(*label))
+                        .map(|(_, label)| *label)
+                        .collect();
+                    println!(
+                        "Smart mode: {} model(s) missing — running: {}",
+                        missing_kinds.len(),
+                        missing_labels.join(", ")
+                    );
+                    let new_results = run_benchmarks(&data_dir, &missing_kinds, &[]);
+                    append_csv(&new_results, &output);
+                    // Reload full CSV so plots include all historical results.
+                    read_csv(&output)
+                }
+            } else if let Some(ref csv_path) = from_csv {
                 println!("Loading results from {csv_path} …");
                 read_csv(csv_path)
             } else {

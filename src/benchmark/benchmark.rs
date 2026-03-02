@@ -42,7 +42,7 @@ use crate::{compress::compress, decompress::decompress, mmap::mmap_read, model::
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 /// All models that the benchmark exercises.
-const ALL_MODELS: &[(ModelKind, &str)] = &[
+pub const ALL_MODELS: &[(ModelKind, &str)] = &[
     (ModelKind::Order0, "order-0"),
     (ModelKind::Order0Adaptive, "order-0-adaptive"),
     (ModelKind::Order1, "order-1"),
@@ -53,6 +53,8 @@ const ALL_MODELS: &[(ModelKind, &str)] = &[
     (ModelKind::FenwickOrder0, "fenwick-order-0"),
     (ModelKind::FenwickOrder1, "fenwick-order-1"),
     (ModelKind::FenwickOrder2, "fenwick-order-2"),
+    (ModelKind::PpmD, "ppm-d"),
+    (ModelKind::PpmStar, "ppm-star"),
 ];
 
 /// File names (relative to `data_dir`) that the benchmark targets.
@@ -70,6 +72,8 @@ const PALETTE: &[RGBColor] = &[
     RGBColor(128, 0, 128),   // purple       – fenwick-order-0
     RGBColor(255, 0, 255),   // magenta      – fenwick-order-1
     RGBColor(255, 105, 180), // hot-pink      – fenwick-order-2
+    RGBColor(128, 128, 0),   // olive        – ppm-d
+    RGBColor(0, 128, 128),   // teal         – ppm-star
 ];
 
 // ── Public data type ──────────────────────────────────────────────────────────
