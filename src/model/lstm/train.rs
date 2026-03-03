@@ -1,9 +1,8 @@
 use burn::nn::loss::CrossEntropyLossConfig;
-use burn::optim::AdamConfig;
 use burn::prelude::*;
 use burn::tensor::backend::AutodiffBackend;
 
-use super::model::{byte_to_onehot, LstmByteModel};
+use super::model::{LstmByteModel, byte_to_onehot};
 
 /// Training step output containing loss and updated state.
 pub struct LstmTrainOutput<B: Backend> {
@@ -129,12 +128,11 @@ pub struct OnlineTrainer<B: Backend> {
     /// Maximum steps before weight update
     grad_accum_max: usize,
 
-    /// Adam optimizer configuration
-    optimizer_config: AdamConfig,
+    // /// Adam optimizer configuration
+    // optimizer_config: AdamConfig,
 
-    /// Learning rate
-    learning_rate: f64,
-
+    // /// Learning rate
+    // learning_rate: f64,
     _phantom: std::marker::PhantomData<B>,
 }
 
@@ -146,12 +144,13 @@ impl<B: Backend> OnlineTrainer<B> {
     /// * `grad_accum_max` - Number of symbols to accumulate before updating weights
     /// * `learning_rate` - Learning rate for Adam optimizer
     pub fn new(grad_accum_max: usize, learning_rate: f64) -> Self {
+        println!("Learning rate: {}", learning_rate);
         Self {
             batch: TrainingBatch::with_capacity(grad_accum_max),
             step_count: 0,
             grad_accum_max,
-            optimizer_config: AdamConfig::new(),
-            learning_rate,
+            // optimizer_config: AdamConfig::new(),
+            // learning_rate,
             _phantom: std::marker::PhantomData,
         }
     }

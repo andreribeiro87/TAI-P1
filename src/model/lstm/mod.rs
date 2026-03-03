@@ -60,7 +60,7 @@ use burn::backend::NdArray;
 
 use crate::model::MAX_DENOM;
 
-use inference::{LstmInference, laplace_smooth, normalize_probs, probs_to_cumulative};
+use inference::LstmInference;
 use model::LstmByteModelConfig;
 use train::OnlineTrainer;
 
@@ -232,18 +232,18 @@ impl LstmModel {
     /// are requested. Normalizes the predicted probabilities and converts
     /// them to cumulative frequency format suitable for arithmetic coding.
     /// TODO: Make it usable.
-    fn update_cache(&mut self) {
-        let probs = if self.is_first {
-            self.inference.initial_probs()
-        } else {
-            self.inference.predict(self.context)
-        };
+    // fn update_cache(&mut self) {
+    //     let probs = if self.is_first {
+    //         self.inference.initial_probs()
+    //     } else {
+    //         self.inference.predict(self.context)
+    //     };
 
-        let normalized = normalize_probs(&probs);
-        let smoothed = laplace_smooth(&normalized, 0.001);
-        self.cached_cumulative = probs_to_cumulative(&smoothed, MAX_DENOM);
-        self.cache_valid = true;
-    }
+    //     let normalized = normalize_probs(&probs);
+    //     let smoothed = laplace_smooth(&normalized, 0.001);
+    //     self.cached_cumulative = probs_to_cumulative(&smoothed, MAX_DENOM);
+    //     self.cache_valid = true;
+    // }
 
     /// Resets the model state for processing a new file.
     ///
