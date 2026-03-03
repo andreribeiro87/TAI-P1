@@ -28,5 +28,6 @@ pub mod bins;
 pub mod compress;
 pub mod decompress;
 pub mod header;
+pub mod heuristic;
 pub mod mmap;
 pub mod model;

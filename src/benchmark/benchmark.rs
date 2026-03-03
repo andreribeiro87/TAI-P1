@@ -37,29 +37,33 @@ use std::{
 use plotters::prelude::*;
 use plotters::style::text_anchor::{HPos, Pos, VPos};
 
-use crate::{compress::compress, decompress::decompress, mmap::mmap_read, model::ModelKind};
+use crate::{
+    compress::compress, decompress::decompress, heuristic::infer_model_by_file_type,
+    mmap::mmap_read, model::ModelKind,
+};
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 /// All models that the benchmark exercises.
 pub const ALL_MODELS: &[(ModelKind, &str)] = &[
+    (ModelKind::Heuristic, "heuristic"),
     (ModelKind::Order0, "order-0"),
     (ModelKind::Order0Adaptive, "order-0-adaptive"),
     (ModelKind::Order1, "order-1"),
     (ModelKind::Order2, "order-2"),
     (ModelKind::Order3, "order-3"),
-    (ModelKind::PpmLite, "ppm-lite"),
-    (ModelKind::PpmZ, "ppm-z"),
+    // (ModelKind::PpmLite, "ppm-lite"),
+    // (ModelKind::PpmZ, "ppm-z"),
     (ModelKind::FenwickOrder0, "fenwick-order-0"),
-    (ModelKind::FenwickOrder1, "fenwick-order-1"),
-    (ModelKind::FenwickOrder2, "fenwick-order-2"),
-    (ModelKind::PpmD, "ppm-d"),
-    (ModelKind::PpmStar, "ppm-star"),
-    (ModelKind::Lz77, "lz77"),
-    (ModelKind::Lz78, "lz78"),
-    (ModelKind::Lstm, "lstm"),
-    (ModelKind::CMix, "cmix"),
-    (ModelKind::FxCmix, "fxcmix"),
+    // (ModelKind::FenwickOrder1, "fenwick-order-1"),
+    // (ModelKind::FenwickOrder2, "fenwick-order-2"),
+    // (ModelKind::PpmD, "ppm-d"),
+    // (ModelKind::PpmStar, "ppm-star"),
+    // (ModelKind::Lz77, "lz77"),
+    // (ModelKind::Lz78, "lz78"),
+    // (ModelKind::Lstm, "lstm"),
+    // (ModelKind::CMix, "cmix"),
+    // (ModelKind::FxCmix, "fxcmix"),
 ];
 
 /// File names (relative to `data_dir`) that the benchmark targets.
@@ -84,6 +88,7 @@ const PALETTE: &[RGBColor] = &[
     RGBColor(100, 149, 237), // cornflower   – lstm
     RGBColor(0, 200, 100),   // spring-green – cmix
     RGBColor(255, 215, 0),   // gold         – fxcmix
+    RGBColor(0, 0, 0),       // black        – heuristic
 ];
 
 // ── Public data type ──────────────────────────────────────────────────────────
@@ -174,6 +179,14 @@ pub fn run_benchmarks(
                 continue;
             }
 
+            let kind2 = match model_name {
+                &"heuristic" => {
+                    let model = infer_model_by_file_type(path.to_str().unwrap());
+                    model
+                }
+                _ => *kind,
+            };
+
             print!("  {model_name:8} × {file_name} … ");
 
             let data = match mmap_read(&path) {
@@ -187,7 +200,7 @@ pub fn run_benchmarks(
             let original_bytes = data.len() as u64;
 
             let t0 = Instant::now();
-            let compressed = match compress(&data, *kind) {
+            let compressed = match compress(&data, kind2) {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("compression error: {e}");

@@ -366,4 +366,6 @@ define_models! {
     /// (orders 0–4 + sparse-2a + sparse-2b + match model), weight-update
     /// skipping.  Inspired by fx2-cmix by Kaido Orav & Byron Knoll.
     FxCmix = 16, "fxcmix (fx2-cmix: ctx-dep weights, sparse+match, update-skip)", FxCmixModel;
+
+    Heuristic = 18, "heuristic (inferred from file type)", Order0Model;
 }

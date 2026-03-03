@@ -5,6 +5,7 @@ use clap::{Parser, Subcommand};
 use tai_p1::{
     compress::{compress, compress_parallel},
     decompress::decompress,
+    heuristic::infer_model_by_file_type,
     mmap::mmap_read,
     model::ModelKind,
 };
@@ -35,8 +36,8 @@ enum Command {
         ///
         /// The model is recorded in the compressed-file header; no `--model`
         /// flag is needed when decompressing.
-        #[arg(short, long, default_value = "order1")]
-        model: ModelKind,
+        #[arg(short, long)]
+        model: Option<ModelKind>,
         /// Block size in bytes for parallel block-based compression.
         ///
         /// When specified, the input is split into blocks of this size and
@@ -124,6 +125,8 @@ fn main() {
                 std::process::exit(1);
             });
 
+            let model = model.unwrap_or_else(|| infer_model_by_file_type(input.to_str().unwrap()));
+
             println!("model: {}", model.label());
             if let Some(bs) = block_size {
                 println!("parallel block size: {} bytes", bs);
@@ -200,15 +203,11 @@ fn main() {
             let mut results = if smart {
                 // ── Smart incremental mode ───────────────────────────────────
                 // Determine which models already have results in the output CSV.
-                let already_done: HashSet<String> =
-                    if std::path::Path::new(&output).exists() {
-                        read_csv(&output)
-                            .into_iter()
-                            .map(|r| r.model)
-                            .collect()
-                    } else {
-                        HashSet::new()
-                    };
+                let already_done: HashSet<String> = if std::path::Path::new(&output).exists() {
+                    read_csv(&output).into_iter().map(|r| r.model).collect()
+                } else {
+                    HashSet::new()
+                };
 
                 // Map short CLI names back to ModelKind so we can filter ALL_MODELS.
                 use tai_p1::benchmark::benchmark::ALL_MODELS;
@@ -219,7 +218,9 @@ fn main() {
                     .collect();
 
                 if missing_kinds.is_empty() {
-                    println!("Smart mode: all models already present in '{output}', nothing to run.");
+                    println!(
+                        "Smart mode: all models already present in '{output}', nothing to run."
+                    );
                     read_csv(&output)
                 } else {
                     let missing_labels: Vec<&str> = ALL_MODELS
