@@ -12,6 +12,7 @@ arcode = "0.2.4"
 arithmetic-coding = "0.4.0"
 bitbit = "0.2.0"
 bitstream-io = "2.6.0"
+burn = { version = "0.20.1", features = ["ndarray", "train"] }
 clap = { version = "4.5.60", features = ["derive"] }
 constriction = "0.4.2"
 memmap2 = "0.9.10"
