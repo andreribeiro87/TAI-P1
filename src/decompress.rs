@@ -61,7 +61,8 @@ fn decompress_sequential(data: &[u8]) -> io::Result<Vec<u8>> {
     let model = DynModel::from_header(header.model_kind, header.frequencies.as_ref());
 
     let bitreader = BitReader::endian(cursor, BigEndian);
-    let mut decoder = Decoder::new(model, bitreader);
+    let mut decoder =
+        Decoder::new(model, bitreader).unwrap_or_else(|_| panic!("failed to create decoder"));
 
     let decoded: Vec<u8> = decoder
         .decode_all()
