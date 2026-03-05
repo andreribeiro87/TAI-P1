@@ -168,7 +168,6 @@ pub struct FxCmixModel {
     byte_to_slot: [u16; ALPHABET_SIZE],
 
     // ── Sub-model tables ──────────────────────────────────────────────────────
-
     /// Order-0: single global entry.
     e0: SubEntry,
     /// Order-1: 256 eager entries, one per preceding byte.
@@ -188,7 +187,6 @@ pub struct FxCmixModel {
     e4_count: usize,
 
     // ── Context registers ─────────────────────────────────────────────────────
-
     ctx1: u8,
     ctx2: u16,
     ctx3: u32,
@@ -206,7 +204,6 @@ pub struct FxCmixModel {
     seen: usize,
 
     // ── Match model ───────────────────────────────────────────────────────────
-
     /// `match_table[h]` = `byte_value + 1` (0 means "no entry stored").
     ///
     /// Updated at each `update` call: `match_table[hash(ctx3)] ← true_byte+1`
@@ -215,7 +212,6 @@ pub struct FxCmixModel {
     match_table: Box<[u16]>,
 
     // ── Context-dependent mixer ───────────────────────────────────────────────
-
     /// Per-last-byte log-weight vectors.
     ///
     /// `log_alpha[c][k]` is the log-weight for sub-model `k` when the
@@ -229,7 +225,6 @@ pub struct FxCmixModel {
     mixer_ctx: u8,
 
     // ── Cached cumulative distribution ────────────────────────────────────────
-
     cumul: Vec<u32>,
 }
 
@@ -254,11 +249,9 @@ impl FxCmixModel {
             .collect::<Vec<_>>()
             .into_boxed_slice();
 
-        let log_alpha: Box<[[f64; K]]> = vec![[0.0f64; K]; ALPHABET_SIZE]
-            .into_boxed_slice();
+        let log_alpha: Box<[[f64; K]]> = vec![[0.0f64; K]; ALPHABET_SIZE].into_boxed_slice();
 
-        let match_table: Box<[u16]> = vec![0u16; MATCH_TABLE_SIZE]
-            .into_boxed_slice();
+        let match_table: Box<[u16]> = vec![0u16; MATCH_TABLE_SIZE].into_boxed_slice();
 
         let mut model = Self {
             num_slots,
@@ -721,7 +714,7 @@ impl Model for FxCmixModel {
 mod tests {
     use super::*;
     use arithmetic_coding::{Decoder, Encoder};
-    use bitstream_io::{BigEndian, BitWrite, BitWriter, BitReader};
+    use bitstream_io::{BigEndian, BitReader, BitWrite, BitWriter};
     use std::io::Cursor;
 
     fn roundtrip(data: &[u8]) {
@@ -737,7 +730,7 @@ mod tests {
             let model = FxCmixModel::new_with_active(&active);
             let mut bw = BitWriter::endian(Vec::new(), BigEndian);
             {
-                let mut enc = Encoder::new(model, &mut bw);
+                let enc = Encoder::new(model, &mut bw);
                 enc.encode_all(data.iter().copied())
                     .expect("encode_all failed");
             }

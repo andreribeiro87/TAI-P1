@@ -140,7 +140,6 @@ pub struct CMixModel {
     byte_to_slot: [u16; ALPHABET_SIZE],
 
     // ── Sub-model tables ──────────────────────────────────────────────────────
-
     /// Order-0: global (always present, single entry).
     e0: SubEntry,
     /// Order-1: one entry per last byte (256 entries, pre-allocated).
@@ -159,7 +158,6 @@ pub struct CMixModel {
     e4_count: usize,
 
     // ── Incremental context registers ─────────────────────────────────────────
-
     /// Last byte (= order-1 context key / index into `e1`).
     ctx1: u8,
     /// Last 2 bytes packed big-endian (order-2 key).
@@ -174,7 +172,6 @@ pub struct CMixModel {
     seen: usize,
 
     // ── Mixer ─────────────────────────────────────────────────────────────────
-
     /// Log-space mixing weights, one per sub-model.
     ///
     /// The actual weight for sub-model `k` is `softmax(log_alpha)[k]`.
@@ -182,7 +179,6 @@ pub struct CMixModel {
     log_alpha: [f64; K],
 
     // ── Cached cumulative distribution ────────────────────────────────────────
-
     /// `cumul[s]` = sum of integer weights for slots `0..s`.
     /// `cumul[num_slots]` = denominator (≤ `MAX_DENOM`).
     cumul: Vec<u32>,
@@ -487,7 +483,9 @@ impl Model for CMixModel {
 
     fn symbol(&self, value: u32) -> Option<u8> {
         let ns = self.num_slots;
-        let slot = self.cumul[..=ns].partition_point(|&c| c <= value).saturating_sub(1);
+        let slot = self.cumul[..=ns]
+            .partition_point(|&c| c <= value)
+            .saturating_sub(1);
         if slot == ns - 1 {
             None // EOF sentinel
         } else {
@@ -549,7 +547,7 @@ mod tests {
             let model = CMixModel::new_with_active(&active);
             let mut bw = BitWriter::endian(Vec::new(), BigEndian);
             {
-                let mut enc = Encoder::new(model, &mut bw);
+                let enc = Encoder::new(model, &mut bw);
                 enc.encode_all(data.iter().copied())
                     .expect("encode_all failed");
             }
@@ -596,7 +594,10 @@ mod tests {
     fn probability_sums_to_denominator() {
         let model = CMixModel::new();
         let denom = model.denominator();
-        assert!(denom <= MAX_DENOM, "denominator {denom} > MAX_DENOM {MAX_DENOM}");
+        assert!(
+            denom <= MAX_DENOM,
+            "denominator {denom} > MAX_DENOM {MAX_DENOM}"
+        );
         // Every active slot must map to a non-empty range.
         let mut prev = 0u32;
         for b in 0u8..=255 {
