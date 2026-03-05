@@ -66,7 +66,7 @@ pub const ALL_MODELS: &[(ModelKind, &str)] = &[
     (ModelKind::PpmStar, "ppm-star"),
     (ModelKind::Lz77, "lz77"),
     (ModelKind::Lz78, "lz78"),
-    (ModelKind::Lstm, "lstm"),
+    // (ModelKind::Lstm, "lstm"),
     (ModelKind::CMix, "cmix"),
     (ModelKind::FxCmix, "fxcmix"),
     (ModelKind::BwtM03, "bwt-m03"),
@@ -186,7 +186,7 @@ pub fn run_benchmarks(
             }
 
             let kind2 = match model_name {
-                &"heuristic" => {
+                &"heuristic-fast" | &"heuristic-normal" | &"heuristic-accurate" => {
                     let model = infer_model_by_file(
                         path.to_str().unwrap(),
                         HeuristicMode::from_str(model_name),
