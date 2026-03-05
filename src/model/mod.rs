@@ -48,6 +48,7 @@ pub mod cmix;
 pub mod fenwick;
 pub mod fxcmix;
 pub mod lstm;
+pub mod lstm2;
 pub mod lz77;
 pub mod lz78;
 pub mod markov;
@@ -63,18 +64,19 @@ use arithmetic_coding::Model;
 
 use bwt::BwtM03Model;
 use cmix::CMixModel;
-use fxcmix::FxCmixModel;
 use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};
+use fxcmix::FxCmixModel;
+use lstm::LstmModel;
+use lstm2::LstmModel as Lstm2Model;
+use lz77::Lz77Model;
+use lz78::Lz78Model;
 use markov::{Order1Model, Order2Model, Order3Model};
 use order0::adaptive::AdaptiveOrder0Model;
 use order0::r#static::Order0Model;
 use ppm::{PpmModel, active_mask_from_data, freq_to_mask, mask_to_freq};
-use lstm::LstmModel;
 use ppmd::PpmdModel;
 use ppmstar::PpmStarModel;
 use ppmz::PpmzModel;
-use lz77::Lz77Model;
-use lz78::Lz78Model;
 
 /// Maximum allowed total frequency (denominator) shared by all models.
 ///
@@ -180,10 +182,22 @@ impl_ppm_compress_model!(
     PpmStarModel => "PpmStar",
     Lz77Model    => "Lz77",
     Lz78Model    => "Lz78",
-    LstmModel    => "Lstm",
+    Lstm2Model   => "Lstm2",
     CMixModel    => "CMix",
     FxCmixModel  => "FxCmix",
 );
+
+impl CompressModel for LstmModel {
+    const HAS_FREQ_TABLE: bool = false;
+
+    fn build_for_compress(_data: &[u8]) -> (Self, Option<[u32; 256]>) {
+        (Self::new(), None)
+    }
+
+    fn build_from_header(_frequencies: Option<&[u32; 256]>) -> Self {
+        Self::new()
+    }
+}
 
 // ── Single-source model registry ─────────────────────────────────────────────
 
@@ -347,6 +361,8 @@ define_models! {
     /// Online LSTM model: single-layer LSTM (H = 64) trained with Adam after
     /// every symbol; pure Rust, no ML library required.
     Lstm = 14, "lstm (online LSTM H=16, Adam, grad-accum-8)", LstmModel;
+
+    Lstm2 = 17, "lstm (online LSTM H=16, Adam, grad-accum-8)", Lstm2Model;
     /// Context-mixing model: blends five order-(0–4) adaptive sub-models via
     /// online exponential weighting (PAQ-style mixer).
     CMix = 15, "cmix (context mixing, orders 0-4, exp-weight mixer)", CMixModel;
@@ -407,4 +423,6 @@ impl DynModel {
             _ => data,
         }
     }
+
+    Heuristic = 18, "heuristic (inferred from file type)", Order0Model;
 }

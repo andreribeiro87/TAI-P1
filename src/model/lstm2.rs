@@ -321,9 +321,7 @@ impl LstmModel {
         let wx_t: Vec<f32> = (0..WX_T_SIZE)
             .map(|_| lcg_f32(&mut rng) * scale_wx)
             .collect();
-        let wh: Vec<f32> = (0..WH_SIZE)
-            .map(|_| lcg_f32(&mut rng) * scale_wh)
-            .collect();
+        let wh: Vec<f32> = (0..WH_SIZE).map(|_| lcg_f32(&mut rng) * scale_wh).collect();
         let b: Vec<f32> = vec![0.0; GATES];
         let wout: Vec<f32> = (0..num_slots * H)
             .map(|_| lcg_f32(&mut rng) * scale_out)
@@ -561,10 +559,10 @@ impl LstmModel {
         // Backprop through gate activations.
         let mut d_gates = [0.0f32; GATES];
         for j in 0..H {
-            d_gates[j]           = d_i[j] * self.ci[j] * (1.0 - self.ci[j]);
-            d_gates[H + j]       = d_f[j] * self.cf[j] * (1.0 - self.cf[j]);
-            d_gates[2 * H + j]   = d_g[j] * (1.0 - self.cg[j] * self.cg[j]);
-            d_gates[3 * H + j]   = d_o[j] * self.co[j] * (1.0 - self.co[j]);
+            d_gates[j] = d_i[j] * self.ci[j] * (1.0 - self.ci[j]);
+            d_gates[H + j] = d_f[j] * self.cf[j] * (1.0 - self.cf[j]);
+            d_gates[2 * H + j] = d_g[j] * (1.0 - self.cg[j] * self.cg[j]);
+            d_gates[3 * H + j] = d_o[j] * self.co[j] * (1.0 - self.co[j]);
         }
 
         // Gradient clipping by global L2 norm of d_gates.
@@ -726,7 +724,10 @@ impl Model for LstmModel {
     }
 
     fn symbol(&self, value: u32) -> Option<u8> {
-        let idx = self.cumul.partition_point(|&c| c <= value).saturating_sub(1);
+        let idx = self
+            .cumul
+            .partition_point(|&c| c <= value)
+            .saturating_sub(1);
         if idx < self.num_slots - 1 {
             Some(self.slot_to_byte[idx])
         } else {
