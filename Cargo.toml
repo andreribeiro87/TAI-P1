@@ -15,7 +15,12 @@ bitstream-io = "4.4.0"
 burn = { version = "0.20.1", features = ["ndarray", "train"] }
 clap = { version = "4.5.60", features = ["derive"] }
 constriction = "0.4.2"
-infer = "0.19.0"
+file_type = { version = "0.8", features = [
+    "httpd",
+    "iana",
+    "linguist",
+    "pronom",
+] }
 memmap2 = "0.9.10"
 plotters = { version = "0.3.7", features = [
     "bitmap_backend",

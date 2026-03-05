@@ -389,6 +389,10 @@ define_models! {
     /// The BWT primary index (4 bytes LE) is stored in the compressed header's
     /// `extra_data` field; the statistical model resets for each block.
     BwtM03 = 18, "bwt-m03 (BWT + order-1 arithmetic coder, M03-inspired)", BwtM03Model;
+
+    HeuristicFast = 19, "heuristic (inferred from file type, fast)", Order0Model;
+    HeuristicNormal = 20, "heuristic (inferred from file type, normal)", Order0Model;
+    HeuristicAccurate = 21, "heuristic (inferred from file type, accurate)", Order0Model;
 }
 
 // ── Extra-header extensions ───────────────────────────────────────────────────
@@ -436,6 +440,4 @@ impl DynModel {
             _ => data,
         }
     }
-
-    Heuristic = 18, "heuristic (inferred from file type)", Order0Model;
 }
