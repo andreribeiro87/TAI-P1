@@ -24,7 +24,7 @@
 
 use std::io::{self, Read, Write};
 
-use crate::model::ModelKind;
+use crate::model::{ALPHABET_SIZE, ModelKind};
 
 /// Magic bytes that identify a TAI compressed file (sequential format).
 pub const MAGIC: &[u8; 4] = b"TAI1";
@@ -40,7 +40,7 @@ pub const MAGIC_PARALLEL: &[u8; 4] = b"TAI2";
 pub const HEADER_MIN_SIZE: usize = 4 + 1 + 8;
 
 /// Header size in bytes for the static [`ModelKind::Order0`] model.
-pub const HEADER_ORDER0_SIZE: usize = HEADER_MIN_SIZE + 256 * 4;
+pub const HEADER_ORDER0_SIZE: usize = HEADER_MIN_SIZE + ALPHABET_SIZE * 4;
 
 /// Metadata prepended to every compressed file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,8 +49,8 @@ pub struct Header {
     pub model_kind: ModelKind,
     /// Number of bytes in the original (uncompressed) file.
     pub original_size: u64,
-    /// Scaled per-symbol frequency counts — `Some` only for [`ModelKind::Order0`]-family.
-    pub frequencies: Option<[u32; 256]>,
+    /// Scaled per-symbol frequency counts — `Some` only for [`ModelKind::Order0`].
+    pub frequencies: Option<[u32; ALPHABET_SIZE]>,
     /// Model-specific extra bytes appended after the frequency table.
     ///
     /// For most models this is empty.  For [`ModelKind::BwtM03`] it holds
@@ -74,7 +74,7 @@ impl Header {
     }
 
     /// Creates a header for the static Order0 model with its frequency table.
-    pub fn new_order0(original_size: u64, frequencies: [u32; 256]) -> Self {
+    pub fn new_order0(original_size: u64, frequencies: [u32; ALPHABET_SIZE]) -> Self {
         Self {
             model_kind: ModelKind::Order0,
             original_size,
@@ -87,7 +87,7 @@ impl Header {
     pub fn new_with_freq(
         model_kind: ModelKind,
         original_size: u64,
-        frequencies: [u32; 256],
+        frequencies: [u32; ALPHABET_SIZE],
     ) -> Self {
         Self {
             model_kind,
@@ -144,7 +144,7 @@ impl Header {
         let original_size = u64::from_le_bytes(size_buf);
 
         let frequencies = if model_kind.has_freq_table() {
-            let mut freq = [0u32; 256];
+            let mut freq = [0u32; ALPHABET_SIZE];
             for f in freq.iter_mut() {
                 let mut buf = [0u8; 4];
                 reader.read_exact(&mut buf)?;
@@ -179,7 +179,7 @@ mod tests {
 
     #[test]
     fn order0_round_trip_serialization() {
-        let mut freq = [1u32; 256];
+        let mut freq = [1u32; ALPHABET_SIZE];
         freq[65] = 100;
         freq[66] = 200;
         let original = Header::new_order0(123_456_789, freq);

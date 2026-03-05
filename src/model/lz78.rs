@@ -70,6 +70,8 @@ use std::ops::Range;
 
 use arithmetic_coding::Model;
 
+use super::{ALPHABET_SIZE, NUM_SLOTS};
+
 /// Maximum number of trie nodes (including root).
 ///
 /// With the SoA layout the only truly large allocation is `node_counts`:
@@ -88,19 +90,19 @@ const FP_ONE: u64 = 1u64 << FP_BITS;
 
 // ── Active-alphabet helpers ──────────────────────────────────────────────────
 
-/// Returns a `[bool; 256]` presence mask; `mask[b]` is `true` iff byte `b`
+/// Returns a `[bool; ALPHABET_SIZE]` presence mask; `mask[b]` is `true` iff byte `b`
 /// appears at least once in `data`.
-pub fn active_mask_from_data(data: &[u8]) -> [bool; 256] {
-    let mut mask = [false; 256];
+pub fn active_mask_from_data(data: &[u8]) -> [bool; ALPHABET_SIZE] {
+    let mut mask = [false; ALPHABET_SIZE];
     for &b in data {
         mask[b as usize] = true;
     }
     mask
 }
 
-/// Encodes an active-byte mask as a `[u32; 256]` header table.
-pub fn mask_to_freq(mask: &[bool; 256]) -> [u32; 256] {
-    let mut freq = [0u32; 256];
+/// Encodes an active-byte mask as a `[u32; ALPHABET_SIZE]` header table.
+pub fn mask_to_freq(mask: &[bool; ALPHABET_SIZE]) -> [u32; ALPHABET_SIZE] {
+    let mut freq = [0u32; ALPHABET_SIZE];
     for (i, &active) in mask.iter().enumerate() {
         freq[i] = active as u32;
     }
@@ -108,8 +110,8 @@ pub fn mask_to_freq(mask: &[bool; 256]) -> [u32; 256] {
 }
 
 /// Reconstructs an active-byte mask from a header frequency table.
-pub fn freq_to_mask(freq: &[u32; 256]) -> [bool; 256] {
-    let mut mask = [false; 256];
+pub fn freq_to_mask(freq: &[u32; ALPHABET_SIZE]) -> [bool; ALPHABET_SIZE] {
+    let mut mask = [false; ALPHABET_SIZE];
     for (i, &f) in freq.iter().enumerate() {
         mask[i] = f != 0;
     }
@@ -135,7 +137,7 @@ pub struct Lz78Model {
     /// Number of coding slots = active bytes + 1 (EOF sentinel).
     num_slots: usize,
     /// Maps raw byte value → slot index.  `u16::MAX` = inactive.
-    byte_to_slot: [u16; 256],
+    byte_to_slot: [u16; ALPHABET_SIZE],
     /// Maps slot index → raw byte value (length = `num_slots − 1`).
     slot_to_byte: Vec<u8>,
 
@@ -168,8 +170,8 @@ impl Lz78Model {
     ///
     /// Both compressor and decompressor must be given the same mask so that
     /// their trie states evolve identically.
-    pub fn new_with_active(active: &[bool; 256]) -> Self {
-        let mut byte_to_slot = [u16::MAX; 256];
+    pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
+        let mut byte_to_slot = [u16::MAX; ALPHABET_SIZE];
         let mut slot_to_byte = Vec::new();
         for (b, &is_active) in active.iter().enumerate() {
             if is_active {
@@ -202,7 +204,7 @@ impl Lz78Model {
     /// Intended for unit tests.  For compression / decompression use
     /// [`new_with_active`](Self::new_with_active).
     pub fn new() -> Self {
-        Self::new_with_active(&[true; 256])
+        Self::new_with_active(&[true; ALPHABET_SIZE])
     }
 
     /// Appends a new all-zero node, returning its index.
@@ -261,10 +263,10 @@ impl Lz78Model {
     fn rebuild_cumul(&mut self) {
         let ns = self.num_slots;
 
-        let mut blend_arr = [0u64; 257];
+        let mut blend_arr = [0u64; NUM_SLOTS];
         let blend = &mut blend_arr[..ns];
 
-        let mut excl_arr = [false; 257];
+        let mut excl_arr = [false; NUM_SLOTS];
         let excl = &mut excl_arr[..ns];
 
         let mut weight: u64 = FP_ONE;

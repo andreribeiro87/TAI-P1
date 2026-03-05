@@ -42,8 +42,7 @@ use std::ops::Range;
 
 use arithmetic_coding::Model;
 
-/// Number of coding slots: 256 byte values + 1 EOF sentinel.
-const NUM_SLOTS: usize = 257;
+use super::{ALPHABET_SIZE, NUM_SLOTS};
 
 /// Fenwick tree array length (1-indexed: valid positions are `1..=NUM_SLOTS`).
 const TREE_LEN: usize = NUM_SLOTS + 1;
@@ -225,7 +224,7 @@ impl Model for FenwickOrder0Model {
     type ValueError = std::convert::Infallible;
 
     fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let slot = symbol.map_or(256, |&b| b as usize);
+        let slot = symbol.map_or(ALPHABET_SIZE, |&b| b as usize);
         Ok(self.tree.range(slot))
     }
 
@@ -239,14 +238,18 @@ impl Model for FenwickOrder0Model {
 
     fn symbol(&self, value: u32) -> Option<u8> {
         let slot = self.tree.find_slot(value);
-        if slot == 256 { None } else { Some(slot as u8) }
+        if slot == ALPHABET_SIZE {
+            None
+        } else {
+            Some(slot as u8)
+        }
     }
 
     fn update(&mut self, symbol: Option<&u8>) {
         if self.denominator() >= MAX_DENOM {
             self.rescale();
         }
-        let slot = symbol.map_or(256, |&b| b as usize);
+        let slot = symbol.map_or(ALPHABET_SIZE, |&b| b as usize);
         self.counts[slot] += 1;
         self.tree.update(slot + 1, 1); // Fenwick tree is 1-indexed
     }
@@ -271,10 +274,10 @@ impl Model for FenwickOrder0Model {
 /// 256 contexts × (257 counts `u32` + 258 tree entries `u32`)
 /// ≈ 256 × 2 KiB ≈ **512 KiB** worst-case.
 pub struct FenwickOrder1Model {
-    /// One Fenwick tree per possible last-byte context (256 contexts).
-    trees: Box<[FenwickTree; 256]>,
+    /// One Fenwick tree per possible last-byte context (`ALPHABET_SIZE` contexts).
+    trees: Box<[FenwickTree]>,
     /// Raw per-slot counts for every context (needed for halving on rescale).
-    counts: Box<[[u32; NUM_SLOTS]; 256]>,
+    counts: Box<[[u32; NUM_SLOTS]]>,
     /// The previous byte seen (the current context).  Starts at 0x00.
     context: usize,
 }
@@ -283,21 +286,17 @@ impl FenwickOrder1Model {
     /// Creates a new model with a uniform prior in every context.
     pub fn new() -> Self {
         // Heap-allocate to avoid blowing the stack with two large arrays.
-        let trees = {
-            let trees_vec: Vec<FenwickTree> = (0..256).map(|_| FenwickTree::uniform(1)).collect();
-            trees_vec
-                .try_into()
-                .unwrap_or_else(|_| unreachable!("always 256 elements"))
-        };
-        let counts = {
-            let counts_vec: Vec<[u32; NUM_SLOTS]> = (0..256).map(|_| [1u32; NUM_SLOTS]).collect();
-            counts_vec
-                .try_into()
-                .unwrap_or_else(|_| unreachable!("always 256 elements"))
-        };
+        let trees: Box<[FenwickTree]> = (0..ALPHABET_SIZE)
+            .map(|_| FenwickTree::uniform(1))
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
+        let counts: Box<[[u32; NUM_SLOTS]]> = (0..ALPHABET_SIZE)
+            .map(|_| [1u32; NUM_SLOTS])
+            .collect::<Vec<_>>()
+            .into_boxed_slice();
         Self {
-            trees: Box::new(trees),
-            counts: Box::new(counts),
+            trees,
+            counts,
             context: 0,
         }
     }
@@ -322,7 +321,7 @@ impl Model for FenwickOrder1Model {
     type ValueError = std::convert::Infallible;
 
     fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let slot = symbol.map_or(256, |&b| b as usize);
+        let slot = symbol.map_or(ALPHABET_SIZE, |&b| b as usize);
         Ok(self.trees[self.context].range(slot))
     }
 
@@ -336,7 +335,11 @@ impl Model for FenwickOrder1Model {
 
     fn symbol(&self, value: u32) -> Option<u8> {
         let slot = self.trees[self.context].find_slot(value);
-        if slot == 256 { None } else { Some(slot as u8) }
+        if slot == ALPHABET_SIZE {
+            None
+        } else {
+            Some(slot as u8)
+        }
     }
 
     fn update(&mut self, symbol: Option<&u8>) {
@@ -344,7 +347,7 @@ impl Model for FenwickOrder1Model {
         if self.trees[ctx].total() >= MAX_DENOM {
             self.rescale_context(ctx);
         }
-        let slot = symbol.map_or(256, |&b| b as usize);
+        let slot = symbol.map_or(ALPHABET_SIZE, |&b| b as usize);
         self.counts[ctx][slot] += 1;
         self.trees[ctx].update(slot + 1, 1);
 
@@ -438,10 +441,10 @@ impl Model for FenwickOrder2Model {
     type ValueError = std::convert::Infallible;
 
     fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let slot = symbol.map_or(256, |&b| b as usize);
+        let slot = symbol.map_or(ALPHABET_SIZE, |&b| b as usize);
         match self.entry_ref() {
             Some(e) => Ok(e.tree.range(slot)),
-            // Context not yet seen: uniform probability (count 1 each out of 257).
+            // Context not yet seen: uniform probability (count 1 each out of NUM_SLOTS).
             None => Ok(slot as u32..slot as u32 + 1),
         }
     }
@@ -460,11 +463,15 @@ impl Model for FenwickOrder2Model {
         match self.entry_ref() {
             Some(e) => {
                 let slot = e.tree.find_slot(value);
-                if slot == 256 { None } else { Some(slot as u8) }
+                if slot == ALPHABET_SIZE {
+                    None
+                } else {
+                    Some(slot as u8)
+                }
             }
             // Uniform fallback: value maps directly to slot.
             None => {
-                if value as usize == 256 {
+                if value as usize == ALPHABET_SIZE {
                     None
                 } else {
                     Some(value as u8)
@@ -478,7 +485,7 @@ impl Model for FenwickOrder2Model {
         if entry.tree.total() >= MAX_DENOM {
             entry.rescale();
         }
-        let slot = symbol.map_or(256, |&b| b as usize);
+        let slot = symbol.map_or(ALPHABET_SIZE, |&b| b as usize);
         entry.counts[slot] += 1;
         entry.tree.update(slot + 1, 1);
 

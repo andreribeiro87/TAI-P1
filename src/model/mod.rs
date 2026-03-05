@@ -78,11 +78,24 @@ use ppmd::PpmdModel;
 use ppmstar::PpmStarModel;
 use ppmz::PpmzModel;
 
+/// Number of distinct symbol values in the alphabet.
+///
+/// For a full-byte alphabet this is 256 (values `0x00..=0xFF`).
+/// Change this constant to work with a smaller alphabet
+/// (e.g. `128` for 7-bit data, `4` for DNA bases).
+pub const ALPHABET_SIZE: usize = 256;
+
+/// Maximum number of coding slots: one per symbol value plus one EOF sentinel.
+///
+/// Equals `ALPHABET_SIZE + 1`.  Models that assign every symbol its own slot
+/// (Order-0, Order-1, Fenwick, …) use this as the fixed table width.
+pub const NUM_SLOTS: usize = ALPHABET_SIZE + 1;
+
 /// Maximum allowed total frequency (denominator) shared by all models.
 ///
 /// The `arithmetic-coding` crate's 32-bit range coder keeps its internal
 /// range above `2^16`; this cap of `2^14 = 16 384` leaves comfortable
-/// headroom for 257 probability slots while still fitting in a `u32`.
+/// headroom for `NUM_SLOTS` probability slots while still fitting in a `u32`.
 pub const MAX_DENOM: u32 = 1 << 14;
 
 // ── CompressModel trait ───────────────────────────────────────────────────────
@@ -95,19 +108,19 @@ pub const MAX_DENOM: u32 = 1 << 14;
 pub trait CompressModel:
     Model<B = u32, Symbol = u8, ValueError = std::convert::Infallible>
 {
-    /// `true` when the model stores a 256×u32 frequency / alphabet table in the header.
+    /// `true` when the model stores an `ALPHABET_SIZE`×u32 frequency / alphabet table in the header.
     const HAS_FREQ_TABLE: bool;
 
     /// Build the model at compression time.
     ///
     /// Returns the model together with an optional frequency table
     /// (`Some` when [`HAS_FREQ_TABLE`](Self::HAS_FREQ_TABLE) is `true`).
-    fn build_for_compress(data: &[u8]) -> (Self, Option<[u32; 256]>)
+    fn build_for_compress(data: &[u8]) -> (Self, Option<[u32; ALPHABET_SIZE]>)
     where
         Self: Sized;
 
     /// Reconstruct the model at decompression time from the header data.
-    fn build_from_header(frequencies: Option<&[u32; 256]>) -> Self
+    fn build_from_header(frequencies: Option<&[u32; ALPHABET_SIZE]>) -> Self
     where
         Self: Sized;
 }
@@ -117,12 +130,12 @@ pub trait CompressModel:
 impl CompressModel for Order0Model {
     const HAS_FREQ_TABLE: bool = true;
 
-    fn build_for_compress(data: &[u8]) -> (Self, Option<[u32; 256]>) {
+    fn build_for_compress(data: &[u8]) -> (Self, Option<[u32; ALPHABET_SIZE]>) {
         let freq = Self::build_frequencies(data);
         (Self::new_freq(&freq), Some(freq))
     }
 
-    fn build_from_header(frequencies: Option<&[u32; 256]>) -> Self {
+    fn build_from_header(frequencies: Option<&[u32; ALPHABET_SIZE]>) -> Self {
         Self::new_freq(frequencies.expect("Order0 decompression requires a frequency table"))
     }
 }
@@ -132,11 +145,11 @@ macro_rules! impl_adaptive_compress_model {
         impl CompressModel for $ty {
             const HAS_FREQ_TABLE: bool = false;
 
-            fn build_for_compress(_data: &[u8]) -> (Self, Option<[u32; 256]>) {
+            fn build_for_compress(_data: &[u8]) -> (Self, Option<[u32; ALPHABET_SIZE]>) {
                 (Self::new(), None)
             }
 
-            fn build_from_header(_frequencies: Option<&[u32; 256]>) -> Self {
+            fn build_from_header(_frequencies: Option<&[u32; ALPHABET_SIZE]>) -> Self {
                 Self::new()
             }
         }
@@ -159,13 +172,13 @@ macro_rules! impl_ppm_compress_model {
         impl CompressModel for $ty {
             const HAS_FREQ_TABLE: bool = true;
 
-            fn build_for_compress(data: &[u8]) -> (Self, Option<[u32; 256]>) {
+            fn build_for_compress(data: &[u8]) -> (Self, Option<[u32; ALPHABET_SIZE]>) {
                 let mask = active_mask_from_data(data);
                 let freq = mask_to_freq(&mask);
                 (Self::new_with_active(&mask), Some(freq))
             }
 
-            fn build_from_header(frequencies: Option<&[u32; 256]>) -> Self {
+            fn build_from_header(frequencies: Option<&[u32; ALPHABET_SIZE]>) -> Self {
                 let mask = freq_to_mask(
                     frequencies.expect(concat!($name, " decompression requires the alphabet table")),
                 );
@@ -190,11 +203,11 @@ impl_ppm_compress_model!(
 impl CompressModel for LstmModel {
     const HAS_FREQ_TABLE: bool = false;
 
-    fn build_for_compress(_data: &[u8]) -> (Self, Option<[u32; 256]>) {
+    fn build_for_compress(_data: &[u8]) -> (Self, Option<[u32; ALPHABET_SIZE]>) {
         (Self::new(), None)
     }
 
-    fn build_from_header(_frequencies: Option<&[u32; 256]>) -> Self {
+    fn build_from_header(_frequencies: Option<&[u32; ALPHABET_SIZE]>) -> Self {
         Self::new()
     }
 }
@@ -271,7 +284,7 @@ macro_rules! define_models {
             ///
             /// Returns the model and an optional frequency table
             /// (to be stored in the header).
-            pub fn for_compress(kind: ModelKind, data: &[u8]) -> (Self, Option<[u32; 256]>) {
+            pub fn for_compress(kind: ModelKind, data: &[u8]) -> (Self, Option<[u32; ALPHABET_SIZE]>) {
                 match kind {
                     $(ModelKind::$variant => {
                         let (m, f) = <$model_ty as CompressModel>::build_for_compress(data);
@@ -285,7 +298,7 @@ macro_rules! define_models {
             /// # Panics
             ///
             /// Panics when `frequencies` is `None` for a model that requires it.
-            pub fn from_header(kind: ModelKind, frequencies: Option<&[u32; 256]>) -> Self {
+            pub fn from_header(kind: ModelKind, frequencies: Option<&[u32; ALPHABET_SIZE]>) -> Self {
                 match kind {
                     $(ModelKind::$variant => {
                         DynModel::$variant(

@@ -40,6 +40,8 @@ use std::ops::Range;
 
 use arithmetic_coding::Model;
 
+use super::{ALPHABET_SIZE, NUM_SLOTS};
+
 /// Maximum cumulative frequency (denominator) allowed per context.
 ///
 /// The 32-bit arithmetic coder maintains an internal range of at least `2^16`
@@ -47,9 +49,6 @@ use arithmetic_coding::Model;
 /// `2^14 = 16 384` matches the value used by [`crate::model::MAX_DENOM`] and
 /// leaves comfortable headroom for all 257 probability slots.
 pub const MAX_DENOM: u32 = 1 << 14;
-
-/// Number of symbol slots per context: 256 byte values plus 1 EOF sentinel.
-const NUM_SLOTS: usize = 257;
 
 // ── Per-context frequency entry ───────────────────────────────────────────────
 
@@ -105,7 +104,11 @@ impl FreqEntry {
             .cumul
             .partition_point(|&c| c <= value)
             .saturating_sub(1);
-        if idx < 256 { Some(idx as u8) } else { None }
+        if idx < ALPHABET_SIZE {
+            Some(idx as u8)
+        } else {
+            None
+        }
     }
 
     /// Increments the count for `symbol`, rescaling the entire entry first if
@@ -157,7 +160,7 @@ pub struct Order1Model {
 impl Order1Model {
     /// Creates a new model with Laplace-smoothed priors and context `0x00`.
     pub fn new() -> Self {
-        let tables = (0..256)
+        let tables = (0..ALPHABET_SIZE)
             .map(|_| FreqEntry::laplace())
             .collect::<Vec<_>>()
             .into_boxed_slice();
@@ -205,7 +208,7 @@ impl Model for Order1Model {
 /// Packs two context bytes into a flat table index.
 #[inline(always)]
 fn order2_key(hi: u8, lo: u8) -> usize {
-    (hi as usize) << 8 | lo as usize
+    (hi as usize) * ALPHABET_SIZE + lo as usize
 }
 
 /// Adaptive second-order Markov model (trigram context).
@@ -227,7 +230,7 @@ pub struct Order2Model {
 impl Order2Model {
     /// Creates a new model with Laplace-smoothed priors and context `(0x00, 0x00)`.
     pub fn new() -> Self {
-        let tables = (0..65536)
+        let tables = (0..ALPHABET_SIZE * ALPHABET_SIZE)
             .map(|_| FreqEntry::laplace())
             .collect::<Vec<_>>()
             .into_boxed_slice();

@@ -9,9 +9,9 @@ opt-level = 3
 
 [dependencies]
 arcode = "0.2.4"
-arithmetic-coding = "0.4.0"
+arithmetic-coding = { path = "/home/andre/arithmetic-coding" }
 bitbit = "0.2.0"
-bitstream-io = "2.6.0"
+bitstream-io = "4.4.0"
 burn = { version = "0.20.1", features = ["ndarray", "train"] }
 clap = { version = "4.5.60", features = ["derive"] }
 constriction = "0.4.2"

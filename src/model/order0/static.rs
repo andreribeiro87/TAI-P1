@@ -16,8 +16,7 @@ use std::ops::Range;
 
 use arithmetic_coding::Model;
 
-/// Number of coding slots: one per possible byte value plus one EOF sentinel.
-const NUM_SLOTS: usize = 257;
+use super::super::{ALPHABET_SIZE, NUM_SLOTS};
 
 /// Maximum allowed total frequency (denominator).
 ///
@@ -45,8 +44,8 @@ impl Order0Model {
     /// that no symbol ever has a zero-probability range.  The EOF sentinel also
     /// receives frequency 1.  If the resulting total would exceed [`MAX_DENOM`]
     /// the counts are scaled down proportionally, preserving the minimum of 1.
-    pub fn build_frequencies(data: &[u8]) -> [u32; 256] {
-        let mut raw = [1u64; 256];
+    pub fn build_frequencies(data: &[u8]) -> [u32; ALPHABET_SIZE] {
+        let mut raw = [1u64; ALPHABET_SIZE];
         for &byte in data {
             raw[byte as usize] += 1;
         }
@@ -59,8 +58,8 @@ impl Order0Model {
         // Each freq[i] = 1 + floor(raw[i] * budget / raw_total).
         // Sum of all 256 ≤ 256 + budget = MAX_DENOM - 1.
         // After adding EOF (1) in new() the total ≤ MAX_DENOM. ✓
-        let budget = (MAX_DENOM as u64) - 257;
-        let mut freq = [0u32; 256];
+        let budget = (MAX_DENOM as u64) - (NUM_SLOTS as u64);
+        let mut freq = [0u32; ALPHABET_SIZE];
         for (i, &r) in raw.iter().enumerate() {
             freq[i] = 1 + ((r * budget) / raw_total) as u32;
         }
@@ -79,12 +78,12 @@ impl Order0Model {
         Self::new_freq(&freq)
     }
 
-    pub fn new_freq(freq: &[u32; 256]) -> Self {
+    pub fn new_freq(freq: &[u32; ALPHABET_SIZE]) -> Self {
         let mut slots = [0u32; NUM_SLOTS];
-        for i in 0..256 {
+        for i in 0..ALPHABET_SIZE {
             slots[i] = freq[i].max(1);
         }
-        slots[256] = 1; // EOF sentinel
+        slots[ALPHABET_SIZE] = 1; // EOF sentinel
 
         let mut cumul = [0u32; NUM_SLOTS + 1];
         for i in 0..NUM_SLOTS {
@@ -101,7 +100,7 @@ impl Model for Order0Model {
     type ValueError = std::convert::Infallible;
 
     fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let idx = symbol.map_or(256, |&b| b as usize);
+        let idx = symbol.map_or(ALPHABET_SIZE, |&b| b as usize);
         Ok(self.cumul[idx]..self.cumul[idx + 1])
     }
 
@@ -110,7 +109,7 @@ impl Model for Order0Model {
             .cumul
             .partition_point(|&c| c <= value)
             .saturating_sub(1);
-        if idx >= 256 {
+        if idx >= ALPHABET_SIZE {
             None // EOF sentinel
         } else {
             Some(idx as u8)

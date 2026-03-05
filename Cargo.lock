@@ -167,20 +167,16 @@ dependencies = [
 
 [[package]]
 name = "arithmetic-coding"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c1fdea831f09cb1a70664f42deee324ba3bd017ab2acee0a5304662811b525f0"
+version = "0.5.0"
 dependencies = [
  "arithmetic-coding-core",
- "bitstream-io 2.6.0",
- "thiserror 1.0.69",
+ "bitstream-io",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
 name = "arithmetic-coding-core"
 version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a65acc49bcf284d5435ac30d9942ec53a3f00f8f315603e41f5d27b97458c9ae"
 dependencies = [
  "thiserror 2.0.18",
 ]
@@ -459,12 +455,6 @@ checksum = "843867be96c8daad0d758b57df9392b6d8d271134fce549de6ce169ff98a92af"
 dependencies = [
  "serde_core",
 ]
-
-[[package]]
-name = "bitstream-io"
-version = "2.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6099cdc01846bc367c4e7dd630dc5966dccf36b652fae7a74e17b640411a91b2"
 
 [[package]]
 name = "bitstream-io"
@@ -5252,7 +5242,7 @@ dependencies = [
  "arrayvec",
  "av-scenechange",
  "av1-grain",
- "bitstream-io 4.9.0",
+ "bitstream-io",
  "built",
  "cfg-if",
  "interpolate_name",
@@ -6164,7 +6154,7 @@ dependencies = [
  "arcode",
  "arithmetic-coding",
  "bitbit",
- "bitstream-io 2.6.0",
+ "bitstream-io",
  "burn",
  "clap",
  "constriction",
