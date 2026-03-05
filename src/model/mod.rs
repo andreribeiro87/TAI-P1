@@ -391,8 +391,9 @@ define_models! {
     BwtM03 = 18, "bwt-m03 (BWT + order-1 arithmetic coder, M03-inspired)", BwtM03Model;
 
     HeuristicFast = 19, "heuristic (inferred from file type, fast)", Order0Model;
-    HeuristicNormal = 20, "heuristic (inferred from file type, normal)", Order0Model;
-    HeuristicAccurate = 21, "heuristic (inferred from file type, accurate)", Order0Model;
+    HeuristicNormalFast = 20, "heuristic (inferred from file type, normal fast)", Order0Model;
+    HeuristicNormalAccurate = 21, "heuristic (inferred from file type, normal accurate)", Order0Model;
+    HeuristicAccurate = 22, "heuristic (inferred from file type, accurate)", Order0Model;
 }
 
 // ── Extra-header extensions ───────────────────────────────────────────────────
