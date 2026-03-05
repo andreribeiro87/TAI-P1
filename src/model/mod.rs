@@ -24,6 +24,7 @@
 //! | [`LstmModel`]            | LSTM (H=16, Adam)  | Yes      | full sequence|
 //! | [`CMixModel`]            | Context mixing     | Yes      | orders 0–4   |
 //! | [`FxCmixModel`]          | FxCmix (fx2-cmix)  | Yes      | orders+sparse+match|
+//! | [`BwtM03Model`]          | BWT + order-1      | Yes      | BWT block transform |
 //! | [`FenwickOrder0Model`]   | Fenwick tree       | Yes      | None         |
 //! | [`FenwickOrder1Model`]   | Fenwick tree       | Yes      | last 1 byte  |
 //! | [`FenwickOrder2Model`]   | Fenwick tree       | Yes      | last 2 bytes |
@@ -42,6 +43,7 @@
 //! The arithmetic-coding crate used for the range-coding stage is authored by
 //! Jordan – <https://crates.io/crates/arithmetic-coding>.
 
+pub mod bwt;
 pub mod cmix;
 pub mod fenwick;
 pub mod fxcmix;
@@ -59,6 +61,7 @@ use clap::ValueEnum;
 
 use arithmetic_coding::Model;
 
+use bwt::BwtM03Model;
 use cmix::CMixModel;
 use fxcmix::FxCmixModel;
 use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};
@@ -145,7 +148,8 @@ impl_adaptive_compress_model!(
     Order3Model,
     FenwickOrder0Model,
     FenwickOrder1Model,
-    FenwickOrder2Model
+    FenwickOrder2Model,
+    BwtM03Model,
 );
 
 macro_rules! impl_ppm_compress_model {
@@ -350,4 +354,57 @@ define_models! {
     /// (orders 0–4 + sparse-2a + sparse-2b + match model), weight-update
     /// skipping.  Inspired by fx2-cmix by Kaido Orav & Byron Knoll.
     FxCmix = 16, "fxcmix (fx2-cmix: ctx-dep weights, sparse+match, update-skip)", FxCmixModel;
+    /// BWT (Burrows-Wheeler Transform) + order-1 adaptive Markov back-end,
+    /// inspired by the M03 context-aware block-sort compression algorithm
+    /// by Michael A. Maniscalco and bsc-m03 by Ilya Grebnov.
+    /// The BWT primary index (4 bytes LE) is stored in the compressed header's
+    /// `extra_data` field; the statistical model resets for each block.
+    BwtM03 = 18, "bwt-m03 (BWT + order-1 arithmetic coder, M03-inspired)", BwtM03Model;
+}
+
+// ── Extra-header extensions ───────────────────────────────────────────────────
+
+impl ModelKind {
+    /// Number of model-specific bytes appended to the header after the optional
+    /// frequency table.  Zero for all models except block-transform ones.
+    ///
+    /// The bytes are written and read in the same fixed positions every time
+    /// for a given model kind, so no length prefix is needed.
+    pub fn extra_data_size(self) -> usize {
+        match self {
+            ModelKind::BwtM03 => 4, // u32 LE BWT primary index
+            _ => 0,
+        }
+    }
+}
+
+// ── Block-transform hooks on DynModel ────────────────────────────────────────
+
+impl DynModel {
+    /// Optionally pre-processes `data` before arithmetic encoding.
+    ///
+    /// Returns `(transformed_data, extra_header_bytes)`.  For most models both
+    /// the first value is `None` (caller uses original `data`) and the second
+    /// is empty.  For [`ModelKind::BwtM03`] the first value is the
+    /// BWT-transformed block and the second is the 4-byte primary index.
+    pub fn preprocess(kind: ModelKind, data: &[u8]) -> (Option<Vec<u8>>, Vec<u8>) {
+        match kind {
+            ModelKind::BwtM03 => {
+                let (transformed, extra) = BwtM03Model::preprocess(data);
+                (Some(transformed), extra)
+            }
+            _ => (None, Vec::new()),
+        }
+    }
+
+    /// Optionally post-processes decoded bytes after arithmetic decoding.
+    ///
+    /// For most models this is a no-op.  For [`ModelKind::BwtM03`] it applies
+    /// the inverse BWT using the stored primary index from `extra`.
+    pub fn postprocess(kind: ModelKind, data: Vec<u8>, extra: &[u8]) -> Vec<u8> {
+        match kind {
+            ModelKind::BwtM03 => BwtM03Model::postprocess(data, extra),
+            _ => data,
+        }
+    }
 }

@@ -44,24 +44,28 @@ use crate::model::{DynModel, ModelKind};
 /// Returns an [`io::Error`] if header serialization fails (only possible on
 /// out-of-memory conditions, as all I/O is in-memory).
 pub fn compress(data: &[u8], model_kind: ModelKind) -> io::Result<Vec<u8>> {
-    let (model, opt_freq) = DynModel::for_compress(model_kind, data);
+    let (opt_transformed, extra_data) = DynModel::preprocess(model_kind, data);
+    let encode_data: &[u8] = opt_transformed.as_deref().unwrap_or(data);
 
-    let header = match opt_freq {
+    let (model, opt_freq) = DynModel::for_compress(model_kind, encode_data);
+
+    let mut header = match opt_freq {
         Some(freq) => Header::new_with_freq(model_kind, data.len() as u64, freq),
         None => Header::new_adaptive(model_kind, data.len() as u64),
     };
+    header.extra_data = extra_data;
 
     let header_reserve = if model_kind.has_freq_table() {
         HEADER_ORDER0_SIZE
     } else {
         HEADER_MIN_SIZE
-    };
+    } + model_kind.extra_data_size();
 
     let mut bitwriter = BitWriter::endian(Vec::new(), BigEndian);
     {
         let mut encoder = Encoder::new(model, &mut bitwriter);
         encoder
-            .encode_all(data.iter().copied())
+            .encode_all(encode_data.iter().copied())
             .expect("in-memory arithmetic encode should never fail");
     }
     bitwriter

@@ -60,6 +60,7 @@ pub const ALL_MODELS: &[(ModelKind, &str)] = &[
     (ModelKind::Lstm, "lstm"),
     (ModelKind::CMix, "cmix"),
     (ModelKind::FxCmix, "fxcmix"),
+    (ModelKind::BwtM03, "bwt-m03"),
 ];
 
 /// File names (relative to `data_dir`) that the benchmark targets.
@@ -84,6 +85,7 @@ const PALETTE: &[RGBColor] = &[
     RGBColor(100, 149, 237), // cornflower   – lstm
     RGBColor(0, 200, 100),   // spring-green – cmix
     RGBColor(255, 215, 0),   // gold         – fxcmix
+    RGBColor(0, 200, 200),   // cyan          – bwt-m03
 ];
 
 // ── Public data type ──────────────────────────────────────────────────────────
