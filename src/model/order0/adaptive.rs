@@ -23,8 +23,7 @@ use std::ops::Range;
 
 use arithmetic_coding::Model;
 
-/// Number of coding slots: one per possible byte value plus one EOF sentinel.
-const NUM_SLOTS: usize = 257;
+use super::super::{ALPHABET_SIZE, NUM_SLOTS};
 
 /// Initial frequency assigned to every symbol (Laplace / uniform prior).
 const INITIAL_COUNT: u32 = 1;
@@ -106,7 +105,7 @@ impl Model for AdaptiveOrder0Model {
     /// `None` encodes the EOF sentinel (index 256).  Ranges are over the
     /// current [`denominator`](Self::denominator).
     fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let idx = symbol.map_or(256, |&b| b as usize);
+        let idx = symbol.map_or(ALPHABET_SIZE, |&b| b as usize);
         Ok(self.cumul[idx]..self.cumul[idx + 1])
     }
 
@@ -134,7 +133,11 @@ impl Model for AdaptiveOrder0Model {
             .cumul
             .partition_point(|&c| c <= value)
             .saturating_sub(1);
-        if idx >= 256 { None } else { Some(idx as u8) }
+        if idx >= ALPHABET_SIZE {
+            None
+        } else {
+            Some(idx as u8)
+        }
     }
 
     /// Increments the count for `symbol` and updates the cumulative table.
@@ -144,7 +147,7 @@ impl Model for AdaptiveOrder0Model {
     /// If the new total reaches [`MAX_DENOM`], [`rescale`](Self::rescale) is
     /// called before returning.
     fn update(&mut self, symbol: Option<&u8>) {
-        let idx = symbol.map_or(256, |&b| b as usize);
+        let idx = symbol.map_or(ALPHABET_SIZE, |&b| b as usize);
         self.counts[idx] += 1;
         for i in (idx + 1)..=NUM_SLOTS {
             self.cumul[i] += 1;

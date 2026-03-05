@@ -129,13 +129,15 @@ impl SubEntry {
 /// Construct with [`CMixModel::new_with_active`] for both compression and
 /// decompression — both sides must receive the same active-byte mask so their
 /// internal state stays identical.
+use super::{ALPHABET_SIZE, NUM_SLOTS};
+
 pub struct CMixModel {
     /// Number of coding slots = active bytes + 1 (EOF sentinel).
     num_slots: usize,
     /// Maps slot index → raw byte value (length = `num_slots - 1`).
     slot_to_byte: Vec<u8>,
     /// Maps raw byte value → slot index.  `u16::MAX` means inactive.
-    byte_to_slot: [u16; 256],
+    byte_to_slot: [u16; ALPHABET_SIZE],
 
     // ── Sub-model tables ──────────────────────────────────────────────────────
 
@@ -191,8 +193,8 @@ impl CMixModel {
     /// the EOF sentinel.
     ///
     /// Both encoder and decoder must be constructed with the identical mask.
-    pub fn new_with_active(active: &[bool; 256]) -> Self {
-        let mut byte_to_slot = [u16::MAX; 256];
+    pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
+        let mut byte_to_slot = [u16::MAX; ALPHABET_SIZE];
         let mut slot_to_byte = Vec::new();
         for (b, &is_active) in active.iter().enumerate() {
             if is_active {
@@ -202,7 +204,7 @@ impl CMixModel {
         }
         let num_slots = slot_to_byte.len() + 1; // +1 for EOF
 
-        let e1: Box<[SubEntry]> = (0..256)
+        let e1: Box<[SubEntry]> = (0..ALPHABET_SIZE)
             .map(|_| SubEntry::new_laplace(num_slots))
             .collect::<Vec<_>>()
             .into_boxed_slice();
@@ -234,7 +236,7 @@ impl CMixModel {
     ///
     /// Intended for unit tests.
     pub fn new() -> Self {
-        Self::new_with_active(&[true; 256])
+        Self::new_with_active(&[true; ALPHABET_SIZE])
     }
 
     // ── Mixer helper ─────────────────────────────────────────────────────────
@@ -300,7 +302,7 @@ impl CMixModel {
         let ns = self.num_slots;
 
         // Stack accumulators to avoid per-symbol heap allocation.
-        let mut blend_arr = [0f64; 257];
+        let mut blend_arr = [0f64; NUM_SLOTS];
         let blend = &mut blend_arr[..ns];
 
         let alpha = self.mixing_weights();
@@ -331,7 +333,7 @@ impl CMixModel {
         // Strategy: floor(blend[s] * MAX_DENOM) guarantees sum ≤ MAX_DENOM
         // (since ∑blend = 1), then bump zeros to 1 and subtract from the
         // slot with the highest weight to compensate.
-        let mut iw_arr = [0u32; 257];
+        let mut iw_arr = [0u32; NUM_SLOTS];
         let iw = &mut iw_arr[..ns];
         let mut total: u32 = 0;
         for s in 0..ns {
@@ -535,7 +537,7 @@ mod tests {
 
     fn roundtrip(data: &[u8]) {
         let active = {
-            let mut m = [false; 256];
+            let mut m = [false; ALPHABET_SIZE];
             for &b in data {
                 m[b as usize] = true;
             }

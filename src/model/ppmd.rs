@@ -89,10 +89,12 @@ const MAX_CONTEXTS: [usize; MAX_ORDER - 1] = [
 
 // ── Active-alphabet helpers ──────────────────────────────────────────────────
 
+use super::{ALPHABET_SIZE, NUM_SLOTS};
+
 /// Derives a presence mask from raw input: `mask[b]` is `true` iff byte `b`
 /// appears at least once in `data`.
-pub fn active_mask_from_data(data: &[u8]) -> [bool; 256] {
-    let mut mask = [false; 256];
+pub fn active_mask_from_data(data: &[u8]) -> [bool; ALPHABET_SIZE] {
+    let mut mask = [false; ALPHABET_SIZE];
     for &b in data {
         mask[b as usize] = true;
     }
@@ -101,8 +103,8 @@ pub fn active_mask_from_data(data: &[u8]) -> [bool; 256] {
 
 /// Encodes an active-byte mask as a `[u32; 256]` header table
 /// (`freq[i] = 1` → active, `0` → absent).
-pub fn mask_to_freq(mask: &[bool; 256]) -> [u32; 256] {
-    let mut freq = [0u32; 256];
+pub fn mask_to_freq(mask: &[bool; ALPHABET_SIZE]) -> [u32; ALPHABET_SIZE] {
+    let mut freq = [0u32; ALPHABET_SIZE];
     for (i, &active) in mask.iter().enumerate() {
         freq[i] = active as u32;
     }
@@ -110,8 +112,8 @@ pub fn mask_to_freq(mask: &[bool; 256]) -> [u32; 256] {
 }
 
 /// Reconstructs an active-byte mask from a header frequency table.
-pub fn freq_to_mask(freq: &[u32; 256]) -> [bool; 256] {
-    let mut mask = [false; 256];
+pub fn freq_to_mask(freq: &[u32; ALPHABET_SIZE]) -> [bool; ALPHABET_SIZE] {
+    let mut mask = [false; ALPHABET_SIZE];
     for (i, &f) in freq.iter().enumerate() {
         mask[i] = f != 0;
     }
@@ -206,7 +208,7 @@ pub struct PpmdModel {
     /// Number of coding slots = active bytes + 1 (EOF sentinel).
     num_slots: usize,
     /// Maps raw byte value → slot index.  `u16::MAX` means inactive.
-    byte_to_slot: [u16; 256],
+    byte_to_slot: [u16; ALPHABET_SIZE],
     /// Maps slot index → raw byte value (length = `num_slots − 1`).
     slot_to_byte: Vec<u8>,
 
@@ -248,8 +250,8 @@ impl PpmdModel {
     ///
     /// Both the compressor and decompressor must be given the same mask so
     /// their internal states evolve identically.
-    pub fn new_with_active(active: &[bool; 256]) -> Self {
-        let mut byte_to_slot = [u16::MAX; 256];
+    pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
+        let mut byte_to_slot = [u16::MAX; ALPHABET_SIZE];
         let mut slot_to_byte = Vec::new();
         for (b, &is_active) in active.iter().enumerate() {
             if is_active {
@@ -259,9 +261,9 @@ impl PpmdModel {
         }
         let num_slots = slot_to_byte.len() + 1; // +1 for EOF sentinel
 
-        let entries1_counts = vec![0u16; 256 * num_slots].into_boxed_slice();
-        let entries1_unique = vec![0u16; 256].into_boxed_slice();
-        let entries1_total = vec![0u32; 256].into_boxed_slice();
+        let entries1_counts = vec![0u16; ALPHABET_SIZE * num_slots].into_boxed_slice();
+        let entries1_unique = vec![0u16; ALPHABET_SIZE].into_boxed_slice();
+        let entries1_total = vec![0u32; ALPHABET_SIZE].into_boxed_slice();
 
         let entries_high = (0..MAX_ORDER - 1)
             .map(|_| HashMap::<u64, ContextEntry>::new())
@@ -290,7 +292,7 @@ impl PpmdModel {
     /// Intended for unit tests.  For compression or decompression use
     /// [`new_with_active`](Self::new_with_active).
     pub fn new() -> Self {
-        Self::new_with_active(&[true; 256])
+        Self::new_with_active(&[true; ALPHABET_SIZE])
     }
 
     /// Increments `slot` in the order-1 table for context `ctx`,
@@ -332,10 +334,10 @@ impl PpmdModel {
     fn rebuild_cumul(&mut self) {
         let ns = self.num_slots;
 
-        let mut blend_arr = [0u64; 257];
+        let mut blend_arr = [0u64; NUM_SLOTS];
         let blend = &mut blend_arr[..ns];
 
-        let mut excl_arr = [false; 257];
+        let mut excl_arr = [false; NUM_SLOTS];
         let excl = &mut excl_arr[..ns];
 
         let mut weight: u64 = FP_ONE;
