@@ -9,18 +9,13 @@ opt-level = 3
 
 [dependencies]
 arcode = "0.2.4"
-arithmetic-coding = "0.4.0" # { path = "/home/andre/arithmetic-coding" }
+arithmetic-coding = { git = "https://github.com/andreribeiro87/arithmetic-coding.git" }
 bitbit = "0.2.0"
 bitstream-io = "4.4.0"
 burn = { version = "0.20.1", features = ["ndarray", "train"] }
 clap = { version = "4.5.60", features = ["derive"] }
 constriction = "0.4.2"
-file_type = { version = "0.8", features = [
-    "httpd",
-    "iana",
-    "linguist",
-    "pronom",
-] }
+
 memmap2 = "0.9.10"
 plotters = { version = "0.3.7", features = [
     "bitmap_backend",
