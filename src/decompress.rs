@@ -63,10 +63,12 @@ fn decompress_sequential(data: &[u8]) -> io::Result<Vec<u8>> {
     let bitreader = BitReader::endian(cursor, BigEndian);
     let mut decoder = Decoder::new(model, bitreader);
 
-    let output: Vec<u8> = decoder
+    let decoded: Vec<u8> = decoder
         .decode_all()
         .map(|result| result.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string())))
         .collect::<io::Result<Vec<u8>>>()?;
+
+    let output = DynModel::postprocess(header.model_kind, decoded, &header.extra_data);
 
     if output.len() != header.original_size as usize {
         return Err(io::Error::new(
