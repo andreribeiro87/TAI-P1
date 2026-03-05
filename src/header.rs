@@ -6,16 +6,21 @@
 //!
 //! ## Binary layout
 //!
-//! | Offset | Size | Field          | Description                                     |
-//! |--------|------|----------------|-------------------------------------------------|
-//! | 0      | 4    | magic          | ASCII `TAI1`                                    |
-//! | 4      | 1    | model_kind     | Model selector byte (see [`ModelKind`])         |
-//! | 5      | 8    | original_size  | Original file length in bytes (LE u64)          |
-//! | 13     | 1024 | frequencies    | 256 × u32 LE — **only present for `Order0`**   |
+//! | Offset | Size      | Field          | Description                                              |
+//! |--------|-----------|----------------|----------------------------------------------------------|
+//! | 0      | 4         | magic          | ASCII `TAI1`                                             |
+//! | 4      | 1         | model_kind     | Model selector byte (see [`ModelKind`])                  |
+//! | 5      | 8         | original_size  | Original file length in bytes (LE u64)                   |
+//! | 13     | 1024      | frequencies    | 256 × u32 LE — **only present for `Order0`-family**     |
+//! | 13+    | varies    | extra_data     | Model-specific bytes (e.g., BWT primary index as u32 LE) |
+//!
+//! The `extra_data` section is only written when
+//! [`ModelKind::extra_data_size`] returns a value greater than zero.
 //!
 //! Total header size:
-//! - **13 bytes** for adaptive models (Order1 / Order2 / Order3).
+//! - **13 bytes** for most adaptive models (Order1 / Order2 / Order3 …).
 //! - **1037 bytes** for the static Order0 model.
+//! - **17 bytes** for the BwtM03 model (13 + 4 bytes primary index).
 
 use std::io::{self, Read, Write};
 
@@ -46,6 +51,11 @@ pub struct Header {
     pub original_size: u64,
     /// Scaled per-symbol frequency counts — `Some` only for [`ModelKind::Order0`].
     pub frequencies: Option<[u32; ALPHABET_SIZE]>,
+    /// Model-specific extra bytes appended after the frequency table.
+    ///
+    /// For most models this is empty.  For [`ModelKind::BwtM03`] it holds
+    /// the 4-byte LE primary index required to invert the BWT.
+    pub extra_data: Vec<u8>,
 }
 
 impl Header {
@@ -59,6 +69,7 @@ impl Header {
             model_kind,
             original_size,
             frequencies: None,
+            extra_data: Vec::new(),
         }
     }
 
@@ -68,6 +79,7 @@ impl Header {
             model_kind: ModelKind::Order0,
             original_size,
             frequencies: Some(frequencies),
+            extra_data: Vec::new(),
         }
     }
 
@@ -81,6 +93,7 @@ impl Header {
             model_kind,
             original_size,
             frequencies: Some(frequencies),
+            extra_data: Vec::new(),
         }
     }
 
@@ -97,6 +110,9 @@ impl Header {
             for &f in freq {
                 writer.write_all(&f.to_le_bytes())?;
             }
+        }
+        if !self.extra_data.is_empty() {
+            writer.write_all(&self.extra_data)?;
         }
         Ok(())
     }
@@ -139,10 +155,20 @@ impl Header {
             None
         };
 
+        let extra_size = model_kind.extra_data_size();
+        let extra_data = if extra_size > 0 {
+            let mut buf = vec![0u8; extra_size];
+            reader.read_exact(&mut buf)?;
+            buf
+        } else {
+            Vec::new()
+        };
+
         Ok(Self {
             model_kind,
             original_size,
             frequencies,
+            extra_data,
         })
     }
 }
