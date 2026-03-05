@@ -367,5 +367,7 @@ define_models! {
     /// skipping.  Inspired by fx2-cmix by Kaido Orav & Byron Knoll.
     FxCmix = 16, "fxcmix (fx2-cmix: ctx-dep weights, sparse+match, update-skip)", FxCmixModel;
 
-    Heuristic = 18, "heuristic (inferred from file type)", Order0Model;
+    HeuristicFast = 19, "heuristic (inferred from file type, fast)", Order0Model;
+    HeuristicNormal = 20, "heuristic (inferred from file type, normal)", Order0Model;
+    HeuristicAccurate = 21, "heuristic (inferred from file type, accurate)", Order0Model;
 }

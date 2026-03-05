@@ -38,32 +38,37 @@ use plotters::prelude::*;
 use plotters::style::text_anchor::{HPos, Pos, VPos};
 
 use crate::{
-    compress::compress, decompress::decompress, heuristic::infer_model_by_file_type,
-    mmap::mmap_read, model::ModelKind,
+    compress::compress,
+    decompress::decompress,
+    heuristic::{HeuristicMode, infer_model_by_file},
+    mmap::mmap_read,
+    model::ModelKind,
 };
 
 // ── Constants ─────────────────────────────────────────────────────────────────
 
 /// All models that the benchmark exercises.
 pub const ALL_MODELS: &[(ModelKind, &str)] = &[
-    (ModelKind::Heuristic, "heuristic"),
+    (ModelKind::HeuristicFast, "heuristic-fast"),
+    (ModelKind::HeuristicNormal, "heuristic-normal"),
+    (ModelKind::HeuristicAccurate, "heuristic-accurate"),
     (ModelKind::Order0, "order-0"),
     (ModelKind::Order0Adaptive, "order-0-adaptive"),
     (ModelKind::Order1, "order-1"),
     (ModelKind::Order2, "order-2"),
     (ModelKind::Order3, "order-3"),
-    // (ModelKind::PpmLite, "ppm-lite"),
-    // (ModelKind::PpmZ, "ppm-z"),
+    (ModelKind::PpmLite, "ppm-lite"),
+    (ModelKind::PpmZ, "ppm-z"),
     (ModelKind::FenwickOrder0, "fenwick-order-0"),
-    // (ModelKind::FenwickOrder1, "fenwick-order-1"),
-    // (ModelKind::FenwickOrder2, "fenwick-order-2"),
-    // (ModelKind::PpmD, "ppm-d"),
-    // (ModelKind::PpmStar, "ppm-star"),
-    // (ModelKind::Lz77, "lz77"),
-    // (ModelKind::Lz78, "lz78"),
+    (ModelKind::FenwickOrder1, "fenwick-order-1"),
+    (ModelKind::FenwickOrder2, "fenwick-order-2"),
+    (ModelKind::PpmD, "ppm-d"),
+    (ModelKind::PpmStar, "ppm-star"),
+    (ModelKind::Lz77, "lz77"),
+    (ModelKind::Lz78, "lz78"),
     // (ModelKind::Lstm, "lstm"),
-    // (ModelKind::CMix, "cmix"),
-    // (ModelKind::FxCmix, "fxcmix"),
+    (ModelKind::CMix, "cmix"),
+    (ModelKind::FxCmix, "fxcmix"),
 ];
 
 /// File names (relative to `data_dir`) that the benchmark targets.
@@ -181,7 +186,10 @@ pub fn run_benchmarks(
 
             let kind2 = match model_name {
                 &"heuristic" => {
-                    let model = infer_model_by_file_type(path.to_str().unwrap());
+                    let model = infer_model_by_file(
+                        path.to_str().unwrap(),
+                        HeuristicMode::from_str(model_name),
+                    );
                     model
                 }
                 _ => *kind,

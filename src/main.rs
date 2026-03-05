@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand};
 use tai_p1::{
     compress::{compress, compress_parallel},
     decompress::decompress,
-    heuristic::infer_model_by_file_type,
+    heuristic::{HeuristicMode, infer_model_by_file},
     mmap::mmap_read,
     model::ModelKind,
 };
@@ -125,7 +125,12 @@ fn main() {
                 std::process::exit(1);
             });
 
-            let model = model.unwrap_or_else(|| infer_model_by_file_type(input.to_str().unwrap()));
+            let model = model.unwrap_or_else(|| {
+                infer_model_by_file(
+                    input.to_str().unwrap(),
+                    HeuristicMode::from_str(model.unwrap().label()),
+                )
+            });
 
             println!("model: {}", model.label());
             if let Some(bs) = block_size {
