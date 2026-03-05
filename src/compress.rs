@@ -63,7 +63,7 @@ pub fn compress(data: &[u8], model_kind: ModelKind) -> io::Result<Vec<u8>> {
 
     let mut bitwriter = BitWriter::endian(Vec::new(), BigEndian);
     {
-        let mut encoder = Encoder::new(model, &mut bitwriter);
+        let encoder = Encoder::new(model, &mut bitwriter);
         encoder
             .encode_all(encode_data.iter().copied())
             .expect("in-memory arithmetic encode should never fail");
@@ -104,14 +104,13 @@ pub fn compress_parallel(
     let blocks: Vec<&[u8]> = data.chunks(block_size).collect();
     let num_blocks = blocks.len() as u32;
 
-    let compressed_blocks: Result<Vec<Vec<u8>>, io::Error> =
-        blocks.par_iter().map(|block| compress(block, model_kind)).collect();
+    let compressed_blocks: Result<Vec<Vec<u8>>, io::Error> = blocks
+        .par_iter()
+        .map(|block| compress(block, model_kind))
+        .collect();
     let compressed_blocks = compressed_blocks?;
 
-    let total_payload: usize = compressed_blocks
-        .iter()
-        .map(|b| 4 + b.len())
-        .sum::<usize>();
+    let total_payload: usize = compressed_blocks.iter().map(|b| 4 + b.len()).sum::<usize>();
     let mut output = Vec::with_capacity(4 + 4 + total_payload);
 
     output.extend_from_slice(MAGIC_PARALLEL);

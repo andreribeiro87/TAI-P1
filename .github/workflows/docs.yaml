@@ -2,7 +2,8 @@ name: Generate docs using cargo doc and deploy to GitHub Pages
 
 on:
   push:
-    branches: []
+    branches: 
+      - to_be_changed
 
 env:
   CARGO_TERM_COLOR: always
