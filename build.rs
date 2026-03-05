@@ -41,6 +41,21 @@ const MODELS: &[(&str, &str)] = &[
     ("G1-V5", "Order0Adaptive"),
     ("G1-V6", "PpmLite"),
     ("G1-V7", "PpmZ"),
+    ("G1-V8", "FenwickOrder0"),
+    ("G1-V9", "FenwickOrder1"),
+    ("G1-V10", "FenwickOrder2"),
+    ("G1-V11", "PpmD"),
+    ("G1-V12", "PpmStar"),
+    ("G1-V13", "Lz77"),
+    ("G1-V14", "Lz78"),
+    // ("G1-V15", "Lstm"),
+    ("G1-V16", "CMix"),
+    ("G1-V17", "FxCmix"),
+    ("G1-V18", "BwtM03"),
+    ("G1-V19", "HeuristicFast"),
+    ("G1-V20", "HeuristicNormalFast"),
+    ("G1-V21", "HeuristicNormalAccurate"),
+    ("G1-V22", "HeuristicAccurate"),
 ];
 
 fn main() {
