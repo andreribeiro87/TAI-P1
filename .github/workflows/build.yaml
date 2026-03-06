@@ -30,7 +30,7 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v6
         with:
-          name: Non Binary Artifacts (LGBTQIA+)
+          name: g1-binaries
           path: |
             target/release/tai-p1
             target/release/G1-V*-C
