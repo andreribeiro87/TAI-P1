@@ -31,10 +31,9 @@
 //! ## Performance design
 //!
 //! * **Orders 0 and 1** use flat structures (no hashing): O(1) index lookup.
-//! * **Orders 2 and 3** use `HashMap<u16/u32, FreqEntry>` with lazy alloc.
+//! * **Orders 2 and 3** use `HashMap<u16/u32, LaplaceEntry>` with lazy alloc.
 //! * **Context keys are maintained incrementally**: `ctx1/ctx2/ctx3` are
 //!   updated with a single shift+OR per symbol.
-//! * **One f64 reciprocal replaces N integer divisions** per symbol.
 //!
 //! ## Memory
 //!
@@ -51,14 +50,11 @@
 //! crate by Jordan – <https://crates.io/crates/arithmetic-coding>.
 
 use std::collections::HashMap;
-use std::ops::Range;
-
-use arithmetic_coding::Model;
-
 /// Maximum context order used by [`PpmModel`].
 pub const MAX_ORDER: usize = 3;
 
 use super::{ALPHABET_SIZE, NUM_SLOTS};
+use super::{LaplaceEntry, build_alphabet, scale_blend_to_cumul};
 
 /// Denominator cap shared with all other models in this crate.
 ///
@@ -71,87 +67,22 @@ pub const MAX_DENOM: u32 = 1 << 14;
 /// silently dropped (both encoder and decoder skip them identically).
 const MAX_CONTEXTS_ORDER3: usize = 500_000;
 
-// ── Active-alphabet helpers ─────────────────────────────────────────────────────
-
-/// Derives the active-byte presence mask from raw input data.
-///
-/// Returns a `[bool; 256]` where `mask[b]` is `true` iff byte value `b`
-/// appears at least once in `data`.
-pub fn active_mask_from_data(data: &[u8]) -> [bool; ALPHABET_SIZE] {
-    let mut mask = [false; ALPHABET_SIZE];
-    for &b in data {
-        mask[b as usize] = true;
-    }
-    mask
-}
-
-/// Encodes an active-byte mask as a `[u32; 256]` header frequency table.
-///
-/// `freq[i] = 1` means byte `i` is active; `0` means it is absent.  This
-/// format re-uses the existing Order-0 frequency-table header slot.
-pub fn mask_to_freq(mask: &[bool; ALPHABET_SIZE]) -> [u32; ALPHABET_SIZE] {
-    let mut freq = [0u32; ALPHABET_SIZE];
-    for (i, &active) in mask.iter().enumerate() {
-        freq[i] = active as u32;
-    }
-    freq
-}
-
-/// Reconstructs an active-byte mask from a header frequency table.
-pub fn freq_to_mask(freq: &[u32; ALPHABET_SIZE]) -> [bool; ALPHABET_SIZE] {
-    let mut mask = [false; ALPHABET_SIZE];
-    for (i, &f) in freq.iter().enumerate() {
-        mask[i] = f != 0;
-    }
-    mask
-}
-
-// ── Per-context frequency entry ──────────────────────────────────────────────────
-
-/// Per-context symbol frequency counts and running total.
-///
-/// Slot indices `0..num_slots-1` correspond to active byte values (in the
-/// order defined by the model's `slot_to_byte` map); slot `num_slots - 1`
-/// is the EOF sentinel.  All slots are initialised to 1 (Laplace smoothing).
-/// When `total` reaches [`MAX_DENOM`] all counts are halved (floor, min 1)
-/// before the new increment.
-#[derive(Clone)]
-struct FreqEntry {
-    counts: Vec<u16>,
-    total: u32,
-}
-
-impl FreqEntry {
-    fn new_laplace(num_slots: usize) -> Self {
-        Self {
-            counts: vec![1; num_slots],
-            total: num_slots as u32,
-        }
-    }
-
-    /// Increments the count for `slot`, rescaling first if needed.
-    fn update(&mut self, slot: usize) {
-        if self.total >= MAX_DENOM {
-            for c in self.counts.iter_mut() {
-                *c = ((*c as u32 / 2).max(1)) as u16;
-            }
-            self.total = self.counts.iter().map(|&c| c as u32).sum();
-        }
-        self.counts[slot] += 1;
-        self.total += 1;
-    }
-}
 
 // ── PPM-lite model ────────────────────────────────────────────────────────────
 
 /// PPM-lite model with count-weighted probability blending over orders 0–3.
+///
+/// Every context order — from 0 through 3 — uses a Laplace-initialised
+/// [`LaplaceEntry`](super::ppm_common::LaplaceEntry) so the model naturally
+/// smooths unseen symbols without an explicit escape mechanism.
 ///
 /// Construct with [`PpmModel::new_with_active`] for compression/decompression
 /// (both sides must use the same active-byte mask).  Use [`PpmModel::new`]
 /// for tests where all 256 byte values should be available.
 ///
 /// Both encoder and decoder will stay synchronised automatically via the
-/// [`Model::update`] calls made by the encoder/decoder after every symbol.
+/// [`arithmetic_coding::Model::update`] calls made by the encoder/decoder
+/// after every symbol.
 pub struct PpmModel {
     /// Number of coding slots = active bytes + 1 (EOF sentinel).
     num_slots: usize,
@@ -161,13 +92,13 @@ pub struct PpmModel {
     slot_to_byte: Vec<u8>,
 
     /// Order-0 global frequency table (always present).
-    entry0: FreqEntry,
+    entry0: LaplaceEntry,
     /// Order-1 tables — one per possible preceding byte, pre-allocated (256 entries).
-    entries1: Box<[FreqEntry]>,
+    entries1: Box<[LaplaceEntry]>,
     /// Order-2 tables — keyed by the last 2 bytes packed as `u16`, lazy.
-    entries2: HashMap<u16, FreqEntry>,
+    entries2: HashMap<u16, LaplaceEntry>,
     /// Order-3 tables — keyed by the last 3 bytes packed as `u32`, lazy.
-    entries3: HashMap<u32, FreqEntry>,
+    entries3: HashMap<u32, LaplaceEntry>,
 
     /// Last 1 byte (order-1 context key / entries1 index).
     ctx1: u8,
@@ -194,18 +125,10 @@ impl PpmModel {
     /// the encoder and the decoder must be constructed with the same mask so
     /// their internal states remain identical.
     pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
-        let mut byte_to_slot = [u16::MAX; ALPHABET_SIZE];
-        let mut slot_to_byte = Vec::new();
-        for (b, &is_active) in active.iter().enumerate() {
-            if is_active {
-                byte_to_slot[b] = slot_to_byte.len() as u16;
-                slot_to_byte.push(b as u8);
-            }
-        }
-        let num_slots = slot_to_byte.len() + 1; // +1 for EOF
+        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(active);
 
-        let entries1: Box<[FreqEntry]> = (0..ALPHABET_SIZE)
-            .map(|_| FreqEntry::new_laplace(num_slots))
+        let entries1: Box<[LaplaceEntry]> = (0..ALPHABET_SIZE)
+            .map(|_| LaplaceEntry::new(num_slots))
             .collect::<Vec<_>>()
             .into_boxed_slice();
 
@@ -213,7 +136,7 @@ impl PpmModel {
             num_slots,
             byte_to_slot,
             slot_to_byte,
-            entry0: FreqEntry::new_laplace(num_slots),
+            entry0: LaplaceEntry::new(num_slots),
             entries1,
             entries2: HashMap::new(),
             entries3: HashMap::new(),
@@ -238,82 +161,50 @@ impl PpmModel {
 
     /// Rebuilds `self.cumul` by blending the matching context entries.
     ///
-    /// Uses a fixed-size stack buffer (`[u64; 257]`) so no heap allocation
-    /// occurs on this hot path.
+    /// Uses a fixed-size stack buffer so no heap allocation occurs on this
+    /// hot path.  Delegates final integer scaling to [`scale_blend_to_cumul`].
     fn rebuild_cumul(&mut self) {
         let ns = self.num_slots;
 
-        // Fixed-size stack accumulator — avoids a heap allocation per symbol.
         let mut blend_arr = [0u64; NUM_SLOTS];
         let blend = &mut blend_arr[..ns];
-        let mut blend_total: u64 = 0;
 
-        // Order-0 — always present.
         for (b, &c) in blend.iter_mut().zip(self.entry0.counts.iter()) {
             *b += c as u64;
         }
-        blend_total += self.entry0.total as u64;
 
-        // Order-1.
         if self.seen >= 1 {
             let e = &self.entries1[self.ctx1 as usize];
             for (b, &c) in blend.iter_mut().zip(e.counts.iter()) {
                 *b += c as u64;
             }
-            blend_total += e.total as u64;
         }
 
-        // Order-2.
         if self.seen >= 2 {
             if let Some(e) = self.entries2.get(&self.ctx2) {
                 for (b, &c) in blend.iter_mut().zip(e.counts.iter()) {
                     *b += c as u64;
                 }
-                blend_total += e.total as u64;
             } else {
                 for b in blend.iter_mut() {
                     *b += 1;
                 }
-                blend_total += ns as u64;
             }
         }
 
-        // Order-3.
         if self.seen >= 3 {
             if let Some(e) = self.entries3.get(&self.ctx3) {
                 for (b, &c) in blend.iter_mut().zip(e.counts.iter()) {
                     *b += c as u64;
                 }
-                blend_total += e.total as u64;
             } else {
                 for b in blend.iter_mut() {
                     *b += 1;
                 }
-                blend_total += ns as u64;
             }
         }
 
-        // Scale into [1, MAX_DENOM]: reserve one unit per slot for the
-        // mandatory minimum, distribute the rest proportionally using
-        // integer-only arithmetic (no f64 reciprocal on the hot path).
-        let budget = MAX_DENOM as u64 - ns as u64;
-
-        self.cumul[0] = 0;
-        for i in 0..ns {
-            let scaled = if blend_total > 0 {
-                1 + ((blend[i] * budget) / blend_total) as u32
-            } else {
-                1
-            };
-            self.cumul[i + 1] = self.cumul[i] + scaled;
-        }
-
-        debug_assert!(
-            self.cumul[ns] <= MAX_DENOM,
-            "blended denominator {} exceeded MAX_DENOM {}",
-            self.cumul[ns],
-            MAX_DENOM,
-        );
+        scale_blend_to_cumul(blend, &mut self.cumul);
     }
 
     /// Updates all matching context tables then advances the incremental keys.
@@ -330,23 +221,20 @@ impl PpmModel {
         }
 
         if self.seen >= 2 {
-            // Single lookup via entry API — avoids a redundant hash.
             self.entries2
                 .entry(self.ctx2)
-                .or_insert_with(|| FreqEntry::new_laplace(self.num_slots))
+                .or_insert_with(|| LaplaceEntry::new(self.num_slots))
                 .update(slot);
         }
 
         if self.seen >= 3 {
-            // Pre-check capacity before acquiring the entry, since
-            // `HashMap::len` cannot be called while an Entry is live.
             let at_cap = self.entries3.len() >= MAX_CONTEXTS_ORDER3;
             match self.entries3.entry(self.ctx3) {
                 std::collections::hash_map::Entry::Occupied(mut occ) => {
                     occ.get_mut().update(slot);
                 }
                 std::collections::hash_map::Entry::Vacant(vac) if !at_cap => {
-                    let mut e = FreqEntry::new_laplace(self.num_slots);
+                    let mut e = LaplaceEntry::new(self.num_slots);
                     e.update(slot);
                     vac.insert(e);
                 }
@@ -369,42 +257,4 @@ impl Default for PpmModel {
     }
 }
 
-impl Model for PpmModel {
-    type B = u32;
-    type Symbol = u8;
-    type ValueError = std::convert::Infallible;
-
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let slot = match symbol {
-            None => self.num_slots - 1,
-            Some(&b) => self.byte_to_slot[b as usize] as usize,
-        };
-        Ok(self.cumul[slot]..self.cumul[slot + 1])
-    }
-
-    fn symbol(&self, value: u32) -> Option<u8> {
-        // Binary search: O(log N) instead of O(N) linear scan.
-        let idx = self
-            .cumul
-            .partition_point(|&c| c <= value)
-            .saturating_sub(1);
-        if idx < self.num_slots - 1 {
-            Some(self.slot_to_byte[idx])
-        } else {
-            None // EOF sentinel
-        }
-    }
-
-    fn max_denominator(&self) -> u32 {
-        MAX_DENOM
-    }
-
-    fn denominator(&self) -> u32 {
-        self.cumul[self.num_slots]
-    }
-
-    fn update(&mut self, symbol: Option<&u8>) {
-        self.update_tables_and_advance(symbol);
-        self.rebuild_cumul();
-    }
-}
+crate::impl_ppm_model_trait!(PpmModel);

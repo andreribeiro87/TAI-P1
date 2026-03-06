@@ -66,11 +66,8 @@
 //! LZ78 algorithm: Abraham Lempel & Jacob Ziv (1978).
 
 use std::collections::HashMap;
-use std::ops::Range;
 
-use arithmetic_coding::Model;
-
-use super::{ALPHABET_SIZE, NUM_SLOTS};
+use super::{ALPHABET_SIZE, FP_ONE, MAX_DENOM, NUM_SLOTS, apply_method_d, build_alphabet, scale_blend_to_cumul};
 
 /// Maximum number of trie nodes (including root).
 ///
@@ -78,45 +75,6 @@ use super::{ALPHABET_SIZE, NUM_SLOTS};
 /// `MAX_TRIE_NODES × num_slots × 2 B`.  At N = 256, 500 000 nodes
 /// that equals ≈ 257 MB — well under the 8 GB limit.
 pub const MAX_TRIE_NODES: usize = 500_000;
-
-/// Denominator cap shared across all models in this crate.
-pub const MAX_DENOM: u32 = 1 << 14;
-
-/// Fixed-point fractional bits for blend-weight arithmetic.
-const FP_BITS: u32 = 24;
-
-/// 1.0 in fixed-point.
-const FP_ONE: u64 = 1u64 << FP_BITS;
-
-// ── Active-alphabet helpers ──────────────────────────────────────────────────
-
-/// Returns a `[bool; ALPHABET_SIZE]` presence mask; `mask[b]` is `true` iff byte `b`
-/// appears at least once in `data`.
-pub fn active_mask_from_data(data: &[u8]) -> [bool; ALPHABET_SIZE] {
-    let mut mask = [false; ALPHABET_SIZE];
-    for &b in data {
-        mask[b as usize] = true;
-    }
-    mask
-}
-
-/// Encodes an active-byte mask as a `[u32; ALPHABET_SIZE]` header table.
-pub fn mask_to_freq(mask: &[bool; ALPHABET_SIZE]) -> [u32; ALPHABET_SIZE] {
-    let mut freq = [0u32; ALPHABET_SIZE];
-    for (i, &active) in mask.iter().enumerate() {
-        freq[i] = active as u32;
-    }
-    freq
-}
-
-/// Reconstructs an active-byte mask from a header frequency table.
-pub fn freq_to_mask(freq: &[u32; ALPHABET_SIZE]) -> [bool; ALPHABET_SIZE] {
-    let mut mask = [false; ALPHABET_SIZE];
-    for (i, &f) in freq.iter().enumerate() {
-        mask[i] = f != 0;
-    }
-    mask
-}
 
 // ── LZ78 model (Structure of Arrays) ─────────────────────────────────────────
 
@@ -171,15 +129,7 @@ impl Lz78Model {
     /// Both compressor and decompressor must be given the same mask so that
     /// their trie states evolve identically.
     pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
-        let mut byte_to_slot = [u16::MAX; ALPHABET_SIZE];
-        let mut slot_to_byte = Vec::new();
-        for (b, &is_active) in active.iter().enumerate() {
-            if is_active {
-                byte_to_slot[b] = slot_to_byte.len() as u16;
-                slot_to_byte.push(b as u8);
-            }
-        }
-        let num_slots = slot_to_byte.len() + 1; // +1 for EOF sentinel
+        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(active);
 
         // Reserve capacity for the root node (index 0).
         let mut model = Self {
@@ -273,21 +223,7 @@ impl Lz78Model {
 
         // ── L1: current node (phrase-context) ───────────────────────────────
         if self.current_node != 0 {
-            let (active_unique, active_total) =
-                count_active_soa(self.counts_of(self.current_node), excl, ns);
-            if active_unique > 0 {
-                let esc_fp = (active_unique as u64 * FP_ONE) / (active_total as u64 + 1);
-                let match_w = (weight * (FP_ONE - esc_fp)) >> FP_BITS;
-                let at = active_total as u64;
-                let cur_counts = self.counts_of(self.current_node);
-                for s in 0..ns {
-                    if !excl[s] && cur_counts[s] > 0 {
-                        blend[s] += match_w * cur_counts[s] as u64 / at;
-                        excl[s] = true;
-                    }
-                }
-                weight = (weight * esc_fp) >> FP_BITS;
-            }
+            apply_method_d(self.counts_of(self.current_node), excl, ns, &mut weight, blend);
         }
 
         // ── L0: root counts (global fallback with Laplace +1) ───────────────
@@ -307,26 +243,8 @@ impl Lz78Model {
             }
         }
 
-        // ── Scale to integers ────────────────────────────────────────────────
-        let blend_total: u64 = blend[..ns].iter().sum();
-        let budget = MAX_DENOM as u64 - ns as u64;
-
-        self.cumul[0] = 0;
-        for i in 0..ns {
-            let scaled = if blend_total > 0 {
-                1 + ((blend[i] * budget) / blend_total) as u32
-            } else {
-                1
-            };
-            self.cumul[i + 1] = self.cumul[i] + scaled;
-        }
-
-        debug_assert!(
-            self.cumul[ns] <= MAX_DENOM,
-            "lz78: denominator {} exceeded MAX_DENOM {}",
-            self.cumul[ns],
-            MAX_DENOM,
-        );
+        // ── Scale to integers ─────────────────────────────────────────────────
+        scale_blend_to_cumul(&blend[..ns], &mut self.cumul);
     }
 
     /// Updates the trie and advances the current-node pointer.
@@ -365,59 +283,10 @@ impl Lz78Model {
     }
 }
 
-/// Counts non-excluded slots with non-zero count in a flat count slice,
-/// returning `(active_unique, active_total)`.
-#[inline]
-fn count_active_soa(counts: &[u16], excl: &[bool], ns: usize) -> (u16, u32) {
-    let mut unique: u16 = 0;
-    let mut total: u32 = 0;
-    for s in 0..ns {
-        if !excl[s] && counts[s] > 0 {
-            unique += 1;
-            total += counts[s] as u32;
-        }
-    }
-    (unique, total)
-}
-
 impl Default for Lz78Model {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Model for Lz78Model {
-    type B = u32;
-    type Symbol = u8;
-    type ValueError = std::convert::Infallible;
-
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let slot = match symbol {
-            None => self.num_slots - 1,
-            Some(&b) => self.byte_to_slot[b as usize] as usize,
-        };
-        Ok(self.cumul[slot]..self.cumul[slot + 1])
-    }
-
-    fn symbol(&self, value: u32) -> Option<u8> {
-        let idx = self.cumul.partition_point(|&c| c <= value).saturating_sub(1);
-        if idx < self.num_slots - 1 {
-            Some(self.slot_to_byte[idx])
-        } else {
-            None
-        }
-    }
-
-    fn max_denominator(&self) -> u32 {
-        MAX_DENOM
-    }
-
-    fn denominator(&self) -> u32 {
-        self.cumul[self.num_slots]
-    }
-
-    fn update(&mut self, symbol: Option<&u8>) {
-        self.update_tables_and_advance(symbol);
-        self.rebuild_cumul();
-    }
-}
+crate::impl_ppm_model_trait!(Lz78Model);

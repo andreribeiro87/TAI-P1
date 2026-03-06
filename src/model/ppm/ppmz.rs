@@ -65,9 +65,8 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::ops::Range;
 
-use arithmetic_coding::Model;
+use super::{ContextEntry, LaplaceEntry, build_alphabet, scale_blend_to_cumul};
 
 /// Maximum context order used by [`PpmzModel`].
 pub const MAX_ORDER: usize = 3;
@@ -91,38 +90,6 @@ const FP_BITS: u32 = 24;
 const FP_ONE: u64 = 1u64 << FP_BITS;
 
 use super::{ALPHABET_SIZE, NUM_SLOTS};
-
-// ── Active-alphabet helpers ──────────────────────────────────────────────────
-
-/// Returns a `[bool; 256]` presence mask: `mask[b]` is `true` iff byte `b`
-/// appears at least once in `data`.
-pub fn active_mask_from_data(data: &[u8]) -> [bool; ALPHABET_SIZE] {
-    let mut mask = [false; ALPHABET_SIZE];
-    for &b in data {
-        mask[b as usize] = true;
-    }
-    mask
-}
-
-/// Encodes an active-byte mask as a `[u32; 256]` header frequency table.
-///
-/// `freq[i] = 1` means byte `i` is active; `0` means it is absent.
-pub fn mask_to_freq(mask: &[bool; ALPHABET_SIZE]) -> [u32; ALPHABET_SIZE] {
-    let mut freq = [0u32; ALPHABET_SIZE];
-    for (i, &active) in mask.iter().enumerate() {
-        freq[i] = active as u32;
-    }
-    freq
-}
-
-/// Reconstructs an active-byte mask from a header frequency table.
-pub fn freq_to_mask(freq: &[u32; ALPHABET_SIZE]) -> [bool; ALPHABET_SIZE] {
-    let mut mask = [false; ALPHABET_SIZE];
-    for (i, &f) in freq.iter().enumerate() {
-        mask[i] = f != 0;
-    }
-    mask
-}
 
 // ── SEE (Secondary Escape Estimation) ───────────────────────────────────────
 
@@ -164,76 +131,6 @@ fn see_index(unique: u16, active_total: u32) -> (usize, usize) {
 
 /// A full SEE table for one context order.
 type SeeTable = [[SeeCell; SEE_R]; SEE_U];
-
-// ── Per-context frequency entries ────────────────────────────────────────────
-
-/// Order-0 global frequency entry, Laplace-initialised.
-///
-/// All slots start at count 1.  When `total` approaches [`MAX_DENOM`] counts
-/// are halved (floor, minimum 1) to keep the denominator in range.
-#[derive(Clone)]
-struct LaplaceEntry {
-    counts: Vec<u16>,
-    total: u32,
-}
-
-impl LaplaceEntry {
-    fn new(num_slots: usize) -> Self {
-        Self {
-            counts: vec![1u16; num_slots],
-            total: num_slots as u32,
-        }
-    }
-
-    fn update(&mut self, slot: usize) {
-        if self.total >= MAX_DENOM {
-            for c in self.counts.iter_mut() {
-                *c = (*c / 2).max(1);
-            }
-            self.total = self.counts.iter().map(|&c| c as u32).sum();
-        }
-        self.counts[slot] += 1;
-        self.total += 1;
-    }
-}
-
-/// Per-context frequency entry for orders 1–3: raw (non-Laplace) counts.
-///
-/// Slots begin at zero; `unique` tracks how many distinct slots have been
-/// incremented at least once.  Used by the SEE escape estimator.
-#[derive(Clone)]
-struct ContextEntry {
-    counts: Vec<u16>,
-    /// Number of distinct slots with `counts[s] > 0`.
-    unique: u16,
-    total: u32,
-}
-
-impl ContextEntry {
-    fn new_empty(num_slots: usize) -> Self {
-        Self {
-            counts: vec![0u16; num_slots],
-            unique: 0,
-            total: 0,
-        }
-    }
-
-    fn update(&mut self, slot: usize) {
-        if self.total >= MAX_DENOM {
-            for c in self.counts.iter_mut() {
-                if *c > 0 {
-                    *c = (*c / 2).max(1);
-                }
-            }
-            self.total = self.counts.iter().map(|&c| c as u32).sum();
-        }
-        if self.counts[slot] == 0 {
-            self.unique += 1;
-        }
-        self.counts[slot] += 1;
-        self.total += 1;
-    }
-}
 
 // ── PPMZ model ───────────────────────────────────────────────────────────────
 
@@ -283,15 +180,7 @@ impl PpmzModel {
     /// Creates a model covering only the bytes flagged `true` in `active`,
     /// plus the EOF sentinel.
     pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
-        let mut byte_to_slot = [u16::MAX; ALPHABET_SIZE];
-        let mut slot_to_byte = Vec::new();
-        for (b, &is_active) in active.iter().enumerate() {
-            if is_active {
-                byte_to_slot[b] = slot_to_byte.len() as u16;
-                slot_to_byte.push(b as u8);
-            }
-        }
-        let num_slots = slot_to_byte.len() + 1;
+        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(active);
 
         let entries1: Box<[ContextEntry]> = (0..ALPHABET_SIZE)
             .map(|_| ContextEntry::new_empty(num_slots))
@@ -426,23 +315,11 @@ impl PpmzModel {
             }
         }
 
-        // ── Scale to integers with budget approach ───────────────────────────
-        let blend_total: u64 = blend[..ns].iter().sum();
-        let budget = MAX_DENOM as u64 - ns as u64;
-
-        self.cumul[0] = 0;
-        for i in 0..ns {
-            let scaled = if blend_total > 0 {
-                1 + ((blend[i] * budget) / blend_total) as u32
-            } else {
-                1
-            };
-            self.cumul[i + 1] = self.cumul[i] + scaled;
-        }
+        scale_blend_to_cumul(blend, &mut self.cumul);
 
         debug_assert!(
             self.cumul[ns] <= MAX_DENOM,
-            "blended denominator {} exceeded MAX_DENOM {}",
+            "ppmz: blended denominator {} exceeded MAX_DENOM {}",
             self.cumul[ns],
             MAX_DENOM
         );
@@ -559,39 +436,5 @@ impl Default for PpmzModel {
     }
 }
 
-impl Model for PpmzModel {
-    type B = u32;
-    type Symbol = u8;
-    type ValueError = std::convert::Infallible;
-
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let slot = match symbol {
-            None => self.num_slots - 1,
-            Some(&b) => self.byte_to_slot[b as usize] as usize,
-        };
-        Ok(self.cumul[slot]..self.cumul[slot + 1])
-    }
-
-    fn symbol(&self, value: u32) -> Option<u8> {
-        let idx = self.cumul.partition_point(|&c| c <= value).saturating_sub(1);
-        if idx < self.num_slots - 1 {
-            Some(self.slot_to_byte[idx])
-        } else {
-            None
-        }
-    }
-
-    fn max_denominator(&self) -> u32 {
-        MAX_DENOM
-    }
-
-    fn denominator(&self) -> u32 {
-        self.cumul[self.num_slots]
-    }
-
-    fn update(&mut self, symbol: Option<&u8>) {
-        self.update_tables_and_advance(symbol);
-        self.rebuild_cumul();
-    }
-}
+crate::impl_ppm_model_trait!(PpmzModel);
 

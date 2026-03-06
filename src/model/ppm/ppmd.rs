@@ -58,9 +58,8 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::ops::Range;
 
-use arithmetic_coding::Model;
+use super::{ContextEntry, LaplaceEntry, build_alphabet, scale_blend_to_cumul};
 
 /// Maximum context order used by [`PpmdModel`].
 pub const MAX_ORDER: usize = 8;
@@ -87,110 +86,7 @@ const MAX_CONTEXTS: [usize; MAX_ORDER - 1] = [
     10_000,  // order 8
 ];
 
-// ── Active-alphabet helpers ──────────────────────────────────────────────────
-
 use super::{ALPHABET_SIZE, NUM_SLOTS};
-
-/// Derives a presence mask from raw input: `mask[b]` is `true` iff byte `b`
-/// appears at least once in `data`.
-pub fn active_mask_from_data(data: &[u8]) -> [bool; ALPHABET_SIZE] {
-    let mut mask = [false; ALPHABET_SIZE];
-    for &b in data {
-        mask[b as usize] = true;
-    }
-    mask
-}
-
-/// Encodes an active-byte mask as a `[u32; 256]` header table
-/// (`freq[i] = 1` → active, `0` → absent).
-pub fn mask_to_freq(mask: &[bool; ALPHABET_SIZE]) -> [u32; ALPHABET_SIZE] {
-    let mut freq = [0u32; ALPHABET_SIZE];
-    for (i, &active) in mask.iter().enumerate() {
-        freq[i] = active as u32;
-    }
-    freq
-}
-
-/// Reconstructs an active-byte mask from a header frequency table.
-pub fn freq_to_mask(freq: &[u32; ALPHABET_SIZE]) -> [bool; ALPHABET_SIZE] {
-    let mut mask = [false; ALPHABET_SIZE];
-    for (i, &f) in freq.iter().enumerate() {
-        mask[i] = f != 0;
-    }
-    mask
-}
-
-// ── Frequency entries ────────────────────────────────────────────────────────
-
-/// Order-0 global Laplace-initialised entry (all symbol counts start at 1).
-#[derive(Clone)]
-struct LaplaceEntry {
-    counts: Vec<u16>,
-    total: u32,
-}
-
-impl LaplaceEntry {
-    fn new(num_slots: usize) -> Self {
-        Self {
-            counts: vec![1u16; num_slots],
-            total: num_slots as u32,
-        }
-    }
-
-    fn update(&mut self, slot: usize) {
-        if self.total >= MAX_DENOM {
-            for c in self.counts.iter_mut() {
-                *c = (*c / 2).max(1);
-            }
-            self.total = self.counts.iter().map(|&c| c as u32).sum();
-        }
-        self.counts[slot] += 1;
-        self.total += 1;
-    }
-}
-
-/// Per-context (non-Laplace) frequency entry for orders **2** through [`MAX_ORDER`].
-///
-/// Counts start at zero; `unique` tracks the number of distinct slots seen.
-/// Uses `Box<[u16]>` instead of `Vec<u16>` to eliminate the surplus capacity
-/// field — entries are never resized after creation.
-///
-/// **Order-1 entries** are stored as a flat contiguous array in [`PpmdModel`]
-/// (fields `entries1_counts`, `entries1_unique`, `entries1_total`) to avoid
-/// 256 separate heap allocations.
-#[derive(Clone)]
-struct ContextEntry {
-    counts: Box<[u16]>,
-    /// Number of distinct slots with `counts[s] > 0`.
-    unique: u16,
-    total: u32,
-}
-
-impl ContextEntry {
-    fn new_empty(num_slots: usize) -> Self {
-        Self {
-            counts: vec![0u16; num_slots].into_boxed_slice(),
-            unique: 0,
-            total: 0,
-        }
-    }
-
-    fn update(&mut self, slot: usize) {
-        if self.total >= MAX_DENOM {
-            for c in self.counts.iter_mut() {
-                if *c > 0 {
-                    *c = (*c / 2).max(1);
-                }
-            }
-            self.total = self.counts.iter().map(|&c| c as u32).sum();
-        }
-        if self.counts[slot] == 0 {
-            self.unique += 1;
-        }
-        self.counts[slot] += 1;
-        self.total += 1;
-    }
-}
 
 // ── PPM-D model ──────────────────────────────────────────────────────────────
 
@@ -251,15 +147,7 @@ impl PpmdModel {
     /// Both the compressor and decompressor must be given the same mask so
     /// their internal states evolve identically.
     pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
-        let mut byte_to_slot = [u16::MAX; ALPHABET_SIZE];
-        let mut slot_to_byte = Vec::new();
-        for (b, &is_active) in active.iter().enumerate() {
-            if is_active {
-                byte_to_slot[b] = slot_to_byte.len() as u16;
-                slot_to_byte.push(b as u8);
-            }
-        }
-        let num_slots = slot_to_byte.len() + 1; // +1 for EOF sentinel
+        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(active);
 
         let entries1_counts = vec![0u16; ALPHABET_SIZE * num_slots].into_boxed_slice();
         let entries1_unique = vec![0u16; ALPHABET_SIZE].into_boxed_slice();
@@ -390,19 +278,7 @@ impl PpmdModel {
             }
         }
 
-        // Scale to integer denominator.  Each slot gets at least 1.
-        let blend_total: u64 = blend[..ns].iter().sum();
-        let budget = MAX_DENOM as u64 - ns as u64;
-
-        self.cumul[0] = 0;
-        for i in 0..ns {
-            let scaled = if blend_total > 0 {
-                1 + ((blend[i] * budget) / blend_total) as u32
-            } else {
-                1
-            };
-            self.cumul[i + 1] = self.cumul[i] + scaled;
-        }
+        scale_blend_to_cumul(blend, &mut self.cumul);
 
         debug_assert!(
             self.cumul[ns] <= MAX_DENOM,
@@ -502,38 +378,4 @@ impl Default for PpmdModel {
     }
 }
 
-impl Model for PpmdModel {
-    type B = u32;
-    type Symbol = u8;
-    type ValueError = std::convert::Infallible;
-
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let slot = match symbol {
-            None => self.num_slots - 1,
-            Some(&b) => self.byte_to_slot[b as usize] as usize,
-        };
-        Ok(self.cumul[slot]..self.cumul[slot + 1])
-    }
-
-    fn symbol(&self, value: u32) -> Option<u8> {
-        let idx = self.cumul.partition_point(|&c| c <= value).saturating_sub(1);
-        if idx < self.num_slots - 1 {
-            Some(self.slot_to_byte[idx])
-        } else {
-            None
-        }
-    }
-
-    fn max_denominator(&self) -> u32 {
-        MAX_DENOM
-    }
-
-    fn denominator(&self) -> u32 {
-        self.cumul[self.num_slots]
-    }
-
-    fn update(&mut self, symbol: Option<&u8>) {
-        self.update_tables_and_advance(symbol);
-        self.rebuild_cumul();
-    }
-}
+crate::impl_ppm_model_trait!(PpmdModel);

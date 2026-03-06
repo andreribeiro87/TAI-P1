@@ -72,11 +72,8 @@
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
-use std::ops::Range;
 
-use arithmetic_coding::Model;
-
-use super::{ALPHABET_SIZE, NUM_SLOTS};
+use super::{ALPHABET_SIZE, FP_ONE, MAX_DENOM, NUM_SLOTS, apply_method_d, build_alphabet, scale_blend_to_cumul};
 
 // ── Window / hash parameters ─────────────────────────────────────────────────
 
@@ -107,48 +104,10 @@ const MAX_CHAIN_DEPTH: usize = 64;
 /// Using `u32::MAX` keeps the chain arrays at 4 bytes/entry.
 const NO_POS: u32 = u32::MAX;
 
-/// Denominator cap: identical to the cap used across all models.
-pub const MAX_DENOM: u32 = 1 << 14;
-
-/// Fixed-point fractional bits for blending weights.
-const FP_BITS: u32 = 24;
-
-/// 1.0 in fixed-point.
-const FP_ONE: u64 = 1u64 << FP_BITS;
-
 /// Maximum entries in the LZ context table before new entries are silently
 /// dropped (encoder and decoder skip them identically).
 const MAX_LZ_CONTEXTS: usize = 65_536;
 
-// ── Active-alphabet helpers ──────────────────────────────────────────────────
-
-/// Returns a `[bool; ALPHABET_SIZE]` presence mask: `mask[b]` is `true` iff byte `b`
-/// appears at least once in `data`.
-pub fn active_mask_from_data(data: &[u8]) -> [bool; ALPHABET_SIZE] {
-    let mut mask = [false; ALPHABET_SIZE];
-    for &b in data {
-        mask[b as usize] = true;
-    }
-    mask
-}
-
-/// Encodes an active-byte mask as a `[u32; ALPHABET_SIZE]` header table.
-pub fn mask_to_freq(mask: &[bool; ALPHABET_SIZE]) -> [u32; ALPHABET_SIZE] {
-    let mut freq = [0u32; ALPHABET_SIZE];
-    for (i, &active) in mask.iter().enumerate() {
-        freq[i] = active as u32;
-    }
-    freq
-}
-
-/// Reconstructs an active-byte mask from a header frequency table.
-pub fn freq_to_mask(freq: &[u32; ALPHABET_SIZE]) -> [bool; ALPHABET_SIZE] {
-    let mut mask = [false; ALPHABET_SIZE];
-    for (i, &f) in freq.iter().enumerate() {
-        mask[i] = f != 0;
-    }
-    mask
-}
 
 // ── Frequency entries ────────────────────────────────────────────────────────
 
@@ -293,15 +252,7 @@ impl Lz77Model {
     /// Constructs a model covering only the bytes flagged `true` in `active`
     /// plus the EOF sentinel.
     pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
-        let mut byte_to_slot = [u16::MAX; ALPHABET_SIZE];
-        let mut slot_to_byte = Vec::new();
-        for (b, &is_active) in active.iter().enumerate() {
-            if is_active {
-                byte_to_slot[b] = slot_to_byte.len() as u16;
-                slot_to_byte.push(b as u8);
-            }
-        }
-        let num_slots = slot_to_byte.len() + 1;
+        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(active);
 
         let entries1_counts = vec![0u16; ALPHABET_SIZE * num_slots].into_boxed_slice();
         let entries1_unique = vec![0u16; ALPHABET_SIZE].into_boxed_slice();
@@ -491,25 +442,7 @@ impl Lz77Model {
         }
 
         // ── Scale to integers ─────────────────────────────────────────────────
-        let blend_total: u64 = blend[..ns].iter().sum();
-        let budget = MAX_DENOM as u64 - ns as u64;
-
-        self.cumul[0] = 0;
-        for i in 0..ns {
-            let scaled = if blend_total > 0 {
-                1 + ((blend[i] * budget) / blend_total) as u32
-            } else {
-                1
-            };
-            self.cumul[i + 1] = self.cumul[i] + scaled;
-        }
-
-        debug_assert!(
-            self.cumul[ns] <= MAX_DENOM,
-            "lz77: denominator {} exceeded MAX_DENOM {}",
-            self.cumul[ns],
-            MAX_DENOM,
-        );
+        scale_blend_to_cumul(&blend[..ns], &mut self.cumul);
     }
 
     // ── Update ────────────────────────────────────────────────────────────────
@@ -578,83 +511,10 @@ impl Lz77Model {
     }
 }
 
-/// Applies one level's Method D contribution to the blend with full exclusion.
-///
-/// Accepts the raw count slice `counts` directly (flat array slice for level-1
-/// or `&entry.counts` for the LZ HashMap table).
-/// Distributes `weight × (1 − esc)` among active unseen slots,
-/// updates `weight`, and marks contributed slots as excluded.
-#[inline]
-fn apply_method_d(
-    counts: &[u16],
-    excl: &mut [bool],
-    ns: usize,
-    weight: &mut u64,
-    blend: &mut [u64],
-) {
-    let mut active_unique: u16 = 0;
-    let mut active_total: u32 = 0;
-    for s in 0..ns {
-        if !excl[s] && counts[s] > 0 {
-            active_unique += 1;
-            active_total += counts[s] as u32;
-        }
-    }
-    if active_unique == 0 {
-        return;
-    }
-
-    let esc_fp = (active_unique as u64 * FP_ONE) / (active_total as u64 + 1);
-    let match_w = (*weight * (FP_ONE - esc_fp)) >> FP_BITS;
-    let at = active_total as u64;
-
-    for s in 0..ns {
-        if !excl[s] && counts[s] > 0 {
-            blend[s] += match_w * counts[s] as u64 / at;
-            excl[s] = true;
-        }
-    }
-    *weight = (*weight * esc_fp) >> FP_BITS;
-}
-
 impl Default for Lz77Model {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Model for Lz77Model {
-    type B = u32;
-    type Symbol = u8;
-    type ValueError = std::convert::Infallible;
-
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let slot = match symbol {
-            None => self.num_slots - 1,
-            Some(&b) => self.byte_to_slot[b as usize] as usize,
-        };
-        Ok(self.cumul[slot]..self.cumul[slot + 1])
-    }
-
-    fn symbol(&self, value: u32) -> Option<u8> {
-        let idx = self.cumul.partition_point(|&c| c <= value).saturating_sub(1);
-        if idx < self.num_slots - 1 {
-            Some(self.slot_to_byte[idx])
-        } else {
-            None
-        }
-    }
-
-    fn max_denominator(&self) -> u32 {
-        MAX_DENOM
-    }
-
-    fn denominator(&self) -> u32 {
-        self.cumul[self.num_slots]
-    }
-
-    fn update(&mut self, symbol: Option<&u8>) {
-        self.update_tables_and_advance(symbol);
-        self.rebuild_cumul();
-    }
-}
+crate::impl_ppm_model_trait!(Lz77Model);

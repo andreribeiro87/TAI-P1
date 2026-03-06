@@ -131,35 +131,6 @@ const LAPLACE_ALPHA: f32 = 0.005;
 /// Denominator cap shared with all models.
 pub const MAX_DENOM: u32 = 1 << 14;
 
-// ── Active-alphabet helpers ──────────────────────────────────────────────────
-
-/// Returns a `[bool; ALPHABET_SIZE]` presence mask; `mask[b]` is `true` iff byte `b`
-/// appears at least once in `data`.
-pub fn active_mask_from_data(data: &[u8]) -> [bool; ALPHABET_SIZE] {
-    let mut mask = [false; ALPHABET_SIZE];
-    for &b in data {
-        mask[b as usize] = true;
-    }
-    mask
-}
-
-/// Encodes an active-byte mask as a `[u32; ALPHABET_SIZE]` header table.
-pub fn mask_to_freq(mask: &[bool; ALPHABET_SIZE]) -> [u32; ALPHABET_SIZE] {
-    let mut freq = [0u32; ALPHABET_SIZE];
-    for (i, &active) in mask.iter().enumerate() {
-        freq[i] = active as u32;
-    }
-    freq
-}
-
-/// Reconstructs an active-byte mask from a header frequency table.
-pub fn freq_to_mask(freq: &[u32; ALPHABET_SIZE]) -> [bool; ALPHABET_SIZE] {
-    let mut mask = [false; ALPHABET_SIZE];
-    for (i, &f) in freq.iter().enumerate() {
-        mask[i] = f != 0;
-    }
-    mask
-}
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
 

@@ -44,39 +44,29 @@
 //! Jordan – <https://crates.io/crates/arithmetic-coding>.
 
 pub mod bwt;
-pub mod cmix;
+pub mod cn;
 pub mod fenwick;
-pub mod fxcmix;
 pub mod lstm;
 pub mod lstm2;
-pub mod lz77;
-pub mod lz78;
+pub mod lz;
 pub mod markov;
 pub mod order0;
 pub mod ppm;
-pub mod ppmd;
-pub mod ppmstar;
-pub mod ppmz;
 
 use clap::ValueEnum;
 
 use arithmetic_coding::Model;
 
 use bwt::BwtM03Model;
-use cmix::CMixModel;
+use cn::{CMixModel, FxCmixModel};
 use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};
-use fxcmix::FxCmixModel;
 use lstm::LstmModel;
 use lstm2::LstmModel as Lstm2Model;
-use lz77::Lz77Model;
-use lz78::Lz78Model;
+use lz::{Lz77Model, Lz78Model};
 use markov::{Order1Model, Order2Model, Order3Model};
 use order0::adaptive::AdaptiveOrder0Model;
 use order0::r#static::Order0Model;
-use ppm::{PpmModel, active_mask_from_data, freq_to_mask, mask_to_freq};
-use ppmd::PpmdModel;
-use ppmstar::PpmStarModel;
-use ppmz::PpmzModel;
+use ppm::{PpmModel, PpmdModel, PpmStarModel, PpmzModel};
 
 /// Number of distinct symbol values in the alphabet.
 ///
@@ -97,6 +87,45 @@ pub const NUM_SLOTS: usize = ALPHABET_SIZE + 1;
 /// range above `2^16`; this cap of `2^14 = 16 384` leaves comfortable
 /// headroom for `NUM_SLOTS` probability slots while still fitting in a `u32`.
 pub const MAX_DENOM: u32 = 1 << 14;
+
+// ── Shared active-alphabet helpers ───────────────────────────────────────────
+
+/// Derives a presence mask from raw input data.
+///
+/// Returns a `[bool; 256]` where `mask[b]` is `true` iff byte value `b`
+/// appears at least once in `data`.  Used by all models that restrict their
+/// coding alphabet to bytes actually present in the file.
+pub fn active_mask_from_data(data: &[u8]) -> [bool; ALPHABET_SIZE] {
+    let mut mask = [false; ALPHABET_SIZE];
+    for &b in data {
+        mask[b as usize] = true;
+    }
+    mask
+}
+
+/// Encodes an active-byte mask as a `[u32; ALPHABET_SIZE]` header table.
+///
+/// `freq[i] = 1` means byte `i` is active; `0` means it is absent.
+/// This format is written to the compressed-file header so decompressors
+/// can reconstruct an identical model alphabet.
+pub fn mask_to_freq(mask: &[bool; ALPHABET_SIZE]) -> [u32; ALPHABET_SIZE] {
+    let mut freq = [0u32; ALPHABET_SIZE];
+    for (i, &active) in mask.iter().enumerate() {
+        freq[i] = active as u32;
+    }
+    freq
+}
+
+/// Reconstructs an active-byte mask from a header frequency table.
+///
+/// The inverse of [`mask_to_freq`]: any non-zero entry is treated as active.
+pub fn freq_to_mask(freq: &[u32; ALPHABET_SIZE]) -> [bool; ALPHABET_SIZE] {
+    let mut mask = [false; ALPHABET_SIZE];
+    for (i, &f) in freq.iter().enumerate() {
+        mask[i] = f != 0;
+    }
+    mask
+}
 
 // ── CompressModel trait ───────────────────────────────────────────────────────
 
