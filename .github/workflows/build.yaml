@@ -23,7 +23,7 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1
 
       - name: Build project
-        run: cargo build --verbose --release
+        run: cargo build --verbose --bins --release
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v6
