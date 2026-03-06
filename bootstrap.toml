@@ -4,5 +4,3 @@ rust.jemalloc = true
 panic = "abort"
 rust.codegen-units = 1
 rust.codegen-units-std = 1
-llvm.cxxflags = "-march=native"
-llvm.cflags = "-march=native"
