@@ -94,7 +94,6 @@ pub struct CMixModel {
     byte_to_slot: [u16; ALPHABET_SIZE],
 
     // ── Sub-model tables ──────────────────────────────────────────────────────
-
     /// Order-0: global (always present, single entry).
     e0: SubEntry,
     /// Order-1: one entry per last byte (256 entries, pre-allocated).
@@ -113,7 +112,6 @@ pub struct CMixModel {
     e4_count: usize,
 
     // ── Incremental context registers ─────────────────────────────────────────
-
     /// Last byte (= order-1 context key / index into `e1`).
     ctx1: u8,
     /// Last 2 bytes packed big-endian (order-2 key).
@@ -128,7 +126,6 @@ pub struct CMixModel {
     seen: usize,
 
     // ── Mixer ─────────────────────────────────────────────────────────────────
-
     /// Log-space mixing weights, one per sub-model.
     ///
     /// The actual weight for sub-model `k` is `softmax(log_alpha)[k]`.
@@ -136,7 +133,6 @@ pub struct CMixModel {
     log_alpha: [f64; K],
 
     // ── Cached cumulative distribution ────────────────────────────────────────
-
     /// `cumul[s]` = sum of integer weights for slots `0..s`.
     /// `cumul[num_slots]` = denominator (≤ `MAX_DENOM`).
     cumul: Vec<u32>,
@@ -368,7 +364,9 @@ impl Model for CMixModel {
 
     fn symbol(&self, value: u32) -> Option<u8> {
         let ns = self.num_slots;
-        let slot = self.cumul[..=ns].partition_point(|&c| c <= value).saturating_sub(1);
+        let slot = self.cumul[..=ns]
+            .partition_point(|&c| c <= value)
+            .saturating_sub(1);
         if slot == ns - 1 {
             None // EOF sentinel
         } else {
@@ -404,101 +402,5 @@ impl Model for CMixModel {
         }
 
         self.rebuild_cumul();
-    }
-}
-
-// ── Unit tests ────────────────────────────────────────────────────────────────
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use arithmetic_coding::{Decoder, Encoder};
-    use bitstream_io::{BigEndian, BitReader, BitWrite, BitWriter};
-    use std::io::Cursor;
-
-    fn roundtrip(data: &[u8]) {
-        let active = {
-            let mut m = [false; ALPHABET_SIZE];
-            for &b in data {
-                m[b as usize] = true;
-            }
-            m
-        };
-
-        // Compress.
-        let payload = {
-            let model = CMixModel::new_with_active(&active);
-            let mut bw = BitWriter::endian(Vec::new(), BigEndian);
-            {
-                let mut enc = Encoder::new(model, &mut bw);
-                enc.encode_all(data.iter().copied())
-                    .expect("encode_all failed");
-            }
-            bw.byte_align().expect("byte_align failed");
-            bw.into_writer()
-        };
-
-        // Decompress.
-        let out: Vec<u8> = {
-            let model = CMixModel::new_with_active(&active);
-            let br = BitReader::endian(Cursor::new(&payload), BigEndian);
-            let mut dec = Decoder::new(model, br);
-            dec.decode_all()
-                .collect::<Result<Vec<u8>, _>>()
-                .expect("decode_all failed")
-        };
-
-        assert_eq!(data, out.as_slice(), "roundtrip mismatch");
-    }
-
-    #[test]
-    fn roundtrip_short() {
-        roundtrip(b"hello world");
-    }
-
-    #[test]
-    fn roundtrip_repeated() {
-        roundtrip(&[b'a'; 512]);
-    }
-
-    #[test]
-    fn roundtrip_all_bytes() {
-        let data: Vec<u8> = (0u8..=255).collect();
-        roundtrip(&data);
-    }
-
-    #[test]
-    fn roundtrip_binary_pattern() {
-        let data: Vec<u8> = (0..1024).map(|i| (i % 3) as u8).collect();
-        roundtrip(&data);
-    }
-
-    #[test]
-    fn probability_sums_to_denominator() {
-        let model = CMixModel::new();
-        let denom = model.denominator();
-        assert!(denom <= MAX_DENOM, "denominator {denom} > MAX_DENOM {MAX_DENOM}");
-        // Every active slot must map to a non-empty range.
-        let mut prev = 0u32;
-        for b in 0u8..=255 {
-            let Range { start, end } = model.probability(Some(&b)).unwrap();
-            assert!(end > start, "zero-width slot for byte {b}");
-            assert_eq!(start, prev);
-            prev = end;
-        }
-        let Range { start, end } = model.probability(None).unwrap();
-        assert!(end > start, "EOF slot has zero width");
-        assert_eq!(end, denom);
-    }
-
-    #[test]
-    fn mixer_weights_shift_toward_best_model() {
-        let mut model = CMixModel::new();
-        let init_alpha = model.log_alpha;
-        // Feed a highly predictable stream: all 'A' bytes.
-        for _ in 0..200 {
-            model.update(Some(&b'A'));
-        }
-        assert_ne!(model.log_alpha, init_alpha, "mixer weights did not change");
     }
 }

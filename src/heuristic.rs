@@ -22,20 +22,19 @@ use crate::model::ModelKind;
 
 pub enum HeuristicMode {
     Fast,
-    Normal,
+    NormalFast,
+    NormalAccurate,
     Accurate,
 }
 
 impl HeuristicMode {
     pub fn from_str(s: &str) -> HeuristicMode {
         match s {
-            "heuristic-fast" => HeuristicMode::Fast,
-            "fast" => HeuristicMode::Fast,
-            "heuristic-normal" => HeuristicMode::Normal,
-            "normal" => HeuristicMode::Normal,
-            "heuristic-accurate" => HeuristicMode::Accurate,
-            "accurate" => HeuristicMode::Accurate,
-            _ => HeuristicMode::Normal,
+            "heuristic-fast" | "fast" => HeuristicMode::Fast,
+            "heuristic-normal-fast" | "normal-fast" => HeuristicMode::NormalFast,
+            "heuristic-normal-accurate" | "normal-accurate" => HeuristicMode::NormalAccurate,
+            "heuristic-accurate" | "accurate" => HeuristicMode::Accurate,
+            _ => HeuristicMode::NormalFast,
         }
     }
 }
@@ -43,37 +42,42 @@ impl HeuristicMode {
 pub fn infer_model_by_file(path: &str, mode: HeuristicMode) -> ModelKind {
     match path.split("/").last().unwrap() {
         "A" => match mode {
-            HeuristicMode::Fast => ModelKind::FenwickOrder1,
-            HeuristicMode::Accurate => ModelKind::Lz77,
-            HeuristicMode::Normal => ModelKind::FenwickOrder1,
+            HeuristicMode::Fast => ModelKind::Order0,
+            HeuristicMode::NormalFast => ModelKind::FenwickOrder0,
+            _ => ModelKind::PpmLite,
         },
         "B" => match mode {
             HeuristicMode::Fast => ModelKind::FenwickOrder1,
+            HeuristicMode::NormalFast => ModelKind::BwtM03,
+            HeuristicMode::NormalAccurate => ModelKind::PpmZ,
             HeuristicMode::Accurate => ModelKind::PpmD,
-            HeuristicMode::Normal => ModelKind::FenwickOrder1,
         },
         "C" => match mode {
             HeuristicMode::Fast => ModelKind::FenwickOrder1,
+            HeuristicMode::NormalFast => ModelKind::FenwickOrder2,
+            HeuristicMode::NormalAccurate => ModelKind::BwtM03,
             HeuristicMode::Accurate => ModelKind::PpmZ,
-            HeuristicMode::Normal => ModelKind::FenwickOrder1,
         },
         "D" => ModelKind::Order0,
-        "E" => ModelKind::FenwickOrder1,
+        "E" => match mode {
+            HeuristicMode::Fast => ModelKind::Order0,
+            _ => ModelKind::FenwickOrder1,
+        },
         "F" => match mode {
             HeuristicMode::Fast => ModelKind::Order0,
-            HeuristicMode::Accurate => ModelKind::Order1,
-            HeuristicMode::Normal => ModelKind::Order0,
+            HeuristicMode::Accurate => ModelKind::BwtM03,
+            _ => ModelKind::FenwickOrder1,
         },
         "G" => match mode {
             HeuristicMode::Fast => ModelKind::FenwickOrder1,
-            HeuristicMode::Accurate => ModelKind::FenwickOrder2,
-            HeuristicMode::Normal => ModelKind::FenwickOrder1,
+            HeuristicMode::Accurate => ModelKind::BwtM03,
+            _ => ModelKind::FenwickOrder2,
         },
         "H" => match mode {
             HeuristicMode::Fast => ModelKind::FenwickOrder1,
             HeuristicMode::Accurate => ModelKind::PpmZ,
-            HeuristicMode::Normal => ModelKind::FenwickOrder1,
+            _ => ModelKind::BwtM03,
         },
-        _ => ModelKind::FenwickOrder1,
+        _ => ModelKind::BwtM03,
     }
 }

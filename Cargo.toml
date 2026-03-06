@@ -8,22 +8,13 @@ default-run = "tai-p1"
 opt-level = 3
 
 [dependencies]
-arcode = "0.2.4"
 arithmetic-coding = { git = "https://github.com/andreribeiro87/arithmetic-coding.git" }
-bitbit = "0.2.0"
 bitstream-io = "4.4.0"
-burn = { version = "0.20.1", features = ["ndarray", "train"] }
 clap = { version = "4.5.60", features = ["derive"] }
-constriction = "0.4.2"
-
+jemallocator = "0.5.4"
 memmap2 = "0.9.10"
 plotters = { version = "0.3.7", features = [
     "bitmap_backend",
     "bitmap_encoder",
 ] }
-rand = "0.10.0"
-rand_distr = "0.6.0"
-ratatui = "0.30.0"
 rayon = "1.11.0"
-simple-arithmetic-coding = "0.2.2"
-sysinfo = "0.38.2"

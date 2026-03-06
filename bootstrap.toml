@@ -1,0 +1,6 @@
+[profile.release]
+rust.lto = "thin"
+rust.jemalloc = true
+panic = "abort"
+rust.codegen-units = 1
+rust.codegen-units-std = 1

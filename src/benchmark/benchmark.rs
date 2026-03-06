@@ -50,7 +50,11 @@ use crate::{
 /// All models that the benchmark exercises.
 pub const ALL_MODELS: &[(ModelKind, &str)] = &[
     (ModelKind::HeuristicFast, "heuristic-fast"),
-    (ModelKind::HeuristicNormal, "heuristic-normal"),
+    (ModelKind::HeuristicNormalFast, "heuristic-normal-fast"),
+    (
+        ModelKind::HeuristicNormalAccurate,
+        "heuristic-normal-accurate",
+    ),
     (ModelKind::HeuristicAccurate, "heuristic-accurate"),
     (ModelKind::Order0, "order-0"),
     (ModelKind::Order0Adaptive, "order-0-adaptive"),
@@ -186,7 +190,10 @@ pub fn run_benchmarks(
             }
 
             let kind2 = match model_name {
-                &"heuristic-fast" | &"heuristic-normal" | &"heuristic-accurate" => {
+                &"heuristic-fast"
+                | &"heuristic-normal-fast"
+                | &"heuristic-normal-accurate"
+                | &"heuristic-accurate" => {
                     let model = infer_model_by_file(
                         path.to_str().unwrap(),
                         HeuristicMode::from_str(model_name),

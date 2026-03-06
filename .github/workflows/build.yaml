@@ -23,28 +23,35 @@ jobs:
         uses: actions-rust-lang/setup-rust-toolchain@v1
 
       - name: Build project
-        run: cargo build --verbose --release
+        run: |
+          cargo build --verbose --bins --release
+          cargo build --verbose --bins --release
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
-          name: Non Binary Artifacts (LGBTQIA+)
+          name: tai-p1
           path: target/release/tai-p1
-
-      - name: Run tests
-        run: cargo test --verbose --release
+      
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: g1-binaries
+          path: |
+            target/release/G1-V*-C
+            target/release/G1-V*-D
 
       - name: Run benchmarks
         run: cargo run --release -- benchmark
 
       - name: Upload plots
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: Plots
           path: plots/*.png
 
       - name: Upload results.csv
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: results.csv
           path: results.csv

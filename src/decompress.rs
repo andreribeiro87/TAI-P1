@@ -40,6 +40,7 @@ use crate::{
 /// - the magic bytes are invalid or the model-kind byte is unrecognised,
 /// - the bit stream is truncated or corrupt,
 /// - the number of decoded bytes does not match the header's `original_size`.
+#[inline]
 pub fn decompress(data: &[u8]) -> io::Result<Vec<u8>> {
     if data.len() < 4 {
         return Err(io::Error::new(
@@ -61,7 +62,8 @@ fn decompress_sequential(data: &[u8]) -> io::Result<Vec<u8>> {
     let model = DynModel::from_header(header.model_kind, header.frequencies.as_ref());
 
     let bitreader = BitReader::endian(cursor, BigEndian);
-    let mut decoder = Decoder::new(model, bitreader);
+    let mut decoder =
+        Decoder::new(model, bitreader).unwrap_or_else(|_| panic!("failed to create decoder"));
 
     let decoded: Vec<u8> = decoder
         .decode_all()
@@ -88,6 +90,7 @@ fn decompress_sequential(data: &[u8]) -> io::Result<Vec<u8>> {
 ///
 /// Reads the block table, decompresses each block in parallel using rayon,
 /// and concatenates the results in order.
+#[inline]
 fn decompress_parallel(data: &[u8]) -> io::Result<Vec<u8>> {
     let mut cursor = Cursor::new(data);
 

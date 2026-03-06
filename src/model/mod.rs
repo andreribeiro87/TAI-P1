@@ -46,7 +46,8 @@
 pub mod bwt;
 pub mod cn;
 pub mod fenwick;
-pub mod lstm;
+pub mod fxcmix;
+// pub mod lstm;
 pub mod lstm2;
 pub mod lz;
 pub mod markov;
@@ -60,7 +61,8 @@ use arithmetic_coding::Model;
 use bwt::BwtM03Model;
 use cn::{CMixModel, FxCmixModel};
 use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};
-use lstm::LstmModel;
+use fxcmix::FxCmixModel;
+// use lstm::LstmModel;
 use lstm2::LstmModel as Lstm2Model;
 use lz::{Lz77Model, Lz78Model};
 use markov::{Order1Model, Order2Model, Order3Model};
@@ -229,17 +231,17 @@ impl_ppm_compress_model!(
     FxCmixModel  => "FxCmix",
 );
 
-impl CompressModel for LstmModel {
-    const HAS_FREQ_TABLE: bool = false;
+// impl CompressModel for LstmModel {
+//     const HAS_FREQ_TABLE: bool = false;
 
-    fn build_for_compress(_data: &[u8]) -> (Self, Option<[u32; ALPHABET_SIZE]>) {
-        (Self::new(), None)
-    }
+//     fn build_for_compress(_data: &[u8]) -> (Self, Option<[u32; ALPHABET_SIZE]>) {
+//         (Self::new(), None)
+//     }
 
-    fn build_from_header(_frequencies: Option<&[u32; ALPHABET_SIZE]>) -> Self {
-        Self::new()
-    }
-}
+//     fn build_from_header(_frequencies: Option<&[u32; ALPHABET_SIZE]>) -> Self {
+//         Self::new()
+//     }
+// }
 
 // ── Single-source model registry ─────────────────────────────────────────────
 
@@ -402,7 +404,7 @@ define_models! {
     Lz78 = 13, "lz78 (phrase-trie context, up to 500K nodes)", Lz78Model;
     /// Online LSTM model: single-layer LSTM (H = 64) trained with Adam after
     /// every symbol; pure Rust, no ML library required.
-    Lstm = 14, "lstm (online LSTM H=16, Adam, grad-accum-8)", LstmModel;
+    // Lstm = 14, "lstm (online LSTM H=16, Adam, grad-accum-8)", LstmModel;
 
     Lstm2 = 17, "lstm (online LSTM H=16, Adam, grad-accum-8)", Lstm2Model;
     /// Context-mixing model: blends five order-(0–4) adaptive sub-models via
@@ -420,8 +422,9 @@ define_models! {
     BwtM03 = 18, "bwt-m03 (BWT + order-1 arithmetic coder, M03-inspired)", BwtM03Model;
 
     HeuristicFast = 19, "heuristic (inferred from file type, fast)", Order0Model;
-    HeuristicNormal = 20, "heuristic (inferred from file type, normal)", Order0Model;
-    HeuristicAccurate = 21, "heuristic (inferred from file type, accurate)", Order0Model;
+    HeuristicNormalFast = 20, "heuristic (inferred from file type, normal fast)", Order0Model;
+    HeuristicNormalAccurate = 21, "heuristic (inferred from file type, normal accurate)", Order0Model;
+    HeuristicAccurate = 22, "heuristic (inferred from file type, accurate)", Order0Model;
 }
 
 // ── Extra-header extensions ───────────────────────────────────────────────────

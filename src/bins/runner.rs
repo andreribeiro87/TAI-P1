@@ -24,10 +24,8 @@ use crate::mmap::mmap_read;
 #[command(about = "Compress a file using this binary's built-in model.")]
 struct CompressArgs {
     /// Path to the input file to compress.
-    #[arg(short, long)]
     input: PathBuf,
     /// Path to write the compressed output.
-    #[arg(short, long)]
     output: PathBuf,
 }
 
@@ -40,10 +38,8 @@ struct CompressArgs {
 )]
 struct DecompressArgs {
     /// Path to the compressed input file.
-    #[arg(short, long)]
     input: PathBuf,
     /// Path to write the decompressed output.
-    #[arg(short, long)]
     output: PathBuf,
 }
 
