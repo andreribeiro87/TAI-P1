@@ -30,9 +30,14 @@ jobs:
       - name: Upload build artifacts
         uses: actions/upload-artifact@v7
         with:
+          name: tai-p1
+          path: target/release/tai-p1
+      
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v7
+        with:
           name: g1-binaries
           path: |
-            target/release/tai-p1
             target/release/G1-V*-C
             target/release/G1-V*-D
 
