@@ -23,11 +23,6 @@
 //! assert_eq!(recovered, original);
 //! ```
 
-extern crate jemallocator;
-
-#[global_allocator]
-static GLOBAL: jemallocator::Jemalloc = jemallocator::Jemalloc;
-
 pub mod benchmark;
 pub mod bins;
 pub mod compress;
