@@ -44,9 +44,8 @@
 //! Jordan – <https://crates.io/crates/arithmetic-coding>.
 
 pub mod bwt;
-pub mod cn;
+pub mod cm;
 pub mod fenwick;
-pub mod fxcmix;
 // pub mod lstm;
 pub mod lstm2;
 pub mod lz;
@@ -59,9 +58,8 @@ use clap::ValueEnum;
 use arithmetic_coding::Model;
 
 use bwt::BwtM03Model;
-use cn::{CMixModel, FxCmixModel};
+use cm::{CMixModel, FxCmixModel};
 use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};
-use fxcmix::FxCmixModel;
 // use lstm::LstmModel;
 use lstm2::LstmModel as Lstm2Model;
 use lz::{Lz77Model, Lz78Model};
