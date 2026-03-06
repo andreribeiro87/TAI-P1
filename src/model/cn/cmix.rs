@@ -74,54 +74,6 @@ const K: usize = 5;
 /// statistics; smaller values give more stable long-run weights.
 const ETA: f64 = 0.03;
 
-/// Maximum order-3 context entries kept before new contexts are silently
-/// dropped (both encoder and decoder apply the same rule, so they stay in sync).
-const MAX_O3: usize = 200_000;
-
-/// Maximum order-4 context entries kept before new contexts are silently
-/// dropped.
-const MAX_O4: usize = 150_000;
-
-/// Denominator cap shared with all other models in this crate.
-pub const MAX_DENOM: u32 = 1 << 14;
-
-// ── Per-context frequency entry ───────────────────────────────────────────────
-
-/// Frequency counts and running total for one context slot.
-///
-/// Slot indices `0..num_slots-1` correspond to active byte values; the last
-/// slot is the EOF sentinel.  Every slot starts at 1 (Laplace prior).
-/// Counts are stored as `u16`; the rescaling policy keeps them well below
-/// `u16::MAX`.
-struct SubEntry {
-    counts: Vec<u16>,
-    total: u32,
-}
-
-impl SubEntry {
-    fn new_laplace(num_slots: usize) -> Self {
-        Self {
-            counts: vec![1u16; num_slots],
-            total: num_slots as u32,
-        }
-    }
-
-    /// Records a new observation at `slot`, rescaling first when needed.
-    #[inline]
-    fn observe(&mut self, slot: usize) {
-        if self.total >= MAX_DENOM {
-            let mut new_total = 0u32;
-            for c in self.counts.iter_mut() {
-                *c = ((*c as u32 / 2).max(1)) as u16;
-                new_total += *c as u32;
-            }
-            self.total = new_total;
-        }
-        self.counts[slot] += 1;
-        self.total += 1;
-    }
-}
-
 // ── CMix model ────────────────────────────────────────────────────────────────
 
 /// Context-mixing model that blends orders 0–4 via online exponential weighting.
@@ -129,7 +81,9 @@ impl SubEntry {
 /// Construct with [`CMixModel::new_with_active`] for both compression and
 /// decompression — both sides must receive the same active-byte mask so their
 /// internal state stays identical.
-use super::{ALPHABET_SIZE, NUM_SLOTS};
+use super::{    ALPHABET_SIZE, MAX_DENOM, MAX_O3, MAX_O4, NUM_SLOTS, SubEntry,
+    blend_f64_to_cumul, build_alphabet, normalize_log_weights, softmax_into,
+};
 
 pub struct CMixModel {
     /// Number of coding slots = active bytes + 1 (EOF sentinel).
@@ -190,15 +144,7 @@ impl CMixModel {
     ///
     /// Both encoder and decoder must be constructed with the identical mask.
     pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
-        let mut byte_to_slot = [u16::MAX; ALPHABET_SIZE];
-        let mut slot_to_byte = Vec::new();
-        for (b, &is_active) in active.iter().enumerate() {
-            if is_active {
-                byte_to_slot[b] = slot_to_byte.len() as u16;
-                slot_to_byte.push(b as u8);
-            }
-        }
-        let num_slots = slot_to_byte.len() + 1; // +1 for EOF
+        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(active);
 
         let e1: Box<[SubEntry]> = (0..ALPHABET_SIZE)
             .map(|_| SubEntry::new_laplace(num_slots))
@@ -241,21 +187,8 @@ impl CMixModel {
     /// `log_alpha`, using the log-sum-exp trick for numerical stability.
     #[inline]
     fn mixing_weights(&self) -> [f64; K] {
-        let max_la = self
-            .log_alpha
-            .iter()
-            .cloned()
-            .fold(f64::NEG_INFINITY, f64::max);
         let mut alpha = [0f64; K];
-        let mut sum = 0f64;
-        for (k, &la) in self.log_alpha.iter().enumerate() {
-            alpha[k] = (la - max_la).exp();
-            sum += alpha[k];
-        }
-        let inv = 1.0 / sum;
-        for a in alpha.iter_mut() {
-            *a *= inv;
-        }
+        softmax_into(&self.log_alpha, &mut alpha);
         alpha
     }
 
@@ -324,50 +257,7 @@ impl CMixModel {
             }
         }
 
-        // Quantise `blend` to integers in [1, MAX_DENOM] whose sum ≤ MAX_DENOM.
-        //
-        // Strategy: floor(blend[s] * MAX_DENOM) guarantees sum ≤ MAX_DENOM
-        // (since ∑blend = 1), then bump zeros to 1 and subtract from the
-        // slot with the highest weight to compensate.
-        let mut iw_arr = [0u32; NUM_SLOTS];
-        let iw = &mut iw_arr[..ns];
-        let mut total: u32 = 0;
-        for s in 0..ns {
-            let w = (blend[s] * MAX_DENOM as f64) as u32; // floor
-            iw[s] = w;
-            total += w;
-        }
-
-        // Fix zeros: bump to 1, then subtract from the heaviest slot.
-        for s in 0..ns {
-            if iw[s] == 0 {
-                iw[s] = 1;
-                total += 1;
-            }
-        }
-
-        // Trim the heaviest slot(s) until sum ≤ MAX_DENOM.
-        while total > MAX_DENOM {
-            let max_idx = iw[..ns]
-                .iter()
-                .enumerate()
-                .max_by_key(|(_, w)| *w)
-                .map(|(i, _)| i)
-                .unwrap();
-            // The slot we are trimming must keep at least 1.
-            if iw[max_idx] > 1 {
-                iw[max_idx] -= 1;
-                total -= 1;
-            } else {
-                break; // extremely degenerate case: cannot trim further
-            }
-        }
-
-        // Build cumulative array.
-        self.cumul[0] = 0;
-        for s in 0..ns {
-            self.cumul[s + 1] = self.cumul[s] + iw[s];
-        }
+        blend_f64_to_cumul(blend, &mut self.cumul);
     }
 
     // ── Sub-model update ──────────────────────────────────────────────────────
@@ -430,16 +320,7 @@ impl CMixModel {
             self.log_alpha[k] += ETA * p_k.ln();
         }
 
-        // Keep log_alpha bounded to prevent float underflow for starved models.
-        // Shift so the maximum is always 0.
-        let max_la = self
-            .log_alpha
-            .iter()
-            .cloned()
-            .fold(f64::NEG_INFINITY, f64::max);
-        for la in self.log_alpha.iter_mut() {
-            *la -= max_la;
-        }
+        normalize_log_weights(&mut self.log_alpha);
     }
 
     // ── Context register advance ──────────────────────────────────────────────

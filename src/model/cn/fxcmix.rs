@@ -99,14 +99,7 @@ const ETA: f64 = 0.04;
 /// error is below threshold" optimisation.
 const SKIP_THRESHOLD: f64 = 1e-4;
 
-/// Denominator cap shared with all other models in this crate.
-pub const MAX_DENOM: u32 = 1 << 14;
-
-/// Maximum order-3 context entries before new ones are silently dropped.
-const MAX_O3: usize = 200_000;
-
-/// Maximum order-4 context entries before new ones are silently dropped.
-const MAX_O4: usize = 150_000;
+// ── FxCmix model ──────────────────────────────────────────────────────────────
 
 /// Number of entries in the match model's hash table.  64 K × 2 B = 128 KB.
 const MATCH_TABLE_SIZE: usize = 1 << 16;
@@ -118,49 +111,16 @@ const MATCH_TABLE_SIZE: usize = 1 << 16;
 /// `total = num_slots + MATCH_BOOST`.
 const MATCH_BOOST: u32 = 16;
 
-// ── Per-context frequency entry ───────────────────────────────────────────────
-
-/// Frequency counts and running total for one context slot.
-///
-/// All slots start at 1 (Laplace prior); the rescaling policy halves all
-/// counts (min 1) when `total` reaches [`MAX_DENOM`].
-struct SubEntry {
-    counts: Vec<u16>,
-    total: u32,
-}
-
-impl SubEntry {
-    fn new_laplace(num_slots: usize) -> Self {
-        Self {
-            counts: vec![1u16; num_slots],
-            total: num_slots as u32,
-        }
-    }
-
-    #[inline]
-    fn observe(&mut self, slot: usize) {
-        if self.total >= MAX_DENOM {
-            let mut new_total = 0u32;
-            for c in self.counts.iter_mut() {
-                *c = ((*c as u32 / 2).max(1)) as u16;
-                new_total += *c as u32;
-            }
-            self.total = new_total;
-        }
-        self.counts[slot] += 1;
-        self.total += 1;
-    }
-}
-
-// ── FxCmix model ──────────────────────────────────────────────────────────────
-
 /// Extended context-mixing model with context-dependent weights, sparse
 /// contexts, a match model, and weight-update skipping.
 ///
 /// Construct with [`FxCmixModel::new_with_active`] for both compression and
 /// decompression.  Both sides must receive the same active-byte mask so that
 /// their internal states stay identical.
-use super::{ALPHABET_SIZE, NUM_SLOTS};
+use super::{
+    ALPHABET_SIZE, MAX_DENOM, MAX_O3, MAX_O4, NUM_SLOTS, SubEntry,
+    blend_f64_to_cumul, build_alphabet, normalize_log_weights, softmax_into,
+};
 
 pub struct FxCmixModel {
     num_slots: usize,
@@ -234,15 +194,7 @@ impl FxCmixModel {
     ///
     /// Both encoder and decoder must receive the identical mask.
     pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
-        let mut byte_to_slot = [u16::MAX; ALPHABET_SIZE];
-        let mut slot_to_byte = Vec::new();
-        for (b, &is_active) in active.iter().enumerate() {
-            if is_active {
-                byte_to_slot[b] = slot_to_byte.len() as u16;
-                slot_to_byte.push(b as u8);
-            }
-        }
-        let num_slots = slot_to_byte.len() + 1;
+        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(active);
 
         let e1: Box<[SubEntry]> = (0..ALPHABET_SIZE)
             .map(|_| SubEntry::new_laplace(num_slots))
@@ -339,18 +291,8 @@ impl FxCmixModel {
     /// Uses the log-sum-exp trick for numerical stability.
     #[inline]
     fn mixing_weights_for(&self, ctx: usize) -> [f64; K] {
-        let la = &self.log_alpha[ctx];
-        let max_la = la.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
         let mut alpha = [0f64; K];
-        let mut sum = 0f64;
-        for (k, &la_k) in la.iter().enumerate() {
-            alpha[k] = (la_k - max_la).exp();
-            sum += alpha[k];
-        }
-        let inv = 1.0 / sum;
-        for a in alpha.iter_mut() {
-            *a *= inv;
-        }
+        softmax_into(&self.log_alpha[ctx], &mut alpha);
         alpha
     }
 
@@ -456,39 +398,7 @@ impl FxCmixModel {
             }
         }
 
-        // Quantise to integers in [1, MAX_DENOM] summing to ≤ MAX_DENOM.
-        let mut iw_arr = [0u32; NUM_SLOTS];
-        let iw = &mut iw_arr[..ns];
-        let mut total: u32 = 0;
-        for s in 0..ns {
-            let w = (blend[s] * MAX_DENOM as f64) as u32;
-            iw[s] = w;
-            total += w;
-        }
-        for s in 0..ns {
-            if iw[s] == 0 {
-                iw[s] = 1;
-                total += 1;
-            }
-        }
-        while total > MAX_DENOM {
-            let max_idx = iw[..ns]
-                .iter()
-                .enumerate()
-                .max_by_key(|(_, w)| *w)
-                .map(|(i, _)| i)
-                .unwrap();
-            if iw[max_idx] > 1 {
-                iw[max_idx] -= 1;
-                total -= 1;
-            } else {
-                break;
-            }
-        }
-        self.cumul[0] = 0;
-        for s in 0..ns {
-            self.cumul[s + 1] = self.cumul[s] + iw[s];
-        }
+        blend_f64_to_cumul(blend, &mut self.cumul);
     }
 
     // ── Sub-model update ──────────────────────────────────────────────────────
@@ -614,15 +524,7 @@ impl FxCmixModel {
             self.log_alpha[ctx][k] += ETA * p_k.ln();
         }
 
-        // Shift so the maximum log-weight is always 0 (prevents drift
-        // and numerical underflow for consistently-poor sub-models).
-        let max_la = self.log_alpha[ctx]
-            .iter()
-            .cloned()
-            .fold(f64::NEG_INFINITY, f64::max);
-        for la in self.log_alpha[ctx].iter_mut() {
-            *la -= max_la;
-        }
+        normalize_log_weights(&mut self.log_alpha[ctx]);
     }
 
     // ── Context advance ───────────────────────────────────────────────────────

@@ -26,7 +26,7 @@ use std::ops::Range;
 
 use arithmetic_coding::Model;
 
-use super::{markov::Order1Model, MAX_DENOM};
+use super::{markov::Order1Model, ALPHABET_SIZE, MAX_DENOM};
 
 // ── Cyclic suffix-array construction ─────────────────────────────────────────
 
@@ -123,17 +123,17 @@ pub fn bwt_inverse(bwt: &[u8], primary_index: u32) -> Vec<u8> {
 
     let pi = primary_index as usize;
 
-    let mut cnt = [0u32; 256];
+    let mut cnt = [0u32; ALPHABET_SIZE];
     for &b in bwt {
         cnt[b as usize] += 1;
     }
 
-    let mut c = [0u32; 257];
-    for i in 0..256 {
+    let mut c = [0u32; ALPHABET_SIZE + 1];
+    for i in 0..ALPHABET_SIZE {
         c[i + 1] = c[i] + cnt[i];
     }
 
-    let mut occ = [0u32; 256];
+    let mut occ = [0u32; ALPHABET_SIZE];
     let mut lf = vec![0u32; n];
     for (i, &b) in bwt.iter().enumerate() {
         let b = b as usize;
