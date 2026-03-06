@@ -28,7 +28,7 @@ jobs:
           cargo build --verbose --bins --release
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: g1-binaries
           path: |
@@ -40,13 +40,13 @@ jobs:
         run: cargo run --release -- benchmark
 
       - name: Upload plots
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: Plots
           path: plots/*.png
 
       - name: Upload results.csv
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: results.csv
           path: results.csv
