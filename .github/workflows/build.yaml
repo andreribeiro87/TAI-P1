@@ -29,7 +29,10 @@ jobs:
         uses: actions/upload-artifact@v6
         with:
           name: Non Binary Artifacts (LGBTQIA+)
-          path: target/release/G1-V*-C
+          path: |
+            target/release/tai-p1
+            target/release/G1-V*-C
+            target/release/G1-V*-D
 
       - name: Run benchmarks
         run: cargo run --release -- benchmark
