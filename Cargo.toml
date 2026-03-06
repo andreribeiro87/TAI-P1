@@ -15,6 +15,7 @@ bitstream-io = "4.4.0"
 burn = { version = "0.20.1", features = ["ndarray", "train"] }
 clap = { version = "4.5.60", features = ["derive"] }
 constriction = "0.4.2"
+jemallocator = "0.5.4"
 
 memmap2 = "0.9.10"
 plotters = { version = "0.3.7", features = [

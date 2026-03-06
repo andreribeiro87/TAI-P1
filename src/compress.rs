@@ -43,6 +43,7 @@ use crate::model::{DynModel, ModelKind};
 ///
 /// Returns an [`io::Error`] if header serialization fails (only possible on
 /// out-of-memory conditions, as all I/O is in-memory).
+#[inline]
 pub fn compress(data: &[u8], model_kind: ModelKind) -> io::Result<Vec<u8>> {
     let (opt_transformed, extra_data) = DynModel::preprocess(model_kind, data);
     let encode_data: &[u8] = opt_transformed.as_deref().unwrap_or(data);
@@ -96,6 +97,7 @@ pub fn compress(data: &[u8], model_kind: ModelKind) -> io::Result<Vec<u8>> {
 /// # Errors
 ///
 /// Propagates any [`io::Error`] from individual block compression.
+#[inline]
 pub fn compress_parallel(
     data: &[u8],
     model_kind: ModelKind,

@@ -30,14 +30,10 @@ pub enum HeuristicMode {
 impl HeuristicMode {
     pub fn from_str(s: &str) -> HeuristicMode {
         match s {
-            "heuristic-fast" => HeuristicMode::Fast,
-            "fast" => HeuristicMode::Fast,
-            "heuristic-normal-fast" => HeuristicMode::NormalFast,
-            "normal-fast" => HeuristicMode::NormalFast,
-            "heuristic-normal-accurate" => HeuristicMode::NormalAccurate,
-            "normal-accurate" => HeuristicMode::NormalAccurate,
-            "heuristic-accurate" => HeuristicMode::Accurate,
-            "accurate" => HeuristicMode::Accurate,
+            "heuristic-fast" | "fast" => HeuristicMode::Fast,
+            "heuristic-normal-fast" | "normal-fast" => HeuristicMode::NormalFast,
+            "heuristic-normal-accurate" | "normal-accurate" => HeuristicMode::NormalAccurate,
+            "heuristic-accurate" | "accurate" => HeuristicMode::Accurate,
             _ => HeuristicMode::NormalFast,
         }
     }
