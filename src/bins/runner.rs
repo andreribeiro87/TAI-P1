@@ -43,6 +43,7 @@ struct DecompressArgs {
     output: PathBuf,
 }
 
+use crate::heuristic::{HeuristicMode, infer_model_by_file};
 use crate::{compress::compress, decompress::decompress, model::ModelKind};
 
 /// Reads `input`, compresses it with the given `model`, and writes the result
@@ -55,6 +56,17 @@ pub fn run_compress(model: ModelKind, input: PathBuf, output: PathBuf) {
         eprintln!("error: cannot read {}: {e}", input.display());
         std::process::exit(1);
     });
+
+    let model = match model {
+        ModelKind::HeuristicFast
+        | ModelKind::HeuristicNormalFast
+        | ModelKind::HeuristicNormalAccurate
+        | ModelKind::HeuristicAccurate => infer_model_by_file(
+            input.to_str().unwrap(),
+            HeuristicMode::from_str(model.label().split(" (").next().unwrap()),
+        ),
+        _ => model,
+    };
 
     println!("model: {}", model.label());
 

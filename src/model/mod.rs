@@ -66,7 +66,7 @@ use lz::{Lz77Model, Lz78Model};
 use markov::{Order1Model, Order2Model, Order3Model};
 use order0::adaptive::AdaptiveOrder0Model;
 use order0::r#static::Order0Model;
-use ppm::{PpmModel, PpmdModel, PpmStarModel, PpmzModel};
+use ppm::{PpmModel, PpmStarModel, PpmdModel, PpmzModel};
 
 /// Number of distinct symbol values in the alphabet.
 ///
@@ -419,10 +419,10 @@ define_models! {
     /// `extra_data` field; the statistical model resets for each block.
     BwtM03 = 18, "bwt-m03 (BWT + order-1 arithmetic coder, M03-inspired)", BwtM03Model;
 
-    HeuristicFast = 19, "heuristic (inferred from file type, fast)", Order0Model;
-    HeuristicNormalFast = 20, "heuristic (inferred from file type, normal fast)", Order0Model;
-    HeuristicNormalAccurate = 21, "heuristic (inferred from file type, normal accurate)", Order0Model;
-    HeuristicAccurate = 22, "heuristic (inferred from file type, accurate)", Order0Model;
+    HeuristicFast = 19, "heuristic-fast (inferred from file type, fast)", Order0Model;
+    HeuristicNormalFast = 20, "heuristic-normal-fast (inferred from file type, normal fast)", Order0Model;
+    HeuristicNormalAccurate = 21, "heuristic-normal-accurate (inferred from file type, normal accurate)", Order0Model;
+    HeuristicAccurate = 22, "heuristic-accurate (inferred from file type, accurate)", Order0Model;
 }
 
 // ── Extra-header extensions ───────────────────────────────────────────────────
