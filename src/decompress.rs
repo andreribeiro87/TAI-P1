@@ -27,6 +27,7 @@ use rayon::prelude::*;
 use crate::{
     header::{Header, MAGIC_PARALLEL},
     model::DynModel,
+    transformation::{Transformation, bwt::BwtM03Transformation},
 };
 
 /// Decompresses any TAI format (sequential `TAI1` or parallel `TAI2`).
@@ -59,6 +60,9 @@ fn decompress_sequential(data: &[u8]) -> io::Result<Vec<u8>> {
     let mut cursor = Cursor::new(data);
     let header = Header::read_from(&mut cursor)?;
 
+    // TODO: get transformation from header
+    let transformation = BwtM03Transformation {};
+
     let model = DynModel::from_header(header.model_kind, header.frequencies.as_ref());
 
     let bitreader = BitReader::endian(cursor, BigEndian);
@@ -70,7 +74,7 @@ fn decompress_sequential(data: &[u8]) -> io::Result<Vec<u8>> {
         .map(|result| result.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string())))
         .collect::<io::Result<Vec<u8>>>()?;
 
-    let output = DynModel::postprocess(header.model_kind, decoded, &header.extra_data);
+    let output = transformation.inverse(decoded, &header.extra_data);
 
     if output.len() != header.original_size as usize {
         return Err(io::Error::new(

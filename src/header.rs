@@ -15,7 +15,7 @@
 //! | 13+    | varies    | extra_data     | Model-specific bytes (e.g., BWT primary index as u32 LE) |
 //!
 //! The `extra_data` section is only written when
-//! [`ModelKind::extra_data_size`] returns a value greater than zero.
+//! `extra_size` is greater than zero.
 //!
 //! Total header size:
 //! - **13 bytes** for most adaptive models (Order1 / Order2 / Order3 …).
@@ -155,7 +155,7 @@ impl Header {
             None
         };
 
-        let extra_size = model_kind.extra_data_size();
+        let extra_size = 4; // TODO: get extra size from transformation
         let extra_data = if extra_size > 0 {
             let mut buf = vec![0u8; extra_size];
             reader.read_exact(&mut buf)?;

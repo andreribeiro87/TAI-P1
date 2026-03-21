@@ -21,6 +21,7 @@ use rayon::prelude::*;
 use crate::header::{HEADER_MIN_SIZE, HEADER_ORDER0_SIZE, Header, MAGIC_PARALLEL};
 
 use crate::model::{DynModel, ModelKind};
+use crate::transformation::Transformation;
 
 /// Compresses `data` with the selected probability model and returns the
 /// compressed bytes.
@@ -44,8 +45,12 @@ use crate::model::{DynModel, ModelKind};
 /// Returns an [`io::Error`] if header serialization fails (only possible on
 /// out-of-memory conditions, as all I/O is in-memory).
 #[inline]
-pub fn compress(data: &[u8], model_kind: ModelKind) -> io::Result<Vec<u8>> {
-    let (opt_transformed, extra_data) = DynModel::preprocess(model_kind, data);
+pub fn compress(
+    data: &[u8],
+    model_kind: ModelKind,
+    transformation: &dyn Transformation,
+) -> io::Result<Vec<u8>> {
+    let (opt_transformed, extra_data) = transformation.transform(data);
     let encode_data: &[u8] = opt_transformed.as_deref().unwrap_or(data);
 
     let (model, opt_freq) = DynModel::for_compress(model_kind, encode_data);
@@ -60,7 +65,7 @@ pub fn compress(data: &[u8], model_kind: ModelKind) -> io::Result<Vec<u8>> {
         HEADER_ORDER0_SIZE
     } else {
         HEADER_MIN_SIZE
-    } + model_kind.extra_data_size();
+    } + transformation.extra_data_size();
 
     let mut bitwriter = BitWriter::endian(Vec::new(), BigEndian);
     {
@@ -102,13 +107,14 @@ pub fn compress_parallel(
     data: &[u8],
     model_kind: ModelKind,
     block_size: usize,
+    transformation: &dyn Transformation,
 ) -> io::Result<Vec<u8>> {
     let blocks: Vec<&[u8]> = data.chunks(block_size).collect();
     let num_blocks = blocks.len() as u32;
 
     let compressed_blocks: Result<Vec<Vec<u8>>, io::Error> = blocks
         .par_iter()
-        .map(|block| compress(block, model_kind))
+        .map(|block| compress(block, model_kind, transformation))
         .collect();
     let compressed_blocks = compressed_blocks?;
 

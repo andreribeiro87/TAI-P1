@@ -45,6 +45,7 @@ struct DecompressArgs {
 
 use crate::heuristic::{HeuristicMode, infer_model_by_file};
 use crate::{compress::compress, decompress::decompress, model::ModelKind};
+use crate::transformation::bwt::BwtM03Transformation;
 
 /// Reads `input`, compresses it with the given `model`, and writes the result
 /// to `output`.
@@ -71,7 +72,7 @@ pub fn run_compress(model: ModelKind, input: PathBuf, output: PathBuf) {
     println!("model: {}", model.label());
 
     let t0 = Instant::now();
-    let compressed = compress(&data, model).unwrap_or_else(|e| {
+    let compressed = compress(&data, model, &BwtM03Transformation {}).unwrap_or_else(|e| {
         eprintln!("error: compression failed: {e}");
         std::process::exit(1);
     });

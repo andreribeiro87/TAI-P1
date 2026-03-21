@@ -8,6 +8,7 @@ use tai_p1::{
     heuristic::{HeuristicMode, infer_model_by_file},
     mmap::mmap_read,
     model::ModelKind,
+    transformation::bwt::BwtM03Transformation,
 };
 
 #[derive(Parser)]
@@ -139,8 +140,8 @@ fn main() {
 
             let t0 = Instant::now();
             let compressed = match block_size {
-                Some(bs) => compress_parallel(&data, model, bs),
-                None => compress(&data, model),
+                Some(bs) => compress_parallel(&data, model, bs, &BwtM03Transformation {}),
+                None => compress(&data, model, &BwtM03Transformation {}),
             }
             .unwrap_or_else(|e| {
                 eprintln!("error: compression failed: {e}");

@@ -8,7 +8,7 @@ default-run = "tai-p1"
 opt-level = 3
 
 [dependencies]
-arithmetic-coding = { git = "https://github.com/andreribeiro87/arithmetic-coding.git" }
+arithmetic-coding = { rev = "7ccc64e", git = "https://github.com/andreribeiro87/arithmetic-coding.git" }
 bitstream-io = "4.4.0"
 clap = { version = "4.5.60", features = ["derive"] }
 hex = "0.4.3"

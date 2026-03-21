@@ -1,32 +1,4 @@
-//! BWT (Burrows-Wheeler Transform) + order-1 adaptive Markov coder.
-//!
-//! This model is inspired by the M03 context-aware block-sort compression algorithm
-//! invented by Michael Maniscalco and the bsc-m03 compressor by Ilya Grebnov
-//! (<https://github.com/IlyaGrebnov/bsc-m03>).
-//!
-//! # Algorithm overview
-//!
-//! 1. **BWT transform** (in [`bwt_transform`]): sorts all cyclic rotations of the
-//!    input block lexicographically and records the last column plus the *primary
-//!    index* — the row that corresponds to the original text.  Adjacent characters
-//!    in the BWT output tend to share the same preceding context, so order-1
-//!    modelling achieves far better compression here than on the raw input.
-//!
-//! 2. **Order-1 adaptive Markov coder** ([`super::markov::Order1Model`]): the BWT
-//!    output is fed to the same order-1 model used by the rest of the project.
-//!
-//! 3. **Inverse BWT** (in [`bwt_inverse`]): reconstructs the original block from
-//!    the decoded BWT string and the stored primary index via standard LF-mapping
-//!    in O(n) time.
-//!
-//! The primary index (a `u32` in little-endian byte order) is stored in
-//! `Header::extra_data` (4 bytes) and is therefore available to the decompressor.
-
-use std::ops::Range;
-
-use arithmetic_coding::Model;
-
-use super::{markov::Order1Model, ALPHABET_SIZE, MAX_DENOM};
+use crate::{model::ALPHABET_SIZE, transformation::Transformation};
 
 // ── Cyclic suffix-array construction ─────────────────────────────────────────
 
@@ -150,79 +122,24 @@ pub fn bwt_inverse(bwt: &[u8], primary_index: u32) -> Vec<u8> {
     result
 }
 
-// ── BwtM03Model ───────────────────────────────────────────────────────────────
+pub struct BwtM03Transformation {}
 
-/// BWT block-sort + order-1 adaptive Markov arithmetic coder.
-///
-/// The BWT groups positions that share the same one-byte context into runs,
-/// which the order-1 Markov model can exploit for high compression ratios at
-/// modest memory cost (~130 KB for the context table).
-///
-/// Streaming [`Model`] methods delegate to the inner [`Order1Model`]; block-level
-/// preprocessing and postprocessing are handled by [`Self::preprocess`] and
-/// [`Self::postprocess`], which are called by the compress/decompress pipelines
-/// *before* the symbol-by-symbol arithmetic coding loop.
-pub struct BwtM03Model {
-    inner: Order1Model,
-}
-
-impl Default for BwtM03Model {
-    fn default() -> Self {
-        Self {
-            inner: Order1Model::new(),
-        }
-    }
-}
-
-impl BwtM03Model {
-    /// Creates a new [`BwtM03Model`] with flat initial probabilities.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Applies the BWT to `data` and returns `(bwt_output, primary_index_bytes)`.
-    ///
-    /// `primary_index_bytes` is a 4-byte little-endian `u32` stored in
-    /// `Header::extra_data`.
-    pub fn preprocess(data: &[u8]) -> (Vec<u8>, Vec<u8>) {
+impl Transformation for BwtM03Transformation {
+    fn transform(&self, data: &[u8]) -> (Option<Vec<u8>>, Vec<u8>) {
         let (bwt, pi) = bwt_transform(data);
-        (bwt, pi.to_le_bytes().to_vec())
+        (Some(bwt), pi.to_le_bytes().to_vec())
     }
 
-    /// Inverts the BWT on `data` using the primary index stored in `extra`.
-    ///
-    /// `extra` must be exactly 4 bytes (little-endian `u32`).
-    pub fn postprocess(data: Vec<u8>, extra: &[u8]) -> Vec<u8> {
-        assert!(extra.len() >= 4, "BwtM03: extra_data must be at least 4 bytes");
+    fn inverse(&self, data: Vec<u8>, extra: &[u8]) -> Vec<u8> {
+        assert!(
+            extra.len() >= 4,
+            "BwtM03: extra_data must be at least 4 bytes"
+        );
         let pi = u32::from_le_bytes([extra[0], extra[1], extra[2], extra[3]]);
         bwt_inverse(&data, pi)
     }
-}
 
-impl Model for BwtM03Model {
-    type B = u32;
-    type Symbol = u8;
-    type ValueError = std::convert::Infallible;
-
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        self.inner.probability(symbol)
-    }
-
-    fn symbol(&self, value: u32) -> Option<u8> {
-        self.inner.symbol(value)
-    }
-
-    fn max_denominator(&self) -> u32 {
-        MAX_DENOM
-    }
-
-    fn denominator(&self) -> u32 {
-        self.inner.denominator()
-    }
-
-    fn update(&mut self, symbol: Option<&u8>) {
-        self.inner.update(symbol)
+    fn extra_data_size(&self) -> usize {
+        4
     }
 }
-
-// CompressModel is implemented via impl_adaptive_compress_model!(BwtM03Model) in mod.rs
