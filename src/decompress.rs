@@ -3,7 +3,7 @@
 //! # Pipeline
 //!
 //! 1. **Header** – [`Header::read_from`] parses the magic bytes, model kind,
-//!    original file length, and (for `Order0`) the frequency table.
+//!    original length, transformation records, and optional model metadata.
 //! 2. **Model** – [`DynModel::from_header`] reconstructs the exact same
 //!    probability model that was used during compression.  For adaptive models
 //!    this is deterministic from the model kind alone; no frequency table is
@@ -27,7 +27,7 @@ use rayon::prelude::*;
 use crate::{
     header::{Header, MAGIC_PARALLEL},
     model::DynModel,
-    transformation::{Transformation, bwt::BwtM03Transformation},
+    transformation::inverse_by_kind,
 };
 
 /// Decompresses any TAI format (sequential `TAI1` or parallel `TAI2`).
@@ -60,21 +60,27 @@ fn decompress_sequential(data: &[u8]) -> io::Result<Vec<u8>> {
     let mut cursor = Cursor::new(data);
     let header = Header::read_from(&mut cursor)?;
 
-    // TODO: get transformation from header
-    let transformation = BwtM03Transformation {};
-
-    let model = DynModel::from_header(header.model_kind, header.frequencies.as_ref());
+    let freq_opt = if header.model_kind.has_freq_table() {
+        Some(header.frequency_table()?)
+    } else {
+        None
+    };
+    let model = DynModel::from_header(header.model_kind, freq_opt.as_ref());
 
     let bitreader = BitReader::endian(cursor, BigEndian);
     let mut decoder =
         Decoder::new(model, bitreader).unwrap_or_else(|_| panic!("failed to create decoder"));
 
-    let decoded: Vec<u8> = decoder
+    let mut decoded: Vec<u8> = decoder
         .decode_all()
         .map(|result| result.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string())))
         .collect::<io::Result<Vec<u8>>>()?;
 
-    let output = transformation.inverse(decoded, &header.extra_data);
+    for (kind, meta) in header.transformations.iter().rev() {
+        decoded = inverse_by_kind(*kind, decoded, meta)?;
+    }
+
+    let output = decoded;
 
     if output.len() != header.original_size as usize {
         return Err(io::Error::new(

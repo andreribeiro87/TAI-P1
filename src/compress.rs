@@ -4,8 +4,9 @@
 //!
 //! 1. **Model selection** – the caller supplies a [`ModelKind`] that determines
 //!    which probability model is used.
-//! 2. **Header** – a compact [`Header`] (model kind, original size, and — only
-//!    for `Order0` — the frequency table) is prepended to the output.
+//! 2. **Header** – a compact [`Header`] (model id, original size, transformation
+//!    chain metadata, and optional model metadata such as frequency tables) is
+//!    prepended to the output.
 //! 3. **Encode** – [`arithmetic_coding::Encoder`] maps each byte to a
 //!    range-coded bit stream using the model's probability distribution.
 //!
@@ -18,7 +19,7 @@ use arithmetic_coding::Encoder;
 use bitstream_io::{BigEndian, BitWrite, BitWriter};
 use rayon::prelude::*;
 
-use crate::header::{HEADER_MIN_SIZE, HEADER_ORDER0_SIZE, Header, MAGIC_PARALLEL};
+use crate::header::{Header, MAGIC_PARALLEL};
 
 use crate::model::{DynModel, ModelKind};
 use crate::transformation::Transformation;
@@ -50,22 +51,24 @@ pub fn compress(
     model_kind: ModelKind,
     transformation: &dyn Transformation,
 ) -> io::Result<Vec<u8>> {
+    let original_size = u32::try_from(data.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "input length does not fit in header original_size (u32)",
+        )
+    })?;
+
     let (opt_transformed, extra_data) = transformation.transform(data);
     let encode_data: &[u8] = opt_transformed.as_deref().unwrap_or(data);
 
     let (model, opt_freq) = DynModel::for_compress(model_kind, encode_data);
 
-    let mut header = match opt_freq {
-        Some(freq) => Header::new_with_freq(model_kind, data.len() as u64, freq),
-        None => Header::new_adaptive(model_kind, data.len() as u64),
-    };
-    header.extra_data = extra_data;
+    let transformations = vec![(transformation.kind(), extra_data)];
 
-    let header_reserve = if model_kind.has_freq_table() {
-        HEADER_ORDER0_SIZE
-    } else {
-        HEADER_MIN_SIZE
-    } + transformation.extra_data_size();
+    let header = match opt_freq {
+        Some(freq) => Header::new_with_freq(model_kind, original_size, freq, transformations),
+        None => Header::new_adaptive(model_kind, original_size, transformations),
+    };
 
     let mut bitwriter = BitWriter::endian(Vec::new(), BigEndian);
     {
@@ -79,7 +82,7 @@ pub fn compress(
         .expect("in-memory byte-align should never fail");
     let payload = bitwriter.into_writer();
 
-    let mut output = Vec::with_capacity(header_reserve + payload.len());
+    let mut output = Vec::with_capacity(header.write_len() + payload.len());
     header.write_to(&mut output)?;
     output.extend_from_slice(&payload);
     Ok(output)

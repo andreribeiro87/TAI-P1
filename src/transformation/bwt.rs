@@ -1,4 +1,7 @@
-use crate::{model::ALPHABET_SIZE, transformation::Transformation};
+use crate::{
+    model::ALPHABET_SIZE,
+    transformation::{Transformation, TransformationKind},
+};
 
 // ── Cyclic suffix-array construction ─────────────────────────────────────────
 
@@ -125,6 +128,10 @@ pub fn bwt_inverse(bwt: &[u8], primary_index: u32) -> Vec<u8> {
 pub struct BwtM03Transformation {}
 
 impl Transformation for BwtM03Transformation {
+    fn kind(&self) -> TransformationKind {
+        TransformationKind::BwtM03
+    }
+
     fn transform(&self, data: &[u8]) -> (Option<Vec<u8>>, Vec<u8>) {
         let (bwt, pi) = bwt_transform(data);
         (Some(bwt), pi.to_le_bytes().to_vec())

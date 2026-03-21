@@ -15,10 +15,15 @@
 //! ## Quick start
 //!
 //! ```no_run
-//! use tai_p1::{compress::compress, decompress::decompress, model::ModelKind};
+//! use tai_p1::{
+//!     compress::compress,
+//!     decompress::decompress,
+//!     model::ModelKind,
+//!     transformation::bwt::BwtM03Transformation,
+//! };
 //!
 //! let original = b"hello, arithmetic coding!";
-//! let compressed = compress(original, ModelKind::Order1).unwrap();
+//! let compressed = compress(original, ModelKind::Order1, &BwtM03Transformation {}).unwrap();
 //! let recovered  = decompress(&compressed).unwrap();
 //! assert_eq!(recovered, original);
 //! ```
