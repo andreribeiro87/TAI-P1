@@ -6,6 +6,7 @@ use tai_p1::{
     compress::{compress, compress_parallel},
     decompress::decompress,
     heuristic::{HeuristicMode, infer_model_by_file},
+    lcg::{create_lcg_with_seed, pack_u2},
     mmap::mmap_read,
     model::ModelKind,
     transformation::{Transformation, bwt::BwtM03Transformation},
@@ -127,6 +128,32 @@ enum Command {
         #[arg(long, default_value_t = false)]
         smart: bool,
     },
+    /// Two-bit LCG `x <- ((a*x+b) % m) % 4` and brute-force parameter recovery.
+    Lcg {
+        #[command(subcommand)]
+        lcg: LcgCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum LcgCommand {
+    /// Write `count` outputs (each in `0..=3`) packed two bits per byte (four values per byte, little-endian within each byte).
+    Gen {
+        #[arg(long)]
+        seed: u32,
+        #[arg(long)]
+        idx: u8,
+        #[arg(short = 'n', long, default_value_t = 16)]
+        count: usize,
+        #[arg(short, long)]
+        output: PathBuf,
+    },
+    /// Search for `(seed, a, b, m)` that reproduces the given output sequence.
+    Break {
+        /// File containing space- or comma-separated symbols in `0..=3` (e.g. `2 0 1` or `2,0,1`).
+        #[arg(short, long)]
+        input: PathBuf,
+    },
 }
 
 fn main() {
@@ -146,25 +173,16 @@ fn main() {
             });
 
             let model = model.unwrap_or_else(|| {
-                infer_model_by_file(
-                    input.to_str().unwrap_or(""),
-                    HeuristicMode::NormalFast,
-                )
+                infer_model_by_file(input.to_str().unwrap_or(""), HeuristicMode::NormalFast)
             });
-
-            let pipeline_spec = if transforms.is_empty() {
-                vec![CliTransform::BwtM03]
-            } else {
-                transforms
-            };
-            let chain = boxed_transform_pipeline(&pipeline_spec);
+            let chain = boxed_transform_pipeline(&transforms);
             let transform_refs: Vec<&dyn Transformation> =
                 chain.iter().map(|b| b.as_ref()).collect();
 
             println!("model: {}", model.label());
             println!(
                 "transform pipeline: {}",
-                pipeline_spec
+                transforms
                     .iter()
                     .map(|t| format!("{t:?}"))
                     .collect::<Vec<_>>()
@@ -300,5 +318,24 @@ fn main() {
             generate_plots(&results, &plots_dir);
             println!("\nDone.");
         }
+
+        Command::Lcg { lcg: lcg_sub } => match lcg_sub {
+            LcgCommand::Gen {
+                idx,
+                seed,
+                count,
+                output,
+            } => {
+                let lcg = create_lcg_with_seed(seed)[idx as usize];
+                let packed = pack_u2(lcg.take(count));
+                fs::write(&output, packed).unwrap_or_else(|e| {
+                    eprintln!("error: cannot write {}: {e}", output.display());
+                    std::process::exit(1);
+                });
+            }
+            LcgCommand::Break { input: _ } => {
+                todo!()
+            }
+        },
     }
 }
