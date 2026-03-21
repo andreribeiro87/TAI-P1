@@ -215,7 +215,8 @@ pub fn run_benchmarks(
             let original_bytes = data.len() as u64;
 
             let t0 = Instant::now();
-            let compressed = match compress(&data, kind2, &BwtM03Transformation {}) {
+            let bwt = BwtM03Transformation {};
+            let compressed = match compress(&data, kind2, &[&bwt]) {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("compression error: {e}");

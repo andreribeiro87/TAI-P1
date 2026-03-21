@@ -1,6 +1,33 @@
 pub mod bwt;
 
-use std::io;
+use std::{borrow::Cow, io};
+
+/// One step in the compressed-file header: kind plus opaque metadata for the inverse.
+pub type TransformationStep = (TransformationKind, Vec<u8>);
+
+/// Applies `transformations` in order. Each stage reads the output of the previous one
+/// (or `data` when the previous stage returned `None` and left the buffer unchanged).
+///
+/// Returns the byte buffer fed to the probability model and the per-step metadata
+/// to store in the header (same order as `transformations`).
+pub fn apply_forward_chain<'a>(
+    data: &'a [u8],
+    transformations: &[&dyn Transformation],
+) -> (Cow<'a, [u8]>, Vec<TransformationStep>) {
+    if transformations.is_empty() {
+        return (Cow::Borrowed(data), Vec::new());
+    }
+    let mut cur: Cow<'a, [u8]> = Cow::Borrowed(data);
+    let mut records = Vec::with_capacity(transformations.len());
+    for &t in transformations {
+        let (opt, meta) = t.transform(cur.as_ref());
+        records.push((t.kind(), meta));
+        if let Some(v) = opt {
+            cur = Cow::Owned(v);
+        }
+    }
+    (cur, records)
+}
 
 pub trait Transformation: Send + Sync {
     fn kind(&self) -> TransformationKind;

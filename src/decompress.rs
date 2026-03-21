@@ -10,6 +10,8 @@
 //!    needed in the header.
 //! 3. **Decode** – [`arithmetic_coding::Decoder`] recovers symbols one by one
 //!    from the arithmetic-coded bit stream until it encounters the EOF sentinel.
+//!    Preprocessing inverses from the header are then applied **last to first**,
+//!    matching the forward order used by [`crate::compress::compress`].
 //!
 //! Because both encoder and decoder call [`arithmetic_coding::Model::update`]
 //! after every symbol in the same order, their model states stay identical

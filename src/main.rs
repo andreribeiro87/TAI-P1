@@ -1,6 +1,6 @@
 use std::{collections::HashSet, fs, path::PathBuf, time::Instant};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 
 use tai_p1::{
     compress::{compress, compress_parallel},
@@ -8,7 +8,7 @@ use tai_p1::{
     heuristic::{HeuristicMode, infer_model_by_file},
     mmap::mmap_read,
     model::ModelKind,
-    transformation::bwt::BwtM03Transformation,
+    transformation::{Transformation, bwt::BwtM03Transformation},
 };
 
 #[derive(Parser)]
@@ -20,6 +20,19 @@ use tai_p1::{
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliTransform {
+    BwtM03,
+}
+
+fn boxed_transform_pipeline(spec: &[CliTransform]) -> Vec<Box<dyn Transformation>> {
+    spec.iter()
+        .map(|t| match t {
+            CliTransform::BwtM03 => Box::new(BwtM03Transformation {}) as Box<dyn Transformation>,
+        })
+        .collect()
 }
 
 // Os comentarios fazem a CLI por isso nao remover
@@ -47,6 +60,11 @@ enum Command {
         /// compression ratio (each block starts with a fresh model).
         #[arg(long, value_name = "BYTES")]
         block_size: Option<usize>,
+        /// Preprocessing pipeline applied before arithmetic coding, in order.
+        /// Repeat the flag to chain stages (e.g. `--transform bwt-m03 --transform bwt-m03`).
+        /// When omitted, defaults to a single `bwt-m03` step.
+        #[arg(long = "transform", value_enum, action = clap::ArgAction::Append)]
+        transforms: Vec<CliTransform>,
     },
     /// Decompress a file produced by the `compress` subcommand.
     ///
@@ -120,6 +138,7 @@ fn main() {
             output,
             model,
             block_size,
+            transforms,
         } => {
             let data = mmap_read(&input).unwrap_or_else(|e| {
                 eprintln!("error: cannot read {}: {e}", input.display());
@@ -128,20 +147,37 @@ fn main() {
 
             let model = model.unwrap_or_else(|| {
                 infer_model_by_file(
-                    input.to_str().unwrap(),
-                    HeuristicMode::from_str(model.unwrap().label()),
+                    input.to_str().unwrap_or(""),
+                    HeuristicMode::NormalFast,
                 )
             });
 
+            let pipeline_spec = if transforms.is_empty() {
+                vec![CliTransform::BwtM03]
+            } else {
+                transforms
+            };
+            let chain = boxed_transform_pipeline(&pipeline_spec);
+            let transform_refs: Vec<&dyn Transformation> =
+                chain.iter().map(|b| b.as_ref()).collect();
+
             println!("model: {}", model.label());
+            println!(
+                "transform pipeline: {}",
+                pipeline_spec
+                    .iter()
+                    .map(|t| format!("{t:?}"))
+                    .collect::<Vec<_>>()
+                    .join(" → ")
+            );
             if let Some(bs) = block_size {
                 println!("parallel block size: {} bytes", bs);
             }
 
             let t0 = Instant::now();
             let compressed = match block_size {
-                Some(bs) => compress_parallel(&data, model, bs, &BwtM03Transformation {}),
-                None => compress(&data, model, &BwtM03Transformation {}),
+                Some(bs) => compress_parallel(&data, model, bs, &transform_refs),
+                None => compress(&data, model, &transform_refs),
             }
             .unwrap_or_else(|e| {
                 eprintln!("error: compression failed: {e}");

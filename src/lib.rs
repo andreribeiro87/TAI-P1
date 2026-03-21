@@ -23,7 +23,8 @@
 //! };
 //!
 //! let original = b"hello, arithmetic coding!";
-//! let compressed = compress(original, ModelKind::Order1, &BwtM03Transformation {}).unwrap();
+//! let bwt = BwtM03Transformation {};
+//! let compressed = compress(original, ModelKind::Order1, &[&bwt]).unwrap();
 //! let recovered  = decompress(&compressed).unwrap();
 //! assert_eq!(recovered, original);
 //! ```

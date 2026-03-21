@@ -22,7 +22,7 @@ use rayon::prelude::*;
 use crate::header::{Header, MAGIC_PARALLEL};
 
 use crate::model::{DynModel, ModelKind};
-use crate::transformation::Transformation;
+use crate::transformation::{Transformation, apply_forward_chain};
 
 /// Compresses `data` with the selected probability model and returns the
 /// compressed bytes.
@@ -45,11 +45,15 @@ use crate::transformation::Transformation;
 ///
 /// Returns an [`io::Error`] if header serialization fails (only possible on
 /// out-of-memory conditions, as all I/O is in-memory).
+///
+/// `transformations` runs left-to-right: the first transform sees the original
+/// file bytes, each later transform sees the previous stage’s output (or the same
+/// bytes again when a stage returns `None`).
 #[inline]
 pub fn compress(
     data: &[u8],
     model_kind: ModelKind,
-    transformation: &dyn Transformation,
+    transformations: &[&dyn Transformation],
 ) -> io::Result<Vec<u8>> {
     let original_size = u32::try_from(data.len()).map_err(|_| {
         io::Error::new(
@@ -58,16 +62,14 @@ pub fn compress(
         )
     })?;
 
-    let (opt_transformed, extra_data) = transformation.transform(data);
-    let encode_data: &[u8] = opt_transformed.as_deref().unwrap_or(data);
+    let (encode_cow, transformation_records) = apply_forward_chain(data, transformations);
+    let encode_data = encode_cow.as_ref();
 
     let (model, opt_freq) = DynModel::for_compress(model_kind, encode_data);
 
-    let transformations = vec![(transformation.kind(), extra_data)];
-
     let header = match opt_freq {
-        Some(freq) => Header::new_with_freq(model_kind, original_size, freq, transformations),
-        None => Header::new_adaptive(model_kind, original_size, transformations),
+        Some(freq) => Header::new_with_freq(model_kind, original_size, freq, transformation_records),
+        None => Header::new_adaptive(model_kind, original_size, transformation_records),
     };
 
     let mut bitwriter = BitWriter::endian(Vec::new(), BigEndian);
@@ -110,14 +112,14 @@ pub fn compress_parallel(
     data: &[u8],
     model_kind: ModelKind,
     block_size: usize,
-    transformation: &dyn Transformation,
+    transformations: &[&dyn Transformation],
 ) -> io::Result<Vec<u8>> {
     let blocks: Vec<&[u8]> = data.chunks(block_size).collect();
     let num_blocks = blocks.len() as u32;
 
     let compressed_blocks: Result<Vec<Vec<u8>>, io::Error> = blocks
         .par_iter()
-        .map(|block| compress(block, model_kind, transformation))
+        .map(|block| compress(block, model_kind, transformations))
         .collect();
     let compressed_blocks = compressed_blocks?;
 
