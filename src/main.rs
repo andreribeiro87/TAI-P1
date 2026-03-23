@@ -8,7 +8,15 @@ use tai_p1::{
     heuristic::{HeuristicMode, infer_model_by_file},
     mmap::mmap_read,
     model::ModelKind,
-    transformation::{Transformation, bwt::BwtM03Transformation},
+    transformation::{
+        Transformation,
+        bpe::BpeTransformation,
+        bwt::BwtM03Transformation,
+        delta::DeltaTransformation,
+        mtf::MtfTransformation,
+        repair::RepairTransformation,
+        rle::RleTransformation,
+    },
 };
 
 #[derive(Parser)]
@@ -25,12 +33,26 @@ struct Cli {
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum CliTransform {
     BwtM03,
+    Mtf,
+    Rle,
+    Delta1,
+    Delta2,
+    DeltaXor,
+    Repair,
+    Bpe,
 }
 
 fn boxed_transform_pipeline(spec: &[CliTransform]) -> Vec<Box<dyn Transformation>> {
     spec.iter()
         .map(|t| match t {
             CliTransform::BwtM03 => Box::new(BwtM03Transformation {}) as Box<dyn Transformation>,
+            CliTransform::Mtf => Box::new(MtfTransformation {}) as Box<dyn Transformation>,
+            CliTransform::Rle => Box::new(RleTransformation {}) as Box<dyn Transformation>,
+            CliTransform::Delta1 => Box::new(DeltaTransformation::first_order()) as Box<dyn Transformation>,
+            CliTransform::Delta2 => Box::new(DeltaTransformation::second_order()) as Box<dyn Transformation>,
+            CliTransform::DeltaXor => Box::new(DeltaTransformation::xor()) as Box<dyn Transformation>,
+            CliTransform::Repair => Box::new(RepairTransformation {}) as Box<dyn Transformation>,
+            CliTransform::Bpe => Box::new(BpeTransformation::new()) as Box<dyn Transformation>,
         })
         .collect()
 }

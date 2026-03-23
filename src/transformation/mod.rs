@@ -1,15 +1,46 @@
+//! Transform pipeline for preprocessing input data before arithmetic coding.
+//!
+//! Transforms are applied in a policy-driven order to preprocess raw input
+//! before modeling and coding. Each transform implements the [`Transformation`]
+//! trait and provides both forward and inverse operations.
+//!
+//! # Available Transforms
+//!
+//! | Transform | Purpose |
+//! |-----------|---------|
+//! | [`bwt::BwtM03Transformation`] | Burrows-Wheeler Transform - sorts input into runs |
+//! | [`mtf::MtfTransformation`] | Move-To-Front - converts clustered bytes to small integers |
+//! | [`rle::RleTransformation`] | Run-Length Encoding - collapses zero runs |
+//! | [`delta::DeltaTransformation`] | Delta Encoding - differencing for numerical data |
+//! | [`repair::RepairTransformation`] | Re-Pair - grammar-based compression |
+//! | [`bpe::BpeTransformation`] | Byte-Pair Encoding - frequent pattern merging |
+//!
+//! # Transform Chain
+//!
+//! Use [`apply_forward_chain`] to apply multiple transforms in sequence:
+//!
+//! ```ignore
+//! use crate::transformation::{bwt::BwtM03Transformation, mtf::MtfTransformation, apply_forward_chain};
+//!
+//! let transforms: Vec<&dyn Transformation> = vec![
+//!     &BwtM03Transformation {},
+//!     &MtfTransformation {},
+//! ];
+//! let (transformed, records) = apply_forward_chain(data, &transforms);
+//! ```
+
+pub mod bpe;
 pub mod bwt;
+pub mod delta;
+pub mod learned_reorder;
+pub mod mtf;
+pub mod repair;
+pub mod rle;
 
 use std::{borrow::Cow, io};
 
-/// One step in the compressed-file header: kind plus opaque metadata for the inverse.
 pub type TransformationStep = (TransformationKind, Vec<u8>);
 
-/// Applies `transformations` in order. Each stage reads the output of the previous one
-/// (or `data` when the previous stage returned `None` and left the buffer unchanged).
-///
-/// Returns the byte buffer fed to the probability model and the per-step metadata
-/// to store in the header (same order as `transformations`).
 pub fn apply_forward_chain<'a>(
     data: &'a [u8],
     transformations: &[&dyn Transformation],
@@ -52,6 +83,37 @@ pub fn inverse_by_kind(
             }
             Ok(bwt::BwtM03Transformation {}.inverse(data, metadata))
         }
+        TransformationKind::Mtf => Ok(mtf::MtfTransformation {}.inverse(data, metadata)),
+        TransformationKind::Rle => Ok(rle::RleTransformation {}.inverse(data, metadata)),
+        TransformationKind::DeltaFirstOrder => {
+            if metadata.len() < 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "DeltaFirstOrder transformation metadata must be at least 1 byte",
+                ));
+            }
+            Ok(delta::DeltaTransformation::first_order().inverse(data, metadata))
+        }
+        TransformationKind::DeltaSecondOrder => {
+            if metadata.len() < 2 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "DeltaSecondOrder transformation metadata must be at least 2 bytes",
+                ));
+            }
+            Ok(delta::DeltaTransformation::second_order().inverse(data, metadata))
+        }
+        TransformationKind::DeltaXor => {
+            if metadata.len() < 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "DeltaXor transformation metadata must be at least 1 byte",
+                ));
+            }
+            Ok(delta::DeltaTransformation::xor().inverse(data, metadata))
+        }
+        TransformationKind::Repair => Ok(repair::RepairTransformation {}.inverse(data, metadata)),
+        TransformationKind::Bpe => Ok(bpe::BpeTransformation::new().inverse(data, metadata)),
     }
 }
 
@@ -84,4 +146,11 @@ macro_rules! define_transformation_kind {
 
 define_transformation_kind! {
     BwtM03 = 0,
+    Mtf = 1,
+    Rle = 2,
+    DeltaFirstOrder = 3,
+    DeltaSecondOrder = 4,
+    DeltaXor = 5,
+    Repair = 6,
+    Bpe = 7,
 }

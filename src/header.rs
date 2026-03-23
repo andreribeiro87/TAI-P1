@@ -15,14 +15,13 @@
 //! | `num_transformations` | `u8` | Count of transformation records |
 //! | *per transformation* | | |
 //! | `transformation_id` | `u8` | [`TransformationKind`] discriminant |
-//! | `transformation_metadata_len` | `u8` | Length of the following blob |
+//! | `transformation_metadata_len` | `u16` | Length of the following blob (LE) |
 //! | `transformation_metadata` | `[u8; len]` | Opaque data for the inverse transform |
 //! | `model_metadata_len` | `u16` | Length of model metadata (see note) |
 //! | `model_metadata` | `[u8; len]` | Opaque model payload (e.g. 256×`u32` LE frequencies) |
 //!
-//! Transformation metadata lengths are stored as `u8` (maximum 255 bytes per
-//! transformation). Model metadata can be up to 1024 bytes for a full
-//! frequency table, so its length field is `u16` rather than `u8`.
+//! Transformation metadata lengths use `u16` so BPE merge lists and Re-Pair
+//! grammar tables can exceed 255 bytes while staying in the on-disk header.
 
 use std::io::{self, Read, Write};
 
@@ -88,7 +87,7 @@ impl Header {
     pub fn write_len(&self) -> usize {
         let mut n = HEADER_MIN_SIZE;
         for (_, meta) in &self.transformations {
-            n += 1 + 1 + meta.len();
+            n += 1 + 2 + meta.len();
         }
         n += self.model_metadata.len();
         n
@@ -102,12 +101,12 @@ impl Header {
             ));
         }
         for (_, meta) in &self.transformations {
-            if meta.len() > usize::from(u8::MAX) {
-                return Err(io::Error::new(
+            u16::try_from(meta.len()).map_err(|_| {
+                io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "transformation metadata exceeds 255 bytes",
-                ));
-            }
+                    "transformation metadata exceeds u16::MAX bytes",
+                )
+            })?;
         }
         let model_len = u16::try_from(self.model_metadata.len()).map_err(|_| {
             io::Error::new(
@@ -122,7 +121,7 @@ impl Header {
         writer.write_all(&[self.transformations.len() as u8])?;
         for (kind, meta) in &self.transformations {
             writer.write_all(&[*kind as u8])?;
-            writer.write_all(&[meta.len() as u8])?;
+            writer.write_all(&(meta.len() as u16).to_le_bytes())?;
             writer.write_all(meta)?;
         }
         writer.write_all(&model_len.to_le_bytes())?;
@@ -163,9 +162,9 @@ impl Header {
                 )
             })?;
 
-            let mut len_buf = [0u8; 1];
+            let mut len_buf = [0u8; 2];
             reader.read_exact(&mut len_buf)?;
-            let mlen = len_buf[0] as usize;
+            let mlen = u16::from_le_bytes(len_buf) as usize;
             let mut meta = vec![0u8; mlen];
             if mlen > 0 {
                 reader.read_exact(&mut meta)?;
