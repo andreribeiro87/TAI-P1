@@ -50,7 +50,6 @@ const MODELS: &[(&str, &str)] = &[
     ("G1-V14", "Lz78"),
     ("G1-V15", "CMix"),
     ("G1-V16", "FxCmix"),
-    ("G1-V17", "BwtM03"),
     ("G1-V18", "HeuristicFast"),
     ("G1-V19", "HeuristicNormalFast"),
     ("G1-V20", "HeuristicNormalAccurate"),

@@ -1,0 +1,12 @@
+[package]
+name = "tai-p1-py"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "tai_p1_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.28", features = ["extension-module"] }
+tai-p1 = { path = ".." }
