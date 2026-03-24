@@ -42,3 +42,7 @@ src/bin/*
 zero_surprise/
 weights/
 __pycache__/
+
+train-data/
+
+.cursor/
