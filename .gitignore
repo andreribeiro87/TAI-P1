@@ -39,3 +39,6 @@ results*.csv
 src/bin/*
 !src/bin/.gitkeep
 .idea/
+zero_surprise/
+weights/
+__pycache__/

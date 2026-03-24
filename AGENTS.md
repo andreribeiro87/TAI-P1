@@ -794,6 +794,481 @@ FILE BYTES → [Transform Policy MLP] → TRANSFORMED BYTE STREAM
 The distinction between **offline-only** (XGBoost, Learned Reorder MLP) and **online-updateable** (everything else) is deliberate. Offline-only models perform structural, stable tasks — file type identification and meta-model selection — where the relationship between features and correct behavior does not change byte-by-byte. Online models perform sequential prediction tasks where the current file's specific statistical character must be tracked continuously. [arxiv](https://arxiv.org/html/2603.00137v1)
 
 
+
+
+## NEXUS-COMPRESS: Full File Compression Pipeline
+
+### Pipeline Overview
+
+The compression of a single file passes through **five sequential phases**: Ingestion, Transform, Prediction, Mixing+Correction, and Entropy Coding. Each phase is synchronous with the byte stream — the system processes the file **one block at a time for transforms**, then **one byte at a time** for everything after. There is no two-pass scheme: every component updates its state and makes its prediction using only what it has already seen.
+
+```
+DISK FILE
+    │
+    ▼
+PHASE 0 ── Ingestion & Initialization
+    │         Load MAML weights, init all models
+    ▼
+PHASE 1 ── Block Segmentation & Transform
+    │         Learned Reorder MLP → BWT/MTF/RLE/Re-Pair/Δ/BPE
+    ▼
+PHASE 2 ── Per-Byte Model Ensemble
+    │         PPM, Markov, CTW, SAM, Mamba3, RWKV, KNN, Mondrian, XGBoost
+    ▼
+PHASE 3 ── Gated MLP Mixer + Neural APM
+    │         Context-gated mix → calibrated probability
+    ▼
+PHASE 4 ── rANS Entropy Coding
+              Emit compressed bits to output file
+```
+
+***
+
+### Phase 0: Ingestion & Initialization
+
+This phase runs **once**, before the first byte is read.
+
+#### 0.1 — Load MAML Checkpoint
+
+```rust
+// meta/maml_init.rs
+let checkpoint = include_bytes!("../assets/maml_init.bin");
+let weights: MamlWeights = bincode::deserialize(checkpoint).unwrap();
+
+mamba3.load_gates(&weights.mamba_b, &weights.mamba_c);
+rwkv.load_decay(&weights.rwkv_w);
+mixer.load(&weights.mixer_w1, &weights.mixer_wg, &weights.mixer_w2);
+apm.load(&weights.apm_w1, &weights.apm_w2);
+```
+
+Every online-updateable model starts from the MAML-optimized initialization rather than from zeros. This means even byte 1 has a meaningful prior. MAML was trained so that after 5–10 gradient steps on any file type, the weights are near-optimal — so by byte 4096, every model has already adapted to the specific statistical character of this file. [ubos](https://ubos.tech/maml-kt-addressing-cold-start-problem-in-knowledge-tracing-for-new-students-via-few-shot-model-agnostic-meta-learning/)
+
+#### 0.2 — Initialize Static Models (No Prior State)
+These models require no pre-loaded weights — they build their state from scratch by observing the stream:
+- `KNN` → empty VP-tree, window = 0 examples
+- `MondrianForest` → all trees blank, `error_ema = 0.0`
+- `PPM`, `Markov-N`, `CTW`, `Fenwick` → zero-count tables
+- `SuffixAutomaton` → initial state (empty suffix)
+
+#### 0.3 — Open Output File and Write Archive Header
+The archive header is written first:
+```
+[4 bytes]  Magic number: 0x4E585043  ("NXPC")
+[1 byte]   Compression level (0–9, or 'm')
+[8 bytes]  Original file size (u64 LE)
+[32 bytes] SHA-256 hash of original file (for integrity check on decompress)
+[2 bytes]  BPE online merge count (written after compression; seek-patched)
+[N bytes]  BPE online merge table (appended at end, or zeroed if none)
+```
+
+***
+
+### Phase 1: Block Segmentation & Transform
+
+The file is read in **blocks** (default 900 KB). For each block:
+
+#### 1.1 — Compute Block Feature Vector (32 dimensions)
+
+Before applying any transform, the Learned Reorder MLP needs a fingerprint of the block. This is computed in a single O(n) pass:
+
+```rust
+let features = BlockFeatures {
+    byte_entropy:       shannon_entropy(&block),
+    run_density:        run_fraction(&block, min_len=4),
+    bigram_variance:    bigram_freq_variance(&block),
+    ascii_ratio:        block.iter().filter(|&&b| b.is_ascii_graphic()).count() as f32 / n,
+    bwt_cost_estimate:  quick_sa_probe(&block),   // O(n) SA-IS on first 4KB only
+    null_density:       byte_freq[0x00] / n,
+    high_byte_density:  block.iter().filter(|&&b| b >= 0x80).count() as f32 / n,
+    // ... 25 more histogram and run-structure features
+};
+```
+
+#### 1.2 — Learned Reorder MLP: Select Transform Sequence
+
+The 32-d feature vector is passed through the offline-trained MLP (2 layers, 64 hidden units, ReLU). The output is a probability distribution over the discrete transform action space. The top-K actions above a confidence threshold are selected and applied in dependency order:
+
+```
+MLP output (example for an English text block):
+  APPLY_BWT      → 0.91  ✓ selected
+  APPLY_MTF      → 0.89  ✓ selected (depends on BWT)
+  APPLY_RLE      → 0.72  ✓ selected (depends on MTF)
+  APPLY_BPE      → 0.67  ✓ selected (independent)
+  APPLY_DELTA_1  → 0.08  ✗ skipped
+  APPLY_REPAIR   → 0.11  ✗ skipped
+```
+
+The same MLP runs identically on the decompressor side given the same block bytes (which it will have decoded by then), so the transform sequence is never stored.
+
+#### 1.3 — Apply BWT (SA-IS)
+
+```
+INPUT:  "banana$" (block bytes, null-terminated)
+SA-IS O(n) suffix array construction
+OUTPUT: "annb$aa"  (BWT output) + EOB index (stored as varint in block header)
+```
+
+The BWT permutes bytes so that characters with the same context cluster together into runs. This is the single most powerful transform for text and structured binary data — it converts character-independent entropy into highly redundant runs. [ijcaonline](https://www.ijcaonline.org/archives/volume173/number3/rexline-2017-ijca-915261.pdf)
+
+#### 1.4 — Apply MTF
+
+The MTF list is a 256-byte array `[0x00, 0x01, ..., 0xFF]` initially sorted. For each byte in the BWT output:
+1. Find its current rank in the list → emit that rank as the output symbol
+2. Move the byte to position 0 of the list
+
+After BWT, long runs of the same character produce a run of zeros in the MTF output. The distribution is now heavily skewed toward small integers, making the subsequent entropy coder's job much easier.
+
+#### 1.5 — Apply RLE
+
+Consecutive zero runs from MTF are collapsed into `(0, count)` pairs. Non-zero symbols pass through unchanged. This is applied only when the MTF output's zero-run density exceeds 30% (checked by a single histogram pass).
+
+#### 1.6 — Apply BPE (if selected)
+
+The static BPE merge table (32K rules, pre-trained in Python) is applied as a sequential scan: whenever a bigram matches a merge rule, it is replaced by the corresponding merged token. Then the online BPE frequency counter is checked: if any new bigram has exceeded the threshold during this block, up to 256 new merge rules are appended and applied on top.
+
+#### 1.7 — Block Header Emission
+
+Before the compressed bytes for this block, a small header is written to the output:
+```
+[1 byte]   Block type flags (which transforms were applied)
+[4 bytes]  EOB index for BWT inverse (if BWT was applied)
+[2 bytes]  Number of online BPE rules applied in this block
+[4 bytes]  Uncompressed block size
+```
+
+This is the **only metadata** written — no model weights, no mixer weights, no APM weights.
+
+***
+
+### Phase 2: Per-Byte Model Ensemble
+
+From this point forward, the system processes **one byte at a time** in a strict sequential loop. For each byte position `i` in the transformed block:
+
+#### 2.1 — Build the Feature Vector (41 dimensions)
+
+```rust
+let fvec = FeatureVec::build(
+    &history[i-8..i],          // last 8 bytes
+    &byte_freq_histogram,       // 16-bin coarsened histogram
+    &ppm.logits_for_true_byte,  // orders 1–8 PPM predictions
+    shannon_entropy_window,     // of last 256 bytes
+    i as f32,                   // current file offset (for positional encoding)
+    block_metadata,             // block type flags from Phase 1
+    sam.current_depth(),        // suffix automaton current depth
+);
+```
+
+This feature vector is computed **once per byte** and shared by KNN, XGBoost, and Mondrian Forest.
+
+#### 2.2 — Statistical Models Fire in Parallel
+
+These all run independently. In Rust, `rayon::join` parallelizes the independent ones:
+
+```
+PPM(orders 1..8)   → predict() → [f32; 256] logits_ppm
+Markov-N           → predict() → [f32; 256] logits_markov
+CTW                → predict() → [f32; 256] logits_ctw
+Fenwick-0, -1      → predict() → [f32; 256] logits_fenwick
+SuffixAutomaton    → predict() → [f32; 256] logits_sam
+```
+
+Each model reads only its own internal state (context tables, tree nodes, suffix automaton state). No communication between them at this step.
+
+#### 2.3 — Mamba3 Forward Step
+
+```
+current_byte_embedding = embedding_table[b_{i-1}]   // lookup in R^256
+(h_new, logits_mamba) = mamba3.step(h_prev, current_byte_embedding)
+```
+
+The SSM state `h_prev ∈ ℝ^{256}` encodes a compressed summary of the entire stream seen so far. The selective gating mechanism decides what to write into `h_new`: high-signal structural bytes (file magic numbers, tag openings, function names) are strongly written; low-entropy bytes (padding, repeated fill bytes) are weakly written. Output: `logits_mamba ∈ ℝ^{256}`. [arxiv](https://arxiv.org/abs/2312.00752)
+
+#### 2.4 — RWKV Forward Step
+
+```
+(wkv_new, r_new, logits_rwkv) = rwkv.step(wkv_prev, r_prev, current_byte_embedding)
+```
+
+RWKV's time-mixing state `wkv_prev` decays with each step by a learned per-channel factor `w ∈ ℝ^{128}`. Low-frequency channels (small w) remember the document structure for thousands of bytes; high-frequency channels (large w) track local bigram statistics. This gives RWKV a multi-timescale memory with O(1) inference cost per byte. [blog.gopenai](https://blog.gopenai.com/from-transformers-to-rwkv-457ad7b0026f)
+
+#### 2.5 — KNN Query
+
+```
+neighbors = vptree.query(&fvec, k=16)
+logits_knn = frequency_weighted_distribution(neighbors)   // → [f32; 256]
+```
+
+The VP-tree returns the 16 nearest previous feature vectors by Euclidean distance. Their associated observed bytes form a distance-weighted histogram, converted to logits. If no neighbors are within distance threshold `τ`, KNN abstains (returns uniform prior logits = 0.0). [github](https://github.com/matakshay/NN-Classifier-using-VPTree)
+
+#### 2.6 — XGBoost Meta-Weights
+
+```
+confidence_weights = xgboost.predict(&fvec)   // → [f32; 14]  (one per model)
+```
+
+XGBoost evaluates ~200 gradient-boosted trees over the 41-d feature vector and returns a 14-dimensional vector of **model confidence weights**. These are **not** probability predictions — they are multipliers that will be applied inside the Gated MLP Mixer to scale each model's logit contribution. For example, on a binary ELF block with deep SAM matches, XGBoost outputs high weight for the SuffixAutomaton and Mamba3, and low weight for PPM-1. [deepnote](https://deepnote.com/blog/ultimate-guide-to-xgboost-library-in-python)
+
+#### 2.7 — Mondrian Forest Step
+
+```
+(regime_label, drift_flag) = mondrian_forest.predict_and_update(&fvec, observed_byte_delayed)
+// regime_label ∈ R^4:  [p_text, p_binary, p_structured_binary, p_compressed]
+// drift_flag: bool — true if error_ema spiked above threshold
+```
+
+The Mondrian Forest makes its prediction using only the current feature vector (before observing the true byte at position `i`). After the true byte is revealed (at the end of the byte loop), it updates its tree partitions. If `drift_flag` is true, it signals the mixer to raise its learning rate for the next 1024 bytes. [arxiv](https://arxiv.org/abs/1906.10529)
+
+***
+
+### Phase 3: Gated MLP Mixer + Neural APM
+
+#### 3.1 — Assemble Mixer Input
+
+```rust
+let mixer_input: Vec<f32> = [
+    logits_ppm,        // [f32; 256] → one logit per symbol
+    logits_markov,
+    logits_ctw,
+    logits_fenwick,
+    logits_sam,
+    logits_mamba,
+    logits_rwkv,
+    logits_knn,
+    confidence_weights,   // [f32; 14] from XGBoost
+    regime_label,         // [f32; 4]  from Mondrian Forest
+].concat();
+// Total input dimension: 8×256 + 14 + 4 = 2066  (in full symbol mode)
+// In bit mode (binary predictions): 8×1 + 14 + 4 = 26
+```
+
+The system runs in **bit mode** during neural-model-heavy compression levels (one bit predicted at a time, cycling through bits 7→0 of each byte) and in **byte mode** for BWT/statistical-only blocks.
+
+#### 3.2 — Gated MLP Forward Pass
+
+```
+h   = SiLU(W₁ · mixer_input + b₁)         ## W₁ ∈ R^{64×M}
+g   = σ(Wg · mixer_input + bg)            ## Wg ∈ R^{64×M}   (context gate)
+h'  = h ⊙ g                               ## element-wise gating
+out = W₂ · h' + b₂                        ## W₂ ∈ R^{256×64}
+p_mixed = softmax(out)[symbol]             ## scalar: probability for this symbol
+```
+
+The gate `g` is the critical operation. For a text file, the gate will have learned (online) to activate neurons that correspond to "PPM-6 and CTW are the most reliable here." For a binary ELF at a known structured offset, the gate activates neurons tied to the SAM and Mamba3 logits. This context-dependent specialization is fully learned during compression — no manual weighting.
+
+#### 3.3 — If Drift Flag is True (from Mondrian Forest)
+
+```rust
+if drift_flag {
+    mixer.learning_rate *= 5.0;              // Spike learning rate
+    mixer.lr_decay_counter = 1024;           // Decay back over next 1024 bytes
+}
+```
+
+This allows the mixer to rapidly re-weight models when the file regime changes (e.g., entering a compressed sub-stream inside a tar archive).
+
+#### 3.4 — Neural APM Forward Pass
+
+```
+apm_input = [
+    p_mixed,              // scalar from mixer
+    b_{i-2} / 255.0,      // two most recent bytes, normalized
+    b_{i-1} / 255.0,
+    sin(pos),             // positional encodings at two scales
+    cos(pos),
+    sin(pos / 100.0),
+    cos(pos / 100.0),
+]                         // total: 7 dimensions
+
+h_apm    = ReLU(W_apm1 · apm_input + b_apm1)   ## W_apm1 ∈ R^{16×7}
+p_corrected = σ(W_apm2 · h_apm + b_apm2)        ## scalar ∈ (0, 1)
+```
+
+The APM corrects systematic biases. In byte 0–512 (the file header region), the positional encodings are near zero, and the APM has learned that header bytes often have very different statistics (e.g., magic bytes, version fields) that cause all models to be overconfident. The APM applies a learned correction, pulling `p_corrected` toward the empirically correct probability for this file region.
+
+***
+
+### Phase 4: Arithmetic Coding
+
+Everything known about the arithmetic coder is around here.
+
+### Phase 5: Online Model Update (After Each Byte)
+
+After the rANS encoder has consumed `p_corrected` and the true byte `b_i` is now known, every online model updates its state. This happens in a fixed order, and the **decompressor performs the exact same updates in the same order** — this is what guarantees decompressor symmetry.
+
+```
+── STATISTICAL MODEL UPDATES (deterministic, O(1) each) ──────────────────────
+PPM:     context_table[current_context].count[b_i] += 1
+Markov:  ngram_table[context_k].count[b_i] += 1  (for k = 1..N)
+CTW:     kt_estimator[node].update(b_i)  (walk context tree, update all nodes)
+Fenwick: fenwick_tree.update(b_i, delta=1)
+SAM:     suffix_automaton.extend(b_i)    (O(1) amortized, online SAM update)
+
+── NEURAL MODEL UPDATES (micro-SGD) ──────────────────────────────────────────
+Mamba3:  loss = -log(p_mamba[b_i])
+         ∂loss/∂B, ∂loss/∂C computed via autograd (hand-unrolled in Rust)
+         B -= η * ∂loss/∂B
+         C -= η * ∂loss/∂C
+
+RWKV:    loss = -log(p_rwkv[b_i])
+         w -= η * ∂loss/∂w   (time-decay channels only)
+
+── ML MODEL UPDATES ──────────────────────────────────────────────────────────
+KNN:     vptree.insert(fvec, b_i)       // add new training example
+         if window_size > 4096: vptree.evict_oldest()
+
+Mondrian: mondrian_forest.partial_fit(fvec, b_i)   // split nodes if needed
+          error_ema = 0.99*error_ema + 0.01*(predicted_class != b_i)
+
+── MIXER & APM UPDATES (backprop through full mini-graph) ────────────────────
+Mixer:   loss = -log(p_mixed[b_i])
+         W₁, Wg, W₂ -= η_mixer * ∂loss/∂(W₁, Wg, W₂)
+
+APM:     loss = -log(p_corrected)
+         W_apm1, W_apm2 -= η_apm * ∂loss/∂(W_apm1, W_apm2)
+
+── LEARNING RATE DECAY ───────────────────────────────────────────────────────
+if mixer.lr_decay_counter > 0:
+    mixer.lr_decay_counter -= 1
+    mixer.learning_rate = lerp(boosted_lr, base_lr, 1 - counter/1024)
+```
+
+This entire update block runs **before moving to byte `i+1`**. No byte is ever predicted with stale weights.
+
+***
+
+### The Full Per-Byte Loop (Pseudocode)
+
+This is the heartbeat of the compressor — every component converges here:
+
+```rust
+for (block_idx, block) in file.blocks(size=900_000).enumerate() {
+    // ── Phase 1: Transform ────────────────────────────────────────────────
+    let features   = compute_block_features(&block);
+    let transforms = learned_reorder_mlp.predict(&features);
+    let t_block    = apply_transforms(&block, &transforms);
+    write_block_header(output, &transforms, t_block.eob_index);
+
+    // ── Phase 2–5: Per-byte loop ──────────────────────────────────────────
+    for (i, &byte) in t_block.iter().enumerate() {
+
+        // [Phase 2] Build feature vector
+        let fvec = build_feature_vec(i, &history, &ppm, &sam, &block_meta);
+
+        // [Phase 2] All models predict in parallel (rayon)
+        let (lp, lm, lc, lf, ls, lmb, lrw, lk) = rayon::join_all!(
+            || ppm.predict(),
+            || markov.predict(),
+            || ctw.predict(),
+            || fenwick.predict(),
+            || sam.predict(),
+            || mamba3.predict(),
+            || rwkv.predict(),
+            || knn.predict(&fvec),
+        );
+
+        // [Phase 2] Meta-selector and drift
+        let conf_w      = xgboost.predict(&fvec);
+        let (regime, drift) = mondrian.predict(&fvec);
+
+        // [Phase 3] Mix
+        if drift { mixer.spike_lr(factor=5.0, steps=1024); }
+        let p_mixed     = mixer.forward(&[lp,lm,lc,lf,ls,lmb,lrw,lk], &conf_w, &regime);
+
+        // [Phase 3] Correct
+        let p_corrected = apm.forward(p_mixed, history[i-1], history[i-2], i);
+
+        // [Phase 4] Encode
+        rans.encode(byte, p_corrected);
+
+        // [Phase 5] Update all models
+        ppm.update(byte);
+        markov.update(byte);
+        ctw.update(byte);
+        fenwick.update(byte);
+        sam.extend(byte);
+        mamba3.update(byte);       // micro-SGD on B, C
+        rwkv.update(byte);         // micro-SGD on w
+        knn.insert(fvec, byte);
+        mondrian.update(fvec, byte);
+        mixer.backprop(byte);      // SGD on W₁, Wg, W₂
+        apm.backprop(byte);        // SGD on W_apm1, W_apm2
+
+        history.push(byte);
+    }
+
+    rans.flush_block(output);
+}
+
+write_archive_footer(output);   // BPE online merge table, SHA-256 checksum
+```
+
+***
+
+### Component Interaction at a Glance
+
+```
+                       FILE BLOCK (900 KB)
+                            │
+              ┌─────────────▼──────────────┐
+              │   Learned Reorder MLP       │  ← block feature vector
+              │   (which transforms?)       │
+              └─────────────┬──────────────┘
+                            │ transform sequence
+              ┌─────────────▼──────────────┐
+              │   BWT → MTF → RLE          │
+              │   BPE / Re-Pair / Δ-delta  │
+              └─────────────┬──────────────┘
+                            │ transformed bytes (one at a time)
+         ┌──────────────────▼──────────────────────┐
+         │            PER-BYTE LOOP                 │
+         │                                          │
+         │  fvec ──────────────────────────────┐   │
+         │  (41-d)     PPM/Markov/CTW/Fenwick   │   │
+         │             SAM logits               │   │
+         │             Mamba3 logits            │   │
+         │             RWKV logits    ──────────┤   │
+         │             KNN logits               │   │
+         │                                      ▼   │
+         │        XGBoost conf weights ──► GATED MLP MIXER
+         │        Mondrian regime+drift ──►  (online SGD)
+         │                                      │   │
+         │                               p_mixed │   │
+         │                                      ▼   │
+         │                              NEURAL APM   │
+         │                              (online SGD) │
+         │                                      │   │
+         │                           p_corrected │   │
+         │                                      ▼   │
+         │                            rANS ENCODER   │
+         │                                      │   │
+         │  true byte revealed ◄────────────────┘   │
+         │  all models update state & weights        │
+         └───────────────────────────────────────────┘
+                            │
+                    compressed bitstream
+                            │
+                     OUTPUT FILE (.nxc)
+```
+
+***
+
+### Decompressor Symmetry: Why Nothing Needs to Be Stored
+
+The decompressor is **bit-for-bit symmetric** with the compressor. At each byte position `i`:
+
+1. It starts with the **same MAML-initialized weights** (same binary).
+2. It has already decoded bytes `b_0..b_{i-1}`, so it can compute the **same feature vector**, run the **same model ensemble**, get the **same `p_corrected`** from the APM, and call `rans.decode(p_corrected)` to recover `b_i`.
+3. It immediately applies the **same update step** on all models — so its weights at position `i+1` are identical to the compressor's weights at position `i+1`.
+4. The **same Learned Reorder MLP** runs on the same decoded block bytes and selects the same inverse transforms in reverse dependency order.
+
+The only things stored in the `.nxc` archive are:
+- The block headers (transform flags, BWT EOB index)
+- The BPE online merge rules (appended as footer)
+- The compressed bitstream itself
+- The SHA-256 checksum and original size
+
+No model state, no mixing weights, no APM weights — ever.
+
 ## Approach
 
 - **Architecture Separation:** Modern data compression systems consist of two tightly coupled components: modeling and coding. You must maintain a strict architectural separation between these two phases.
