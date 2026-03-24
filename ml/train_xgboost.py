@@ -21,6 +21,8 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from ml.sampler import corpus_file_is_candidate
+
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
@@ -30,6 +32,8 @@ try:
 except ImportError:
     xgb = None
     XGBRegressor = None
+
+_XGB_CORPUS_SKIP_SUFFIXES = frozenset({".bin", ".pt", ".pth", ".json", ".npz"})
 
 
 @dataclass
@@ -261,13 +265,7 @@ def load_corpus_files(
     count = 0
 
     for file_path in corpus_dir.rglob("*"):
-        if file_path.is_file() and file_path.suffix not in {
-            ".bin",
-            ".pt",
-            ".pth",
-            ".json",
-            ".npz",
-        }:
+        if corpus_file_is_candidate(file_path, _XGB_CORPUS_SKIP_SUFFIXES):
             try:
                 data = file_path.read_bytes()
                 if len(data) <= max_size:

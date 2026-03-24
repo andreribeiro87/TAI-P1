@@ -31,9 +31,13 @@ import torch
 import torch.nn as nn
 from torch.optim import Adam
 
+from ml.sampler import corpus_file_is_candidate
+
 if TYPE_CHECKING:
     from numpy.typing import NDArray
     from torch import Tensor
+
+_MAML_CORPUS_SKIP_SUFFIXES = frozenset({".bin", ".pt", ".pth", ".json", ".npz"})
 
 
 @dataclass
@@ -500,13 +504,7 @@ def load_meta_episodes(
     episodes = []
 
     for file_path in corpus_dir.rglob("*"):
-        if file_path.is_file() and file_path.suffix not in {
-            ".bin",
-            ".pt",
-            ".pth",
-            ".json",
-            ".npz",
-        }:
+        if corpus_file_is_candidate(file_path, _MAML_CORPUS_SKIP_SUFFIXES):
             try:
                 data = file_path.read_bytes()
                 episode = create_meta_episode(

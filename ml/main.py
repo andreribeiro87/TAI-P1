@@ -20,8 +20,11 @@ import torch
 import typer
 from tqdm import tqdm
 
-from features import extract_features, features_to_vector
-from models import LearnedReorderMLP
+from ml.features import extract_features, features_to_vector
+from ml.models import LearnedReorderMLP
+from ml.sampler import SKIP_TRAINING_ARTIFACT_SUFFIXES, corpus_file_is_candidate
+
+_REORDER_CORPUS_SKIP_SUFFIXES = frozenset({".bin", ".pt", ".pth", ".pyc", ".so", ".dll"})
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -39,8 +42,10 @@ def train_reorder(
     learning_rate: float = typer.Option(0.001, "--lr", help="Learning rate"),
 ) -> None:
     """Train the transform policy MLP on corpus data."""
-    corpus_files = list(corpus_dir.glob("**/*"))
-    corpus_files = [f for f in corpus_files if f.is_file() and not f.name.startswith(".")]
+    corpus_files = sorted(corpus_dir.rglob("*"))
+    corpus_files = [
+        f for f in corpus_files if corpus_file_is_candidate(f, _REORDER_CORPUS_SKIP_SUFFIXES)
+    ]
 
     if not corpus_files:
         typer.echo(f"No corpus files found in {corpus_dir}", err=True)
@@ -190,8 +195,10 @@ def train_bpe(
     """Train BPE merge tables on corpus."""
     from collections import Counter
 
-    corpus_files = list(corpus_dir.glob("**/*"))
-    corpus_files = [f for f in corpus_files if f.is_file()]
+    corpus_files = sorted(corpus_dir.rglob("*"))
+    corpus_files = [
+        f for f in corpus_files if corpus_file_is_candidate(f, SKIP_TRAINING_ARTIFACT_SUFFIXES)
+    ]
 
     if not corpus_files:
         typer.echo("No corpus files found, using default merges", err=True)

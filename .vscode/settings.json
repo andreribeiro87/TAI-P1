@@ -4,5 +4,13 @@
     "**/.cargo/git/checkouts/**/*.rs": true,
     "**/lib/rustlib/src/rust/library/**/*.rs": true
   },
+  "[python]": {
+    "editor.codeActionsOnSave": {
+      "source.organizeImports.ruff": "explicit"
+    }
+  },
+  "ruff.interpreter": [
+    "${workspaceFolder}/.venv/bin/python"
+  ],
   "docsifyPreview.indexFile": "/docs/index.html"
 }

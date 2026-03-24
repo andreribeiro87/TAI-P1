@@ -1,0 +1,9 @@
+LICENSE
+README.md
+pyproject.toml
+src/nexus_compress_ml.egg-info/PKG-INFO
+src/nexus_compress_ml.egg-info/SOURCES.txt
+src/nexus_compress_ml.egg-info/dependency_links.txt
+src/nexus_compress_ml.egg-info/entry_points.txt
+src/nexus_compress_ml.egg-info/requires.txt
+src/nexus_compress_ml.egg-info/top_level.txt

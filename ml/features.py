@@ -8,7 +8,7 @@ to ensure consistency between training and inference.
 """
 
 from enum import Enum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypedDict
 
 import numpy as np
 
@@ -116,8 +116,18 @@ def classify_block_type(
 
     return BlockType.MIXED
 
+class Features(TypedDict):
+    entropy: float
+    histogram_variance: float
+    run_density: float
+    zero_density: float
+    bwt_benefit_estimate: float
+    text_ratio: float
+    repetition_ratio: float
+    block_type: BlockType
 
-def extract_features(data: bytes) -> dict[str, float | BlockType]:
+
+def extract_features(data: bytes) -> Features:
     """Extract all block features.
 
     Returns a dictionary with:
@@ -164,7 +174,7 @@ def extract_features(data: bytes) -> dict[str, float | BlockType]:
     }
 
 
-def features_to_vector(features: dict[str, float | BlockType]) -> "NDArray[np.float32]":
+def features_to_vector(features: Features) -> "NDArray[np.float32]":
     """Convert features dictionary to 32-dimensional feature vector.
 
     The vector includes:

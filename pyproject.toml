@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "matplotlib>=3.9.0",
+    "maturin>=1.12.6",
     "numpy>=2.4.3",
     "polars>=1.39.3",
     "scikit-learn>=1.8.0",
@@ -22,11 +23,14 @@ dev = [
     "pyright>=1.1.408",
     "ruff>=0.15.7",
     "pytest>=8.0.0",
-    "ty>=0.0.24"
+    "ty>=0.0.24",
 ]
 
 [project.scripts]
-nexus-ml = "main:app"
+nexus-ml = "ml.main:app"
+
+[tool.uv]
+package = true
 
 
 [tool.ruff]
