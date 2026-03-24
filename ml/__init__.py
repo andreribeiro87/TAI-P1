@@ -47,25 +47,22 @@ from ml.features import (
     features_to_vector,
     optimal_transforms_for_block,
 )
-
 from ml.knn import (
     BatchKNNBytePredictor,
     KNNBytePredictor,
     VPTree,
     compute_cross_entropy_loss,
 )
-
 from ml.maml import (
+    CompressionLoss,
     MAMLCheckpoint,
     MAMLConfig,
     MAMLTrainer,
     MetaDatasetConfig,
-    CompressionLoss,
     create_meta_episode,
     load_meta_episodes,
     train_maml_for_compression,
 )
-
 from ml.models import (
     CompressionModelEnsemble,
     GatedMLPMixer,
@@ -80,7 +77,6 @@ from ml.models import (
     RWKVTiny,
     SwiGLU,
 )
-
 from ml.mondrian_forest import (
     MondrianForest,
     MondrianForestClassifier,

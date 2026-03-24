@@ -9,6 +9,7 @@ Available commands:
 - train-maml: Train MAML meta-learning
 - export: Export weights to Rust format
 - evaluate: Evaluate compression performance
+- eda: Exploratory data analysis on training corpus
 """
 
 import json
@@ -22,9 +23,12 @@ from tqdm import tqdm
 
 from ml.features import extract_features, features_to_vector
 from ml.models import LearnedReorderMLP
-from ml.sampler import SKIP_TRAINING_ARTIFACT_SUFFIXES, corpus_file_is_candidate
-
-_REORDER_CORPUS_SKIP_SUFFIXES = frozenset({".bin", ".pt", ".pth", ".pyc", ".so", ".dll"})
+from ml.sampler import (
+    SKIP_TRAINING_ARTIFACT_SUFFIXES,
+    DocumentScope,
+    corpus_file_is_candidate,
+)
+from ml.train_learned_reorder import train as train_reorder_model
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -34,170 +38,88 @@ app = typer.Typer(help="NEXUS-COMPRESS ML Training Infrastructure")
 
 @app.command()
 def train_reorder(
-    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
-    output_dir: Path = typer.Option(Path("./weights"), "--output-dir", "-o", help="Output directory"),
+    corpus_dir: Path = typer.Option(
+        ..., "--corpus-dir", "-c", help="Directory with corpus files"
+    ),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
     epochs: int = typer.Option(100, "--epochs", "-e", help="Training epochs"),
     batch_size: int = typer.Option(64, "--batch-size", "-b", help="Batch size"),
     hidden_dim: int = typer.Option(64, "--hidden-dim", help="Hidden layer dimension"),
     learning_rate: float = typer.Option(0.001, "--lr", help="Learning rate"),
+    max_files: int = typer.Option(100, "--max-files", "-m", help="Maximum files when not using epoch sampler"),
+    heuristic: bool = typer.Option(False, "--heuristic", help="Use heuristic labels instead of empirical"),
+    no_epoch_sampler: bool = typer.Option(
+        False,
+        "--no-epoch-sampler",
+        help="Disable CorpusEpochSampler; scan corpus flat with --max-files cap",
+    ),
+    min_per_type: int = typer.Option(
+        2,
+        "--min-per-type",
+        help="Minimum documents per BlockType each epoch (CorpusEpochSampler)",
+    ),
+    epoch_sample_size: int | None = typer.Option(
+        None,
+        "--epoch-sample-size",
+        help="Cap documents per epoch after min-per-type picks (default: all remaining)",
+    ),
+    sampler_seed: int | None = typer.Option(
+        None,
+        "--sampler-seed",
+        help="RNG seed base for CorpusEpochSampler (epoch offsets added)",
+    ),
+    document_scope: DocumentScope = typer.Option(
+        DocumentScope.TOP_LEVEL,
+        "--document-scope",
+        case_sensitive=False,
+        help="top_level: one entry per corpus child; all_files: every file under root",
+    ),
 ) -> None:
-    """Train the transform policy MLP on corpus data."""
-    corpus_files = sorted(corpus_dir.rglob("*"))
-    corpus_files = [
-        f for f in corpus_files if corpus_file_is_candidate(f, _REORDER_CORPUS_SKIP_SUFFIXES)
-    ]
-
-    if not corpus_files:
-        typer.echo(f"No corpus files found in {corpus_dir}", err=True)
-        raise typer.Exit(1)
-
-    typer.echo(f"Loading {len(corpus_files)} corpus files...")
-
-    all_data = bytearray()
-    for path in tqdm(corpus_files, desc="Reading files"):
-        try:
-            all_data.extend(path.read_bytes())
-        except Exception as e:
-            typer.echo(f"Warning: Could not read {path}: {e}", err=True)
-
-    typer.echo(f"Total corpus size: {len(all_data):,} bytes")
-
-    chunk_size = 4096
-    chunks = []
-    for i in range(0, len(all_data), chunk_size):
-        chunk = bytes(all_data[i : i + chunk_size])
-        if len(chunk) >= 64:
-            chunks.append(chunk)
-
-    typer.echo(f"Created {len(chunks)} training chunks")
-
-    features_list = []
-    labels_list = []
-
-    for chunk in tqdm(chunks, desc="Extracting features"):
-        feat = extract_features(chunk)
-        vec = features_to_vector(feat)
-        features_list.append(vec)
-
-        labels = _get_optimal_transforms(feat)
-        labels_list.append(labels)
-
-    features = torch.tensor(np.stack(features_list), dtype=torch.float32)
-    labels = torch.tensor(np.stack(labels_list), dtype=torch.float32)
-
-    typer.echo(f"Features shape: {features.shape}")
-    typer.echo(f"Labels shape: {labels.shape}")
-
-    model = LearnedReorderMLP(input_dim=32, hidden_dim=hidden_dim, num_actions=8)
-
-    criterion = torch.nn.BCELoss()
-    optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate)
-
-    model.train()
-    for epoch in tqdm(range(epochs), desc="Training"):
-        perm = torch.randperm(len(features))
-        total_loss = 0.0
-        num_batches = 0
-
-        for i in range(0, len(features), batch_size):
-            idx = perm[i : i + batch_size]
-            batch_features = features[idx]
-            batch_labels = labels[idx]
-
-            optimizer.zero_grad()
-            outputs = model(batch_features)
-            loss = criterion(outputs, batch_labels)
-            loss.backward()
-            optimizer.step()
-
-            total_loss += loss.item()
-            num_batches += 1
-
-        if (epoch + 1) % 10 == 0:
-            avg_loss = total_loss / num_batches
-            typer.echo(f"Epoch {epoch + 1}/{epochs}, Loss: {avg_loss:.4f}")
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    model_path = output_dir / "learned_reorder.pt"
-    torch.save(model.state_dict(), model_path)
-    typer.echo(f"Saved model to {model_path}")
-
-    _export_weights(model, output_dir)
-
-    metadata = {
-        "input_dim": 32,
-        "hidden_dim": hidden_dim,
-        "num_actions": 8,
-        "action_names": ["bwt", "mtf", "rle", "delta1", "delta2", "deltaxor", "repair", "bpe"],
-        "epochs": epochs,
-        "training_chunks": len(chunks),
-    }
-    metadata_path = output_dir / "learned_reorder_metadata.json"
-    with open(metadata_path, "w") as f:
-        json.dump(metadata, f, indent=2)
-    typer.echo(f"Saved metadata to {metadata_path}")
-
-
-def _get_optimal_transforms(features: dict) -> list[float]:
-    """Determine optimal transforms based on block features."""
-    actions = [0.0] * 8
-
-    if features["text_ratio"] > 0.9:
-        actions[0] = 1.0
-        actions[1] = 1.0
-        if features["run_density"] > 0.3:
-            actions[2] = 1.0
-        if features["entropy"] < 6.0:
-            actions[7] = 1.0
-
-    elif features["text_ratio"] < 0.3:
-        if features["bwt_benefit_estimate"] > 0.3:
-            actions[0] = 1.0
-            actions[1] = 1.0
-            if features["run_density"] > 0.4:
-                actions[2] = 1.0
-        if features["repetition_ratio"] > 0.3:
-            actions[6] = 1.0
-
-    else:
-        if features["bwt_benefit_estimate"] > 0.2:
-            actions[0] = 1.0
-            actions[1] = 1.0
-        if features["run_density"] > 0.4:
-            actions[2] = 1.0
-
-    return actions
-
-
-def _export_weights(model: torch.nn.Module, output_dir: Path) -> None:
-    """Export model weights in Rust-compatible format."""
-    state = model.state_dict()
-
-    weights_path = output_dir / "learned_reorder_weights.npz"
-    np.savez(
-        weights_path,
-        layer1_weight=state["layer1.weight"].numpy(),
-        layer1_bias=state["layer1.bias"].numpy(),
-        layer2_weight=state["layer2.weight"].numpy(),
-        layer2_bias=state["layer2.bias"].numpy(),
+    """Train the transform policy MLP on corpus data using empirical evaluation."""
+    train_reorder_model(
+        corpus_dir=corpus_dir,
+        output_dir=output_dir,
+        epochs=epochs,
+        batch_size=batch_size,
+        learning_rate=learning_rate,
+        hidden_dim=hidden_dim,
+        use_empirical=not heuristic,
+        max_files=max_files,
+        use_corpus_epoch_sampler=not no_epoch_sampler,
+        min_per_type=min_per_type,
+        epoch_sample_size=epoch_sample_size,
+        sampler_seed=sampler_seed,
+        document_scope=document_scope,
     )
-    typer.echo(f"Saved weights to {weights_path}")
+
+
 
 
 @app.command()
 def train_bpe(
-    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
-    output_file: Path = typer.Option(Path("./weights/bpe_merges.bin"), "--output", "-o", help="Output file"),
-    num_merges: int = typer.Option(256, "--num-merges", "-n", help="Maximum merge operations"),
-    min_freq: int = typer.Option(3, "--min-freq", "-m", help="Minimum frequency for merge"),
+    corpus_dir: Path = typer.Option(
+        ..., "--corpus-dir", "-c", help="Directory with corpus files"
+    ),
+    output_file: Path = typer.Option(
+        Path("./weights/bpe_merges.bin"), "--output", "-o", help="Output file"
+    ),
+    num_merges: int = typer.Option(
+        256, "--num-merges", "-n", help="Maximum merge operations"
+    ),
+    min_freq: int = typer.Option(
+        3, "--min-freq", "-m", help="Minimum frequency for merge"
+    ),
 ) -> None:
     """Train BPE merge tables on corpus."""
     from collections import Counter
 
     corpus_files = sorted(corpus_dir.rglob("*"))
     corpus_files = [
-        f for f in corpus_files if corpus_file_is_candidate(f, SKIP_TRAINING_ARTIFACT_SUFFIXES)
+        f
+        for f in corpus_files
+        if corpus_file_is_candidate(f, SKIP_TRAINING_ARTIFACT_SUFFIXES)
     ]
 
     if not corpus_files:
@@ -223,7 +145,9 @@ def train_bpe(
     typer.echo(f"Saved to {output_file}")
 
 
-def _train_bpe_merges(data: bytes, num_merges: int, min_freq: int) -> list[tuple[int, int]]:
+def _train_bpe_merges(
+    data: bytes, num_merges: int, min_freq: int
+) -> list[tuple[int, int]]:
     """Train BPE merges on byte data."""
     from collections import Counter
 
@@ -250,7 +174,11 @@ def _train_bpe_merges(data: bytes, num_merges: int, min_freq: int) -> list[tuple
             new_word = []
             i = 0
             while i < len(word):
-                if i < len(word) - 1 and word[i] == best_pair[0] and word[i + 1] == best_pair[1]:
+                if (
+                    i < len(word) - 1
+                    and word[i] == best_pair[0]
+                    and word[i + 1] == best_pair[1]
+                ):
                     new_word.append(next_token)
                     i += 2
                 else:
@@ -296,8 +224,12 @@ def _serialize_merges(merges: list[tuple[int, int]]) -> bytes:
 
 @app.command()
 def export(
-    input_file: Path = typer.Option(..., "--input", "-i", help="PyTorch checkpoint file"),
-    output_dir: Path = typer.Option(Path("./weights"), "--output-dir", "-o", help="Output directory"),
+    input_file: Path = typer.Option(
+        ..., "--input", "-i", help="PyTorch checkpoint file"
+    ),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
     model_name: str = typer.Option(..., "--name", "-n", help="Model name prefix"),
 ) -> None:
     """Export PyTorch weights to Rust-compatible format."""
@@ -332,7 +264,9 @@ def export(
 
 @app.command()
 def evaluate(
-    compressed_file: Path = typer.Option(..., "--compressed", "-c", help="Compressed file"),
+    compressed_file: Path = typer.Option(
+        ..., "--compressed", "-c", help="Compressed file"
+    ),
     original_file: Path = typer.Option(..., "--original", "-o", help="Original file"),
 ) -> None:
     """Evaluate compression performance metrics."""
@@ -351,6 +285,199 @@ def evaluate(
     typer.echo(f"  Compression ratio: {ratio:.4f}")
     typer.echo(f"  Bits per byte:     {bits_per_byte:.2f}")
     typer.echo(f"  Space savings:     {savings:.1f}%")
+
+
+@app.command()
+def inference(
+    model_path: Path = typer.Option(
+        ..., "--model", "-m", help="Path to trained model (.pt file)"
+    ),
+    files: list[Path] = typer.Argument(..., help="Files to run inference on"),
+    chunk_size: int = typer.Option(
+        4096, "--chunk-size", "-c", help="Chunk size for processing"
+    ),
+) -> None:
+    """Run inference on files and output predictions with confidences."""
+    import torch.nn.functional as F
+
+    if not model_path.exists():
+        typer.echo(f"Error: Model not found at {model_path}", err=True)
+        raise typer.Exit(1)
+
+    # Load model
+    typer.echo(f"Loading model from {model_path}...")
+    checkpoint = torch.load(model_path, map_location="cpu")
+
+    model = LearnedReorderMLP(input_dim=32, hidden_dim=256, num_actions=8)
+    model.load_state_dict(checkpoint)
+    model.eval()
+
+    action_names = [
+        "BWT",
+        "MTF",
+        "RLE",
+        "Delta1",
+        "Delta2",
+        "DeltaXOR",
+        "Repair",
+        "BPE",
+    ]
+
+    typer.echo("\n" + "=" * 70)
+    typer.echo("INFERENCE RESULTS")
+    typer.echo("=" * 70)
+
+    for file_path in files[:4]:  # Limit to 4 files
+        if not file_path.exists():
+            typer.echo(f"\nWarning: File not found: {file_path}", err=True)
+            continue
+
+        typer.echo(f"\n{'─' * 70}")
+        typer.echo(f"FILE: {file_path}")
+        typer.echo(f"{'─' * 70}")
+
+        try:
+            data = file_path.read_bytes()
+        except Exception as e:
+            typer.echo(f"Error reading file: {e}", err=True)
+            continue
+
+        file_size = len(data)
+        typer.echo(f"Size: {file_size:,} bytes")
+
+        if file_size == 0:
+            typer.echo("Empty file, skipping.")
+            continue
+
+        # Process file in chunks
+        num_chunks = max(1, file_size // chunk_size)
+        chunk_results = []
+
+        for i in range(num_chunks):
+            start = i * chunk_size
+            end = min(start + chunk_size, file_size)
+            chunk = data[start:end]
+
+            if len(chunk) < 64:
+                continue
+
+            # Extract features and predict
+            feat = extract_features(chunk)
+            vec = features_to_vector(feat)
+            features_tensor = torch.tensor(vec, dtype=torch.float32).unsqueeze(0)
+
+            with torch.no_grad():
+                predictions = model(features_tensor)
+                probs = predictions.squeeze(0).numpy()
+
+            chunk_results.append(
+                {
+                    "chunk": i,
+                    "entropy": feat["entropy"],
+                    "text_ratio": feat["text_ratio"],
+                    "block_type": feat["block_type"].name,
+                    "predictions": probs,
+                }
+            )
+
+        if not chunk_results:
+            typer.echo("No valid chunks to analyze.")
+            continue
+
+        # Display results for each chunk
+        typer.echo(f"\nAnalyzed {len(chunk_results)} chunk(s) of {chunk_size} bytes:")
+        typer.echo()
+
+        # Header
+        header = f"{'Chunk':>6} | {'Entropy':>8} | {'Text%':>6} | {'Type':>12} | Transform Predictions"
+        typer.echo(header)
+        typer.echo("─" * len(header))
+
+        for result in chunk_results:  # Show first 5 chunks
+            probs = result["predictions"]
+            pred_str = " ".join(
+                [
+                    f"{action_names[j]}:{probs[j]:.2f}"
+                    for j in range(8)
+                    if probs[j] > 0.3  # Only show significant predictions
+                ]
+            )
+
+            typer.echo(
+                f"{result['chunk']:>6} | "
+                f"{result['entropy']:>8.2f} | "
+                f"{result['text_ratio']*100:>5.1f}% | "
+                f"{result['block_type']:>12} | "
+                f"{pred_str if pred_str else '(none)'}"
+            )
+
+        # Aggregate predictions across all chunks
+        all_probs = np.stack([r["predictions"] for r in chunk_results])
+        mean_probs = np.mean(all_probs, axis=0)
+        max_probs = np.max(all_probs, axis=0)
+        std_probs = np.std(all_probs, axis=0)
+
+        typer.echo(f"\n{'─' * 70}")
+        typer.echo("AGGREGATE PREDICTIONS (across all chunks):")
+        typer.echo(f"{'─' * 70}")
+
+        # Sort by confidence
+        sorted_indices = np.argsort(mean_probs)[::-1]
+
+        typer.echo(f"\n{'Transform':<15} {'Mean':>8} {'Max':>8} {'Std':>8} {'Status'}")
+        typer.echo("─" * 55)
+
+        for idx in sorted_indices:
+            status = "✓ SELECTED" if mean_probs[idx] > 0.5 else ""
+            typer.echo(
+                f"{action_names[idx]:<15} "
+                f"{mean_probs[idx]:>8.3f} "
+                f"{max_probs[idx]:>8.3f} "
+                f"{std_probs[idx]:>8.3f} "
+                f"{status}"
+            )
+
+        # Overall file classification
+        selected_transforms = [action_names[i] for i in range(8) if mean_probs[i] > 0.5]
+        typer.echo(
+            f"\n📊 RECOMMENDED TRANSFORMS: {', '.join(selected_transforms) if selected_transforms else 'None'}"
+        )
+
+        # Confidence statistics
+        avg_confidence = np.mean(mean_probs)
+        typer.echo(f"📊 AVERAGE CONFIDENCE: {avg_confidence:.3f}")
+
+        typer.echo("\n" + "=" * 70)
+    typer.echo("INFERENCE COMPLETE")
+    typer.echo("=" * 70)
+
+
+@app.command()
+def eda(
+    corpus_dir: Path = typer.Option(
+        Path("./train-data"), "--corpus-dir", "-c", help="Directory with corpus files"
+    ),
+    output_dir: Path = typer.Option(
+        Path("./eda_output"), "--output-dir", "-o", help="Output directory for analysis"
+    ),
+) -> None:
+    """Run exploratory data analysis on training corpus."""
+    from ml.eda_corpus import run_eda
+
+    typer.echo("=" * 70)
+    typer.echo("NEXUS-COMPRESS ML - Exploratory Data Analysis")
+    typer.echo("=" * 70)
+
+    try:
+        df = run_eda(corpus_dir, output_dir)
+        typer.echo(f"\n✅ Analysis complete! Generated files in {output_dir.resolve()}")
+        typer.echo(f"\n📊 Summary:")
+        typer.echo(f"   Total files: {len(df)}")
+        typer.echo(f"   Total size: {df['file_size_mb'].sum():.2f} MB")
+        typer.echo(f"   Mean entropy: {df['entropy'].mean():.4f} bits")
+    except Exception as e:
+        typer.echo(f"❌ Error during analysis: {e}", err=True)
+        raise typer.Exit(1)
 
 
 if __name__ == "__main__":

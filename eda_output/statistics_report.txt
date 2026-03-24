@@ -1,0 +1,70 @@
+======================================================================
+NEXUS-COMPRESS Training Corpus - Statistics Report
+======================================================================
+
+OVERALL STATISTICS
+----------------------------------------
+  total_files: 1983
+  total_size_mb: 274.07
+  mean_file_size_mb: 0.14
+  median_file_size_mb: 0.0
+  mean_entropy: 5.1152
+  median_entropy: 5.0057
+  mean_text_ratio: 0.8485
+  mean_run_density: 0.1191
+
+BLOCK TYPE DISTRIBUTION
+----------------------------------------
+  TEXT: 891 files (96.5 MB total)
+    Mean entropy: 4.9323, Text ratio: 0.9997
+  REPETITIVE: 631 files (40.0 MB total)
+    Mean entropy: 4.8364, Text ratio: 0.9821
+  MIXED: 386 files (41.9 MB total)
+    Mean entropy: 6.2231, Text ratio: 0.4084
+  BINARY: 72 files (95.6 MB total)
+    Mean entropy: 3.9656, Text ratio: 0.1852
+  NUMERICAL: 3 files (0.1 MB total)
+    Mean entropy: 3.1085, Text ratio: 0.3860
+
+SIZE QUARTILES (MB)
+----------------------------------------
+  q25: 0.0
+  q50: 0.0
+  q75: 0.01
+  q90: 0.05
+  q95: 0.19
+  q99: 0.86
+
+ENTROPY QUARTILES
+----------------------------------------
+  q25: 4.7331
+  q50: 5.0057
+  q75: 5.2691
+  q90: 5.9918
+  q95: 7.8667
+  q99: 7.9565
+
+HIGH ENTROPY FILES (> 7.5 bits)
+----------------------------------------
+  train-data/mozilla/mozilla/chrome/US.jar: 7.7819 (MIXED)
+  train-data/mozilla/mozilla/chrome/chatzilla.jar: 7.9924 (MIXED)
+  train-data/mozilla/mozilla/chrome/classic.jar: 7.9107 (MIXED)
+  train-data/mozilla/mozilla/chrome/comm.jar: 7.9942 (MIXED)
+  train-data/mozilla/mozilla/chrome/content-packs.jar: 7.8216 (MIXED)
+  train-data/mozilla/mozilla/chrome/embed-sample.jar: 7.8148 (MIXED)
+  train-data/mozilla/mozilla/chrome/en-US.jar: 7.9481 (MIXED)
+  train-data/mozilla/mozilla/chrome/forms.jar: 7.8716 (MIXED)
+  train-data/mozilla/mozilla/chrome/help.jar: 7.9409 (MIXED)
+  train-data/mozilla/mozilla/chrome/inspector.jar: 7.9768 (MIXED)
+
+LOW ENTROPY FILES (< 2.0 bits)
+----------------------------------------
+  train-data/mozilla/mozilla/dirver: 1.9635 (BINARY)
+  train-data/mozilla/mozilla/timebombgen: 1.9250 (BINARY)
+  train-data/samba-2.2.3a/packaging/SGI/samba.config: 1.5850 (TEXT)
+  train-data/samba-2.2.3a/packaging/SGI/winbindd.config: 1.5000 (TEXT)
+  train-data/samba-2.2.3a/source/aparser/spool_io_printer_driver_info_level_3.prs: 0.5939 (BINARY)
+  train-data/samba-2.2.3a/source/aparser/spool_io_printer_driver_info_level_6.prs: 0.5203 (BINARY)
+  train-data/samba-2.2.3a/source/aparser/templates/ifptr_end.tpl: 1.5850 (TEXT)
+
+======================================================================

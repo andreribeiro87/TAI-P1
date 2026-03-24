@@ -13,6 +13,7 @@ Usage:
 """
 
 import json
+from collections.abc import Iterator
 from itertools import combinations
 from pathlib import Path
 
@@ -24,7 +25,12 @@ from torch.utils.data import DataLoader, Dataset
 
 from ml.features import extract_features, extract_features_batch
 from ml.models import LearnedReorderMLP
-from ml.sampler import corpus_file_is_candidate
+from ml.sampler import (
+    SKIP_TRAINING_ARTIFACT_SUFFIXES,
+    CorpusEpochSampler,
+    DocumentScope,
+    corpus_file_is_candidate,
+)
 
 try:
     import tai_p1_py
@@ -209,31 +215,62 @@ class TransformPolicyDataset(Dataset):
     def __len__(self) -> int:
         return len(self.features)
 
-    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:  # ty:ignore[invalid-method-override]
+    def __getitem__(
+        self, idx: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:  # ty:ignore[invalid-method-override]
         return self.features[idx], self.labels[idx]
+
+
+def _iter_candidate_files_under_document(
+    root: Path, skip_suffixes: frozenset[str]
+) -> Iterator[Path]:
+    if root.is_file():
+        if corpus_file_is_candidate(root, skip_suffixes):
+            yield root
+        return
+    if root.is_dir():
+        for p in sorted(root.rglob("*")):
+            if corpus_file_is_candidate(p, skip_suffixes):
+                yield p
+
+
+def load_chunks_from_paths(
+    document_paths: list[Path],
+    block_size: int = 4096,
+    skip_suffixes: frozenset[str] = SKIP_TRAINING_ARTIFACT_SUFFIXES,
+) -> list[bytes]:
+    chunks: list[bytes] = []
+    for doc in document_paths:
+        for file_path in _iter_candidate_files_under_document(doc, skip_suffixes):
+            try:
+                data = file_path.read_bytes()
+            except OSError:
+                continue
+            for i in range(0, len(data), block_size):
+                block = data[i : i + block_size]
+                if len(block) >= 64:
+                    chunks.append(block)
+    return chunks
 
 
 def load_corpus_files(
     corpus_dir: Path, block_size: int = 4096, max_files: int = 100
 ) -> list[bytes]:
-    chunks = []
+    chunks: list[bytes] = []
     file_count = 0
-
-    _skip = frozenset({".bin", ".pt", ".pth", ".pyc", ".so", ".dll"})
     for file_path in sorted(corpus_dir.rglob("*")):
-        if corpus_file_is_candidate(file_path, _skip):
+        if corpus_file_is_candidate(file_path, SKIP_TRAINING_ARTIFACT_SUFFIXES):
             if file_count >= max_files:
                 break
             try:
                 data = file_path.read_bytes()
                 for i in range(0, len(data), block_size):
-                    chunk = data[i : i + block_size]
-                    if len(chunk) >= 64:
-                        chunks.append(chunk)
+                    piece = data[i : i + block_size]
+                    if len(piece) >= 64:
+                        chunks.append(piece)
                 file_count += 1
-            except Exception:
+            except OSError:
                 continue
-
     return chunks
 
 
@@ -246,6 +283,11 @@ def train(
     hidden_dim: int = 64,
     use_empirical: bool = True,
     max_files: int = 100,
+    use_corpus_epoch_sampler: bool = True,
+    min_per_type: int = 2,
+    epoch_sample_size: int | None = None,
+    sampler_seed: int | None = None,
+    document_scope: DocumentScope = DocumentScope.TOP_LEVEL,
 ) -> None:
     if use_empirical and not RUST_BINDINGS_AVAILABLE:
         print("Error: Empirical training requires tai_p1_py. Install it first:")
@@ -254,32 +296,83 @@ def train(
         )
         return
 
-    print(f"Loading corpus from {corpus_dir}...")
-    chunks = load_corpus_files(corpus_dir, max_files=max_files)
-    print(f"Loaded {len(chunks)} data chunks")
+    epoch_sampler: CorpusEpochSampler | None = None
+    trained_with_epoch_sampler = False
 
-    print(f"Creating dataset (empirical={use_empirical})...")
-    dataset = TransformPolicyDataset(chunks, use_empirical=use_empirical)
-    dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
+    if use_corpus_epoch_sampler:
+        try:
+            epoch_sampler = CorpusEpochSampler(
+                corpus_root=corpus_dir,
+                min_per_type=min_per_type,
+                sample_size=epoch_sample_size,
+                seed=sampler_seed,
+                scope=document_scope,
+                skip_suffixes=SKIP_TRAINING_ARTIFACT_SUFFIXES,
+            )
+            epoch_sampler.index()
+            trained_with_epoch_sampler = True
+            print(
+                f"CorpusEpochSampler: {len(epoch_sampler.document_paths)} documents, "
+                f"min_per_type={min_per_type}, scope={document_scope.value}"
+            )
+        except ValueError as err:
+            print(f"Warning: CorpusEpochSampler not used ({err})")
+            print(f"Falling back to flat scan (max {max_files} files).")
+            epoch_sampler = None
 
     model = LearnedReorderMLP(input_dim=32, hidden_dim=hidden_dim, num_actions=8)
     criterion = nn.BCELoss()
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
 
     print("Starting training...")
-    for epoch in range(epochs):
-        total_loss = 0.0
-        for features, labels in dataloader:
-            optimizer.zero_grad()
-            outputs = model(features)
-            loss = criterion(outputs, labels)
-            loss.backward()
-            optimizer.step()
-            total_loss += loss.item()
-
-        avg_loss = total_loss / len(dataloader)
-        if (epoch + 1) % 10 == 0:
-            print(f"Epoch {epoch + 1}/{epochs}, Loss: {avg_loss:.4f}")
+    if epoch_sampler is not None:
+        for epoch in range(epochs):
+            paths = epoch_sampler.sample_epoch(epoch)
+            chunks = load_chunks_from_paths(paths)
+            if not chunks:
+                print(f"Epoch {epoch + 1}: no chunks >= 64 B, skipping.")
+                continue
+            print(
+                f"Epoch {epoch + 1}/{epochs}: {len(paths)} document(s), "
+                f"{len(chunks)} chunks (empirical={use_empirical})"
+            )
+            dataset = TransformPolicyDataset(chunks, use_empirical=use_empirical)
+            dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
+            if len(dataloader) == 0:
+                continue
+            total_loss = 0.0
+            for features, labels in dataloader:
+                optimizer.zero_grad()
+                outputs = model(features)
+                loss = criterion(outputs, labels)
+                loss.backward()
+                optimizer.step()
+                total_loss += loss.item()
+            avg_loss = total_loss / len(dataloader)
+            if (epoch + 1) % 10 == 0:
+                print(f"Epoch {epoch + 1}/{epochs}, Loss: {avg_loss:.4f}")
+    else:
+        print(f"Loading corpus from {corpus_dir} (flat scan)...")
+        chunks = load_corpus_files(corpus_dir, max_files=max_files)
+        print(f"Loaded {len(chunks)} data chunks")
+        print(f"Creating dataset (empirical={use_empirical})...")
+        dataset = TransformPolicyDataset(chunks, use_empirical=use_empirical)
+        dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
+        if len(dataloader) == 0:
+            print("No training batches; aborting.")
+            return
+        for epoch in range(epochs):
+            total_loss = 0.0
+            for features, labels in dataloader:
+                optimizer.zero_grad()
+                outputs = model(features)
+                loss = criterion(outputs, labels)
+                loss.backward()
+                optimizer.step()
+                total_loss += loss.item()
+            avg_loss = total_loss / len(dataloader)
+            if (epoch + 1) % 10 == 0:
+                print(f"Epoch {epoch + 1}/{epochs}, Loss: {avg_loss:.4f}")
 
     output_dir.mkdir(parents=True, exist_ok=True)
     model_path = output_dir / "learned_reorder.pt"
@@ -304,6 +397,12 @@ def train(
         "action_names": ACTION_NAMES,
         "epochs": epochs,
         "use_empirical": use_empirical,
+        "use_corpus_epoch_sampler": trained_with_epoch_sampler,
+        "min_per_type": min_per_type,
+        "epoch_sample_size": epoch_sample_size,
+        "sampler_seed": sampler_seed,
+        "document_scope": document_scope.value,
+        "max_files_flat_fallback": max_files,
     }
     metadata_path = output_dir / "learned_reorder_metadata.json"
     with open(metadata_path, "w") as f:
@@ -313,6 +412,7 @@ def train(
 
 def evaluate_model(model: nn.Module, test_chunks: list[bytes]) -> dict:
     from ml.features import features_to_vector
+
     model.eval()
     correct_predictions = 0
     total_original_entropy = 0.0
@@ -384,15 +484,52 @@ if __name__ == "__main__":
     )
     parser.add_argument("--hidden-dim", type=int, default=64, help="Hidden dimension")
     parser.add_argument(
-        "--max-files", type=int, default=100, help="Maximum files to load from corpus"
+        "--max-files",
+        type=int,
+        default=100,
+        help="Maximum files when --no-epoch-sampler",
     )
     parser.add_argument(
         "--heuristic",
         action="store_true",
         help="Use heuristic labels instead of empirical",
     )
+    parser.add_argument(
+        "--no-epoch-sampler",
+        action="store_true",
+        help="Disable CorpusEpochSampler; flat rglob with --max-files",
+    )
+    parser.add_argument(
+        "--min-per-type",
+        type=int,
+        default=2,
+        help="Minimum documents per BlockType per epoch (CorpusEpochSampler)",
+    )
+    parser.add_argument(
+        "--epoch-sample-size",
+        type=int,
+        default=None,
+        help="Max documents per epoch after min-per-type (default: all)",
+    )
+    parser.add_argument(
+        "--sampler-seed",
+        type=int,
+        default=None,
+        help="Base RNG seed for CorpusEpochSampler",
+    )
+    parser.add_argument(
+        "--document-scope",
+        choices=("top_level", "all_files"),
+        default="top_level",
+        help="Corpus discovery scope for CorpusEpochSampler",
+    )
 
     args = parser.parse_args()
+    scope = (
+        DocumentScope.ALL_FILES
+        if args.document_scope == "all_files"
+        else DocumentScope.TOP_LEVEL
+    )
 
     train(
         corpus_dir=args.corpus_dir,
@@ -403,4 +540,9 @@ if __name__ == "__main__":
         hidden_dim=args.hidden_dim,
         use_empirical=not args.heuristic,
         max_files=args.max_files,
+        use_corpus_epoch_sampler=not args.no_epoch_sampler,
+        min_per_type=args.min_per_type,
+        epoch_sample_size=args.epoch_sample_size,
+        sampler_seed=args.sampler_seed,
+        document_scope=scope,
     )

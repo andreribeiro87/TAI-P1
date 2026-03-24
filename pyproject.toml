@@ -1,3 +1,7 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
 [project]
 name = "nexus-compress-ml"
 version = "0.1.0"
@@ -6,9 +10,9 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "matplotlib>=3.9.0",
-    "maturin>=1.12.6",
+    "maturin[patchelf]>=1.12.6",
     "numpy>=2.4.3",
-    "polars>=1.39.3",
+    "pyarrow>=18.0.0",
     "scikit-learn>=1.8.0",
     "seaborn>=0.13.2",
     "torch>=2.4.0",
@@ -16,15 +20,19 @@ dependencies = [
     "typer>=0.12.0",
     "wandb>=0.25.1",
     "xgboost>=3.2.0",
+    "polars==1.37.1",
+    "polars-runtime-32",
+]
+
+[tool.uv.sources]
+polars-runtime-32 = [
+    { url = "https://github.com/harshil21/polars-runtime-32-ft/releases/download/v1.37.1/polars_runtime_32-1.37.1-cp314-cp314t-manylinux_2_31_aarch64.whl", marker = "platform_machine == 'aarch64'" },
+    { url = "https://github.com/harshil21/polars-runtime-32-ft/releases/download/v1.37.1/polars_runtime_32-1.37.1-cp314-cp314t-manylinux_2_31_x86_64.whl", marker = "platform_machine == 'x86_64'" },
+    { url = "https://github.com/harshil21/polars-runtime-32-ft/releases/download/v1.37.1/polars_runtime_32-1.37.1-cp314-cp314t-win_amd64.whl", marker = "platform_machine == 'AMD64'" },
 ]
 
 [dependency-groups]
-dev = [
-    "pyright>=1.1.408",
-    "ruff>=0.15.7",
-    "pytest>=8.0.0",
-    "ty>=0.0.24",
-]
+dev = ["pyright>=1.1.408", "ruff>=0.15.7", "pytest>=8.0.0", "ty>=0.0.24"]
 
 [project.scripts]
 nexus-ml = "ml.main:app"
@@ -32,6 +40,8 @@ nexus-ml = "ml.main:app"
 [tool.uv]
 package = true
 
+[tool.hatch.build.targets.wheel]
+packages = ["ml"]
 
 [tool.ruff]
 line-length = 100
