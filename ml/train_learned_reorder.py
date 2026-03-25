@@ -607,12 +607,23 @@ def train(
         f"Python GIL: {gil_note} (dataset parallel default: {_effective_dataset_parallel_mode(dataset_parallel)})"
     )
 
+    model_base_name = generate_model_name(
+        loss,
+        hidden_dim,
+        learning_rate,
+        epoch_sample_ratio,
+        loss_gamma,
+        loss_alpha,
+        loss_clip,
+        use_empirical,
+    )
+
     # Initialize W&B if requested
     use_wandb = wandb_project is not None and WANDB_AVAILABLE
     if use_wandb:
         wandb.init(
             project=wandb_project,
-            name=wandb_run_name,
+            name=wandb_run_name if wandb_run_name is not None else model_base_name,
             config={
                 "epochs": epochs,
                 "batch_size": batch_size,
@@ -791,16 +802,7 @@ def train(
     )
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
 
-    model_base_name = generate_model_name(
-        loss,
-        hidden_dim,
-        learning_rate,
-        epoch_sample_ratio,
-        loss_gamma,
-        loss_alpha,
-        loss_clip,
-        use_empirical,
-    )
+    
     print(f"Model name base: {model_base_name}")
 
     print(f"\n{'=' * 70}")
