@@ -7,4 +7,6 @@
 #SBATCH --error=MLP-compressor_%j.err
 #SBATCH --gres=gpu:1
 
+cd ml
+
 PYTHON_GIL=0 uv run main.py train-reorder -c ../train-data --document-scope top_level
