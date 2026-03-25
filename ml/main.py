@@ -93,9 +93,34 @@ def train_reorder(
         help="auto: threads if GIL disabled (e.g. 3.13t), else processes; or thread|process",
     ),
     io_workers: int | None = typer.Option(
-        None,
+        8,
         "--io-workers",
         help="Threads for reading corpus files into chunks (default: min(8, CPUs))",
+    ),
+    cache_dir: Path = typer.Option(
+        Path("./cache"),
+        "--cache-dir",
+        help="Directory for caching preprocessed chunks",
+    ),
+    val_ratio: float = typer.Option(
+        0.1,
+        "--val-ratio",
+        help="Validation set ratio (0-1)",
+    ),
+    wandb_project: str | None = typer.Option(
+        None,
+        "--wandb-project",
+        help="Weights & Biases project name (None to disable logging)",
+    ),
+    wandb_run_name: str | None = typer.Option(
+        None,
+        "--wandb-run-name",
+        help="Weights & Biases run name",
+    ),
+    log_interval: int = typer.Option(
+        1,
+        "--log-interval",
+        help="Log metrics every N epochs",
     ),
 ) -> None:
     """Train the transform policy MLP on corpus data using empirical evaluation."""
@@ -117,6 +142,11 @@ def train_reorder(
         dataset_workers=dataset_workers,
         dataset_parallel=dataset_parallel,
         io_workers=io_workers,
+        cache_dir=cache_dir,
+        val_ratio=val_ratio,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+        log_interval=log_interval,
     )
 
 
