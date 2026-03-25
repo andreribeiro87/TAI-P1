@@ -234,10 +234,12 @@ def _effective_dataset_parallel_mode(mode: str) -> str:
 
 def _default_parallel_workers(num_tasks: int) -> int:
     c = os.cpu_count() or 4
-    return max(1, min(32, c, max(1, num_tasks)))
+    return max(1, min(64, c, max(1, num_tasks)))
 
 
-def _policy_dataset_chunk_task(pair: tuple[bytes, bool]) -> tuple[np.ndarray, np.ndarray]:
+def _policy_dataset_chunk_task(
+    pair: tuple[bytes, bool],
+) -> tuple[np.ndarray, np.ndarray]:
     chunk, do_empirical = pair
     vec = np.asarray(features_to_vector(extract_features(chunk)), dtype=np.float32)
     if do_empirical:
@@ -267,10 +269,14 @@ def _parallel_map_policy_rows(
         backend = _effective_dataset_parallel_mode(parallel_mode)
         if backend == "thread":
             with ThreadPoolExecutor(max_workers=nw) as ex:
-                rows = list(ex.map(_policy_dataset_chunk_task, pairs, chunksize=chunksize))
+                rows = list(
+                    ex.map(_policy_dataset_chunk_task, pairs, chunksize=chunksize)
+                )
         else:
             with ProcessPoolExecutor(max_workers=nw) as ex:
-                rows = list(ex.map(_policy_dataset_chunk_task, pairs, chunksize=chunksize))
+                rows = list(
+                    ex.map(_policy_dataset_chunk_task, pairs, chunksize=chunksize)
+                )
     feats = np.stack([r[0] for r in rows], axis=0)
     labs = np.stack([r[1] for r in rows], axis=0)
     return feats, labs
@@ -438,7 +444,9 @@ def train(
     if dev.type == "cuda" and torch.cuda.is_available():
         print(f"  CUDA: {torch.cuda.get_device_name(0)}")
     gil_note = "disabled" if not _gil_enabled() else "enabled"
-    print(f"Python GIL: {gil_note} (dataset parallel default: {_effective_dataset_parallel_mode(dataset_parallel)})")
+    print(
+        f"Python GIL: {gil_note} (dataset parallel default: {_effective_dataset_parallel_mode(dataset_parallel)})"
+    )
 
     epoch_sampler: CorpusEpochSampler | None = None
     trained_with_epoch_sampler = False
@@ -512,7 +520,9 @@ def train(
                 print(f"Epoch {epoch + 1}/{epochs}, Loss: {avg_loss:.4f}")
     else:
         print(f"Loading corpus from {corpus_dir} (flat scan)...")
-        chunks = load_corpus_files(corpus_dir, max_files=max_files, io_workers=io_workers)
+        chunks = load_corpus_files(
+            corpus_dir, max_files=max_files, io_workers=io_workers
+        )
         print(f"Loaded {len(chunks)} data chunks")
         print(f"Creating dataset (empirical={use_empirical})...")
         dataset = TransformPolicyDataset(
