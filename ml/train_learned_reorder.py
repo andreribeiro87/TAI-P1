@@ -102,6 +102,30 @@ def _generate_valid_chains(max_length: int = 4) -> list[tuple[int, ...]]:
 VALID_CHAINS = _generate_valid_chains(max_length=4)
 
 
+def generate_model_name(
+    loss: str,
+    hidden_dim: int,
+    learning_rate: float,
+    epoch_sample_ratio: float,
+    loss_gamma: float,
+    loss_alpha: float,
+    loss_clip: float,
+    use_empirical: bool,
+) -> str:
+    parts = [
+        "reorder",
+        f"loss-{loss}",
+        f"hdim-{hidden_dim}",
+        f"lr-{learning_rate:g}".replace(".", "p"),
+        f"esr-{epoch_sample_ratio}".replace(".", "p"),
+        f"gamma-{loss_gamma}".replace(".", "p"),
+        f"alpha-{loss_alpha}".replace(".", "p"),
+        f"clip-{loss_clip}".replace(".", "p"),
+        "empirical" if use_empirical else "heuristic",
+    ]
+    return "_".join(parts)
+
+
 def compute_entropy(data: bytes) -> float:
     if not RUST_BINDINGS_AVAILABLE:
         if len(data) == 0:
@@ -564,6 +588,8 @@ def train(
         loss_alpha: Alpha parameter for Focal loss (positive/negative balance). Default 0.25.
         loss_clip: Clip threshold for ASL negative samples. Default 0.05.
     """
+    output_dir = output_dir / "reorder"
+    output_dir.mkdir(parents=True, exist_ok=True)
     if use_empirical and not RUST_BINDINGS_AVAILABLE:
         print("Error: Empirical training requires tai_p1_py. Install it first:")
         print("  cd tai-p1-py && PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 maturin develop --release")
@@ -765,6 +791,18 @@ def train(
     )
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
 
+    model_base_name = generate_model_name(
+        loss,
+        hidden_dim,
+        learning_rate,
+        epoch_sample_ratio,
+        loss_gamma,
+        loss_alpha,
+        loss_clip,
+        use_empirical,
+    )
+    print(f"Model name base: {model_base_name}")
+
     print(f"\n{'=' * 70}")
     print("STARTING TRAINING")
     print(f"{'=' * 70}")
@@ -860,7 +898,7 @@ def train(
         # Save best model
         if val_loss < best_val_loss:
             best_val_loss = val_loss
-            best_model_path = output_dir / "learned_reorder_best.pt"
+            best_model_path = output_dir / f"{model_base_name}_best.pt"
             torch.save(
                 {k: v.detach().cpu() for k, v in model.state_dict().items()},
                 best_model_path,
@@ -871,7 +909,7 @@ def train(
 
     # Save final model
     output_dir.mkdir(parents=True, exist_ok=True)
-    model_path = output_dir / "learned_reorder.pt"
+    model_path = output_dir / f"{model_base_name}.pt"
     torch.save({k: v.detach().cpu() for k, v in model.state_dict().items()}, model_path)
     print(f"Model saved to {model_path}")
 
@@ -883,7 +921,7 @@ def train(
         "layer2_bias": model.layer2.bias.detach().cpu().numpy(),
     }
 
-    weights_path = output_dir / "learned_reorder_weights.npz"
+    weights_path = output_dir / f"{model_base_name}_weights.npz"
     np.savez(weights_path, **weights)
     print(f"Weights saved to {weights_path}")
 
