@@ -1,5 +1,6 @@
 #!/bin/bash
 #SBATCH --partition=gpuPartition
+#SBATCH --nodelist=atari
 #SBATCH --cpus-per-task=30
 #SBATCH --threads-per-core=2
 #SBATCH --job-name=MLP-compressor
