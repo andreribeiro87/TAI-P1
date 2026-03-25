@@ -32,6 +32,7 @@ from tqdm import tqdm
 
 from ml.chunk_cache import ChunkCache
 from ml.features import extract_features, features_to_vector
+from ml.losses import get_loss
 from ml.models import LearnedReorderMLP
 from ml.sampler import (
     SKIP_TRAINING_ARTIFACT_SUFFIXES,
@@ -53,9 +54,7 @@ try:
     RUST_BINDINGS_AVAILABLE = True
 except ImportError:
     RUST_BINDINGS_AVAILABLE = False
-    print(
-        "Warning: tai_p1_py not found. Install with: cd tai-p1-py && maturin develop --release"
-    )
+    print("Warning: tai_p1_py not found. Install with: cd tai-p1-py && maturin develop --release")
 
 
 TRANSFORM_ACTIONS = {
@@ -316,11 +315,7 @@ class TransformPolicyDataset(Dataset):
         desc: str = "Building dataset",
     ):
         do_empirical = bool(use_empirical and RUST_BINDINGS_AVAILABLE)
-        nw = (
-            num_workers
-            if num_workers is not None
-            else _default_parallel_workers(len(data_chunks))
-        )
+        nw = num_workers if num_workers is not None else _default_parallel_workers(len(data_chunks))
         print(
             f"  Building policy dataset: {len(data_chunks)} chunks, "
             f"workers={max(1, min(nw, len(data_chunks)))}, "
@@ -336,9 +331,7 @@ class TransformPolicyDataset(Dataset):
     def __len__(self) -> int:
         return len(self.features)
 
-    def __getitem__(
-        self, idx: int
-    ) -> tuple[torch.Tensor, torch.Tensor]:  # ty:ignore[invalid-method-override]
+    def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:  # ty:ignore[invalid-method-override]
         return self.features[idx], self.labels[idx]
 
 
@@ -395,9 +388,7 @@ def load_chunks_from_paths(
         return chunks
     chunks = []
     with ThreadPoolExecutor(max_workers=iw) as ex:
-        for part in tqdm(
-            ex.map(read_one, files), total=len(files), desc=desc, unit="file"
-        ):
+        for part in tqdm(ex.map(read_one, files), total=len(files), desc=desc, unit="file"):
             chunks.extend(part)
     return chunks
 
@@ -497,7 +488,7 @@ def evaluate_model_on_data(
             preds = (outputs > 0.5).float()
             correct = ((preds == batch_labels).all(dim=1)).sum().item()
             total_correct += correct
-            total_samples += (end - start)
+            total_samples += end - start
 
     avg_loss = total_loss / total_samples if total_samples > 0 else 0
     accuracy = total_correct / total_samples if total_samples > 0 else 0
@@ -534,6 +525,11 @@ def train(
     log_interval: int = 1,
     max_docs: int | None = None,
     max_chunks: int | None = None,
+    epoch_sample_ratio: float = 0.7,
+    loss: str = "focal",
+    loss_gamma: float = 2.0,
+    loss_alpha: float = 0.25,
+    loss_clip: float = 0.05,
 ) -> None:
     """Train the transform policy MLP with caching and logging.
 
@@ -562,12 +558,15 @@ def train(
         log_interval: Log metrics every N epochs
         max_docs: Maximum number of documents to use (None = all). Applied after sampling.
         max_chunks: Maximum number of chunks to use for training (None = all). Applied after loading.
+        epoch_sample_ratio: Fraction of cached training data to sample each epoch (0-1). Default 0.7.
+        loss: Loss function to use. Options: 'bce', 'focal', 'asl', 'weighted_bce', 'dr', 'soft_focal'. Default 'focal'.
+        loss_gamma: Gamma parameter for Focal/ASL losses (focusing strength). Default 2.0.
+        loss_alpha: Alpha parameter for Focal loss (positive/negative balance). Default 0.25.
+        loss_clip: Clip threshold for ASL negative samples. Default 0.05.
     """
     if use_empirical and not RUST_BINDINGS_AVAILABLE:
         print("Error: Empirical training requires tai_p1_py. Install it first:")
-        print(
-            "  cd tai-p1-py && PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 maturin develop --release"
-        )
+        print("  cd tai-p1-py && PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 maturin develop --release")
         return
 
     if dataset_workers is not None and dataset_workers <= 0:
@@ -603,9 +602,7 @@ def train(
 
     # Initialize cache
     cache = ChunkCache(cache_dir=cache_dir)
-    cache_exists = cache.exists(
-        corpus_dir, 4096, use_empirical, SKIP_TRAINING_ARTIFACT_SUFFIXES
-    )
+    cache_exists = cache.exists(corpus_dir, 4096, use_empirical, SKIP_TRAINING_ARTIFACT_SUFFIXES)
 
     train_features: np.ndarray | None = None
     train_labels: np.ndarray | None = None
@@ -760,28 +757,56 @@ def train(
     # Initialize model
     model = LearnedReorderMLP(input_dim=32, hidden_dim=hidden_dim, num_actions=8)
     model.to(dev)
-    criterion = nn.BCELoss()
+    criterion = get_loss(
+        loss,
+        gamma=loss_gamma,
+        alpha=loss_alpha,
+        clip=loss_clip,
+    )
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
 
     print(f"\n{'=' * 70}")
     print("STARTING TRAINING")
     print(f"{'=' * 70}")
     print(f"Model: LearnedReorderMLP ({sum(p.numel() for p in model.parameters())} params)")
+    print(f"Loss: {loss} (gamma={loss_gamma}, alpha={loss_alpha}, clip={loss_clip})")
     print(f"Train batches: {len(train_loader)}, Val batches: {len(val_loader)}")
 
     best_val_loss = float("inf")
     training_start_time = time.time()
 
-    # Training loop with progress bar
+    epoch_rng = np.random.RandomState(sampler_seed if sampler_seed is not None else 42)
+    n_train = len(train_features)
+
+    # Training loop with per-epoch sampling
     for epoch in range(epochs):
         epoch_start = time.time()
+
+        # Sample a fresh subset of training data each epoch
+        perm = epoch_rng.permutation(n_train)
+        sample_size = max(1, int(n_train * epoch_sample_ratio))
+        sampled_idx = perm[:sample_size]
+        epoch_features = train_features[sampled_idx]
+        epoch_labels = train_labels[sampled_idx]
+
+        epoch_dataset = TensorDataset(
+            torch.tensor(epoch_features, dtype=torch.float32),
+            torch.tensor(epoch_labels, dtype=torch.float32),
+        )
+        epoch_loader = DataLoader(
+            epoch_dataset,
+            batch_size=batch_size,
+            shuffle=True,
+            num_workers=0,
+            pin_memory=dev.type == "cuda",
+        )
+
         model.train()
         train_loss = 0.0
 
-        # Training with progress bar
         pbar = tqdm(
-            train_loader,
-            desc=f"Epoch {epoch + 1}/{epochs}",
+            epoch_loader,
+            desc=f"Epoch {epoch + 1}/{epochs} ({sample_size} samples)",
             unit="batch",
             leave=False,
         )
@@ -791,14 +816,14 @@ def train(
 
             optimizer.zero_grad()
             outputs = model(features)
-            loss = criterion(outputs, labels)
-            loss.backward()
+            loss_val = criterion(outputs, labels)
+            loss_val.backward()
             optimizer.step()
 
-            train_loss += loss.item()
-            pbar.set_postfix({"loss": f"{loss.item():.4f}"})
+            train_loss += loss_val.item()
+            pbar.set_postfix({"loss": f"{loss_val.item():.4f}"})
 
-        avg_train_loss = train_loss / len(train_loader)
+        avg_train_loss = train_loss / len(epoch_loader)
 
         # Validation
         val_metrics = evaluate_model_on_data(
@@ -920,9 +945,9 @@ def evaluate_model(model: nn.Module, test_chunks: list[bytes]) -> dict:
     with torch.no_grad():
         for chunk in tqdm(test_chunks, desc="Evaluating", unit="chunk"):
             features = extract_features(chunk)
-            feature_vec = torch.tensor(
-                features_to_vector(features), dtype=torch.float32
-            ).unsqueeze(0)
+            feature_vec = torch.tensor(features_to_vector(features), dtype=torch.float32).unsqueeze(
+                0
+            )
 
             probs = model(feature_vec).squeeze()
             predicted_actions = (probs > 0.5).nonzero(as_tuple=True)[0].tolist()
@@ -932,9 +957,7 @@ def evaluate_model(model: nn.Module, test_chunks: list[bytes]) -> dict:
 
             if predicted_actions:
                 try:
-                    predicted_entropy = evaluate_transform_chain(
-                        chunk, tuple(predicted_actions)
-                    )
+                    predicted_entropy = evaluate_transform_chain(chunk, tuple(predicted_actions))
                 except Exception:
                     predicted_entropy = original_entropy
             else:
@@ -967,19 +990,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Train transform policy MLP with empirical evaluation"
     )
-    parser.add_argument(
-        "--corpus-dir", type=Path, required=True, help="Path to corpus directory"
-    )
+    parser.add_argument("--corpus-dir", type=Path, required=True, help="Path to corpus directory")
     parser.add_argument(
         "--output-dir", type=Path, default=Path("./weights"), help="Output directory"
     )
-    parser.add_argument(
-        "--epochs", type=int, default=100, help="Number of training epochs"
-    )
+    parser.add_argument("--epochs", type=int, default=100, help="Number of training epochs")
     parser.add_argument("--batch-size", type=int, default=64, help="Batch size")
-    parser.add_argument(
-        "--learning-rate", type=float, default=1e-3, help="Learning rate"
-    )
+    parser.add_argument("--learning-rate", type=float, default=1e-3, help="Learning rate")
     parser.add_argument("--hidden-dim", type=int, default=64, help="Hidden dimension")
     parser.add_argument(
         "--max-files",
@@ -1085,12 +1102,41 @@ if __name__ == "__main__":
         default=None,
         help="Maximum number of chunks to use for training",
     )
+    parser.add_argument(
+        "--epoch-sample-ratio",
+        type=float,
+        default=0.7,
+        help="Fraction of cached training data to sample each epoch (0-1). Default 0.7.",
+    )
+    parser.add_argument(
+        "--loss",
+        type=str,
+        default="focal",
+        choices=["bce", "focal", "asl", "weighted_bce", "dr", "soft_focal"],
+        help="Loss function: bce, focal (default), asl, weighted_bce, dr, soft_focal",
+    )
+    parser.add_argument(
+        "--loss-gamma",
+        type=float,
+        default=2.0,
+        help="Gamma parameter for Focal/ASL losses. Default 2.0.",
+    )
+    parser.add_argument(
+        "--loss-alpha",
+        type=float,
+        default=0.25,
+        help="Alpha parameter for Focal loss. Default 0.25.",
+    )
+    parser.add_argument(
+        "--loss-clip",
+        type=float,
+        default=0.05,
+        help="Clip threshold for ASL negative samples. Default 0.05.",
+    )
 
     args = parser.parse_args()
     scope = (
-        DocumentScope.ALL_FILES
-        if args.document_scope == "all_files"
-        else DocumentScope.TOP_LEVEL
+        DocumentScope.ALL_FILES if args.document_scope == "all_files" else DocumentScope.TOP_LEVEL
     )
 
     train(
@@ -1118,4 +1164,9 @@ if __name__ == "__main__":
         log_interval=args.log_interval,
         max_docs=args.max_docs,
         max_chunks=args.max_chunks,
+        epoch_sample_ratio=args.epoch_sample_ratio,
+        loss=args.loss,
+        loss_gamma=args.loss_gamma,
+        loss_alpha=args.loss_alpha,
+        loss_clip=args.loss_clip,
     )

@@ -38,9 +38,7 @@ app = typer.Typer(help="NEXUS-COMPRESS ML Training Infrastructure")
 
 @app.command()
 def train_reorder(
-    corpus_dir: Path = typer.Option(
-        ..., "--corpus-dir", "-c", help="Directory with corpus files"
-    ),
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
     output_dir: Path = typer.Option(
         Path("./weights"), "--output-dir", "-o", help="Output directory"
     ),
@@ -48,8 +46,12 @@ def train_reorder(
     batch_size: int = typer.Option(64, "--batch-size", "-b", help="Batch size"),
     hidden_dim: int = typer.Option(64, "--hidden-dim", help="Hidden layer dimension"),
     learning_rate: float = typer.Option(0.001, "--lr", help="Learning rate"),
-    max_files: int = typer.Option(100, "--max-files", "-m", help="Maximum files when not using epoch sampler"),
-    heuristic: bool = typer.Option(False, "--heuristic", help="Use heuristic labels instead of empirical"),
+    max_files: int = typer.Option(
+        100, "--max-files", "-m", help="Maximum files when not using epoch sampler"
+    ),
+    heuristic: bool = typer.Option(
+        False, "--heuristic", help="Use heuristic labels instead of empirical"
+    ),
     no_epoch_sampler: bool = typer.Option(
         False,
         "--no-epoch-sampler",
@@ -133,6 +135,31 @@ def train_reorder(
         "--max-chunks",
         help="Maximum number of chunks to use for training",
     ),
+    epoch_sample_ratio: float = typer.Option(
+        0.7,
+        "--epoch-sample-ratio",
+        help="Fraction of cached training data to sample each epoch (0-1). Default 0.7.",
+    ),
+    loss: str = typer.Option(
+        "focal",
+        "--loss",
+        help="Loss function: bce, focal (default), asl, weighted_bce, dr, soft_focal",
+    ),
+    loss_gamma: float = typer.Option(
+        2.0,
+        "--loss-gamma",
+        help="Gamma parameter for Focal/ASL losses. Default 2.0.",
+    ),
+    loss_alpha: float = typer.Option(
+        0.25,
+        "--loss-alpha",
+        help="Alpha parameter for Focal loss. Default 0.25.",
+    ),
+    loss_clip: float = typer.Option(
+        0.05,
+        "--loss-clip",
+        help="Clip threshold for ASL negative samples. Default 0.05.",
+    ),
 ) -> None:
     """Train the transform policy MLP on corpus data using empirical evaluation."""
     train_reorder_model(
@@ -160,34 +187,29 @@ def train_reorder(
         log_interval=log_interval,
         max_docs=max_docs,
         max_chunks=max_chunks,
+        epoch_sample_ratio=epoch_sample_ratio,
+        loss=loss,
+        loss_gamma=loss_gamma,
+        loss_alpha=loss_alpha,
+        loss_clip=loss_clip,
     )
-
-
 
 
 @app.command()
 def train_bpe(
-    corpus_dir: Path = typer.Option(
-        ..., "--corpus-dir", "-c", help="Directory with corpus files"
-    ),
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
     output_file: Path = typer.Option(
         Path("./weights/bpe_merges.bin"), "--output", "-o", help="Output file"
     ),
-    num_merges: int = typer.Option(
-        256, "--num-merges", "-n", help="Maximum merge operations"
-    ),
-    min_freq: int = typer.Option(
-        3, "--min-freq", "-m", help="Minimum frequency for merge"
-    ),
+    num_merges: int = typer.Option(256, "--num-merges", "-n", help="Maximum merge operations"),
+    min_freq: int = typer.Option(3, "--min-freq", "-m", help="Minimum frequency for merge"),
 ) -> None:
     """Train BPE merge tables on corpus."""
     from collections import Counter
 
     corpus_files = sorted(corpus_dir.rglob("*"))
     corpus_files = [
-        f
-        for f in corpus_files
-        if corpus_file_is_candidate(f, SKIP_TRAINING_ARTIFACT_SUFFIXES)
+        f for f in corpus_files if corpus_file_is_candidate(f, SKIP_TRAINING_ARTIFACT_SUFFIXES)
     ]
 
     if not corpus_files:
@@ -213,9 +235,7 @@ def train_bpe(
     typer.echo(f"Saved to {output_file}")
 
 
-def _train_bpe_merges(
-    data: bytes, num_merges: int, min_freq: int
-) -> list[tuple[int, int]]:
+def _train_bpe_merges(data: bytes, num_merges: int, min_freq: int) -> list[tuple[int, int]]:
     """Train BPE merges on byte data."""
     from collections import Counter
 
@@ -242,11 +262,7 @@ def _train_bpe_merges(
             new_word = []
             i = 0
             while i < len(word):
-                if (
-                    i < len(word) - 1
-                    and word[i] == best_pair[0]
-                    and word[i + 1] == best_pair[1]
-                ):
+                if i < len(word) - 1 and word[i] == best_pair[0] and word[i + 1] == best_pair[1]:
                     new_word.append(next_token)
                     i += 2
                 else:
@@ -292,9 +308,7 @@ def _serialize_merges(merges: list[tuple[int, int]]) -> bytes:
 
 @app.command()
 def export(
-    input_file: Path = typer.Option(
-        ..., "--input", "-i", help="PyTorch checkpoint file"
-    ),
+    input_file: Path = typer.Option(..., "--input", "-i", help="PyTorch checkpoint file"),
     output_dir: Path = typer.Option(
         Path("./weights"), "--output-dir", "-o", help="Output directory"
     ),
@@ -332,9 +346,7 @@ def export(
 
 @app.command()
 def evaluate(
-    compressed_file: Path = typer.Option(
-        ..., "--compressed", "-c", help="Compressed file"
-    ),
+    compressed_file: Path = typer.Option(..., "--compressed", "-c", help="Compressed file"),
     original_file: Path = typer.Option(..., "--original", "-o", help="Original file"),
 ) -> None:
     """Evaluate compression performance metrics."""
@@ -357,13 +369,9 @@ def evaluate(
 
 @app.command()
 def inference(
-    model_path: Path = typer.Option(
-        ..., "--model", "-m", help="Path to trained model (.pt file)"
-    ),
+    model_path: Path = typer.Option(..., "--model", "-m", help="Path to trained model (.pt file)"),
     files: list[Path] = typer.Argument(..., help="Files to run inference on"),
-    chunk_size: int = typer.Option(
-        4096, "--chunk-size", "-c", help="Chunk size for processing"
-    ),
+    chunk_size: int = typer.Option(4096, "--chunk-size", "-c", help="Chunk size for processing"),
 ) -> None:
     """Run inference on files and output predictions with confidences."""
     import torch.nn.functional as F
@@ -457,7 +465,9 @@ def inference(
         typer.echo()
 
         # Header
-        header = f"{'Chunk':>6} | {'Entropy':>8} | {'Text%':>6} | {'Type':>12} | Transform Predictions"
+        header = (
+            f"{'Chunk':>6} | {'Entropy':>8} | {'Text%':>6} | {'Type':>12} | Transform Predictions"
+        )
         typer.echo(header)
         typer.echo("─" * len(header))
 
@@ -474,7 +484,7 @@ def inference(
             typer.echo(
                 f"{result['chunk']:>6} | "
                 f"{result['entropy']:>8.2f} | "
-                f"{result['text_ratio']*100:>5.1f}% | "
+                f"{result['text_ratio'] * 100:>5.1f}% | "
                 f"{result['block_type']:>12} | "
                 f"{pred_str if pred_str else '(none)'}"
             )
