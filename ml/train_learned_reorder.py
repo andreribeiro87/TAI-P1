@@ -532,6 +532,8 @@ def train(
     wandb_project: str | None = None,
     wandb_run_name: str | None = None,
     log_interval: int = 1,
+    max_docs: int | None = None,
+    max_chunks: int | None = None,
 ) -> None:
     """Train the transform policy MLP with caching and logging.
 
@@ -558,6 +560,8 @@ def train(
         wandb_project: W&B project name (None to disable)
         wandb_run_name: W&B run name
         log_interval: Log metrics every N epochs
+        max_docs: Maximum number of documents to use (None = all). Applied after sampling.
+        max_chunks: Maximum number of chunks to use for training (None = all). Applied after loading.
     """
     if use_empirical and not RUST_BINDINGS_AVAILABLE:
         print("Error: Empirical training requires tai_p1_py. Install it first:")
@@ -641,6 +645,14 @@ def train(
             chunks, all_features, all_labels = cache.get_data()
             print(f"  Loaded {len(chunks)} chunks from cache")
 
+            # Apply max_chunks limit if specified (for cache, we subsample the loaded data)
+            if max_chunks is not None and len(chunks) > max_chunks:
+                print(f"  Limiting to {max_chunks} chunks (from {len(chunks)})")
+                indices = np.random.RandomState(42).permutation(len(chunks))[:max_chunks]
+                chunks = [chunks[i] for i in indices]
+                all_features = all_features[indices]
+                all_labels = all_labels[indices]
+
             # Split into train/val
             train_features, train_labels, val_features, val_labels = split_train_val(
                 all_features, all_labels, val_ratio=val_ratio
@@ -656,19 +668,33 @@ def train(
         if epoch_sampler is not None:
             # Sample first epoch to build cache
             paths = epoch_sampler.sample_epoch(0)
-            print(f"\nSampling epoch 0: {len(paths)} documents")
+            # Apply max_docs limit if specified
+            if max_docs is not None and len(paths) > max_docs:
+                paths = paths[:max_docs]
+                print(f"\nSampling epoch 0: {len(paths)} documents (limited to {max_docs})")
+            else:
+                print(f"\nSampling epoch 0: {len(paths)} documents")
             chunks = load_chunks_from_paths(
                 paths, io_workers=io_workers, desc="Loading chunks (epoch 0)"
             )
         else:
             print(f"Loading corpus from {corpus_dir} (flat scan)...")
+            # For flat scan, max_docs controls how many files to process
+            effective_max_files = max_docs if max_docs is not None else max_files
             chunks = load_corpus_files(
-                corpus_dir, max_files=max_files, io_workers=io_workers
+                corpus_dir, max_files=effective_max_files, io_workers=io_workers
             )
 
         if not chunks:
             print("Error: No chunks loaded. Check corpus directory.")
             return
+
+        # Apply max_chunks limit if specified (before expensive label computation)
+        if max_chunks is not None and len(chunks) > max_chunks:
+            print(f"\nLimiting to {max_chunks} chunks (from {len(chunks)})")
+            rng = np.random.RandomState(42)
+            selected_indices = rng.permutation(len(chunks))[:max_chunks]
+            chunks = [chunks[i] for i in selected_indices]
 
         print(f"\nTotal chunks: {len(chunks)}")
         print(f"Creating dataset with empirical={use_empirical}...")
@@ -1047,6 +1073,18 @@ if __name__ == "__main__":
         default=1,
         help="Log metrics every N epochs",
     )
+    parser.add_argument(
+        "--max-docs",
+        type=int,
+        default=None,
+        help="Maximum number of documents to use (limits dataset size)",
+    )
+    parser.add_argument(
+        "--max-chunks",
+        type=int,
+        default=None,
+        help="Maximum number of chunks to use for training",
+    )
 
     args = parser.parse_args()
     scope = (
@@ -1078,4 +1116,6 @@ if __name__ == "__main__":
         wandb_project=args.wandb_project,
         wandb_run_name=args.wandb_run_name,
         log_interval=args.log_interval,
+        max_docs=args.max_docs,
+        max_chunks=args.max_chunks,
     )

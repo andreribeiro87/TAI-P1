@@ -122,6 +122,17 @@ def train_reorder(
         "--log-interval",
         help="Log metrics every N epochs",
     ),
+    max_docs: int | None = typer.Option(
+        None,
+        "--max-docs",
+        "-n",
+        help="Maximum number of documents to use (limits dataset size)",
+    ),
+    max_chunks: int | None = typer.Option(
+        None,
+        "--max-chunks",
+        help="Maximum number of chunks to use for training",
+    ),
 ) -> None:
     """Train the transform policy MLP on corpus data using empirical evaluation."""
     train_reorder_model(
@@ -147,6 +158,8 @@ def train_reorder(
         wandb_project=wandb_project,
         wandb_run_name=wandb_run_name,
         log_interval=log_interval,
+        max_docs=max_docs,
+        max_chunks=max_chunks,
     )
 
 
