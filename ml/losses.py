@@ -356,9 +356,21 @@ LOSS_REGISTRY = {
     "soft_focal": SoftFocalLoss,
 }
 
+LOSS_PARAMETERS = {
+    "bce": [],
+    "focal": ["gamma", "alpha"],
+    "asl": ["gamma", "clip"],
+    "weighted_bce": [],
+    "dr": [],
+    "soft_focal": ["gamma"],
+}
+
 
 def get_loss(
     name: str,
+    gamma: float = 2.0,
+    alpha: float = 0.25,
+    clip: float = 0.05,
     **kwargs,
 ) -> nn.Module:
     """Factory function to get a loss function by name.
@@ -371,7 +383,10 @@ def get_loss(
             - 'weighted_bce': Weighted BCE with class-aware weights
             - 'dr': Distributionally Robust Loss
             - 'soft_focal': Soft Focal Loss with label smoothing
-        **kwargs: Additional arguments passed to the loss constructor.
+        gamma: Focusing parameter for Focal/ASL/SoftFocal losses.
+        alpha: Balance parameter for Focal loss.
+        clip: Clip threshold for ASL negative samples.
+        **kwargs: Additional arguments (e.g., reduction).
 
     Returns:
         An initialized loss function module.
@@ -383,4 +398,20 @@ def get_loss(
     if name not in LOSS_REGISTRY:
         available = ", ".join(LOSS_REGISTRY.keys())
         raise ValueError(f"Unknown loss: {name}. Available losses: {available}")
-    return LOSS_REGISTRY[name](**kwargs)
+
+    params = LOSS_PARAMETERS[name]
+    loss_kwargs = {}
+
+    if "gamma" in params:
+        loss_kwargs["gamma"] = gamma
+    if "alpha" in params:
+        loss_kwargs["alpha"] = alpha
+    if "clip" in params:
+        loss_kwargs["clip"] = clip
+
+    if "reduction" in kwargs:
+        loss_kwargs["reduction"] = kwargs["reduction"]
+    elif name == "weighted_bce":
+        loss_kwargs["reduction"] = kwargs.get("reduction", "mean")
+
+    return LOSS_REGISTRY[name](**loss_kwargs)
