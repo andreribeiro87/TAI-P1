@@ -5,8 +5,9 @@ used in the compression system.
 
 Available commands:
 - train-reorder: Train transform policy MLP
-- train-bpe: Train BPE merge tables
+- train-xgb: Train XGBoost meta-selector
 - train-maml: Train MAML meta-learning
+- train-bpe: Train BPE merge tables
 - export: Export weights to Rust format
 - evaluate: Evaluate compression performance
 - eda: Exploratory data analysis on training corpus
@@ -29,6 +30,8 @@ from ml.sampler import (
     corpus_file_is_candidate,
 )
 from ml.train_learned_reorder import train as train_reorder_model
+from ml.train_xgboost import train_xgboost_meta_selector
+from ml.maml import train_maml_for_compression, MAMLConfig
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -528,6 +531,89 @@ def inference(
         typer.echo("\n" + "=" * 70)
     typer.echo("INFERENCE COMPLETE")
     typer.echo("=" * 70)
+
+
+@app.command()
+def train_xgb(
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
+    n_estimators: int = typer.Option(200, "--n-estimators", help="Number of boosting rounds"),
+    max_depth: int = typer.Option(6, "--max-depth", help="Maximum tree depth"),
+    learning_rate: float = typer.Option(0.1, "--lr", help="Learning rate"),
+    sample_rate: float = typer.Option(
+        0.1, "--sample-rate", help="Sampling rate for training examples"
+    ),
+    max_files: int = typer.Option(100, "--max-files", help="Maximum number of corpus files"),
+    io_workers: int | None = typer.Option(None, "--io-workers", help="Parallel workers for I/O"),
+    parallel_mode: str = typer.Option("auto", "--parallel-mode", help="auto, thread, or process"),
+    cache_dir: Path = typer.Option(Path("./cache"), "--cache-dir", help="Directory for caching"),
+    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
+    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
+) -> None:
+    """Train XGBoost meta-selector for model confidence weighting."""
+    train_xgboost_meta_selector(
+        corpus_dir=corpus_dir,
+        output_dir=output_dir,
+        n_estimators=n_estimators,
+        max_depth=max_depth,
+        learning_rate=learning_rate,
+        sample_rate=sample_rate,
+        max_files=max_files,
+        io_workers=io_workers,
+        parallel_mode=parallel_mode,
+        cache_dir=cache_dir,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+    )
+
+
+@app.command()
+def train_maml(
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
+    inner_lr: float = typer.Option(1e-3, "--inner-lr", help="Inner loop learning rate"),
+    outer_lr: float = typer.Option(1e-4, "--outer-lr", help="Outer loop learning rate"),
+    inner_steps: int = typer.Option(5, "--inner-steps", help="Number of inner loop steps"),
+    meta_batch_size: int = typer.Option(4, "--meta-batch-size", help="Meta batch size"),
+    num_epochs: int = typer.Option(100, "--epochs", help="Number of meta-training epochs"),
+    io_workers: int | None = typer.Option(None, "--io-workers", help="Parallel workers for I/O"),
+    parallel_mode: str = typer.Option("auto", "--parallel-mode", help="auto, thread, or process"),
+    log_interval: int = typer.Option(10, "--log-interval", help="Log every N epochs"),
+    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
+    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
+) -> None:
+    """Train MAML for fast cold-start adaptation."""
+    from ml.models import GatedMLPMixer, NeuralAPM, RWKVTiny
+
+    models = {
+        "gated_mixer": GatedMLPMixer(num_models=14, hidden_dim=64),
+        "neural_apm": NeuralAPM(input_dim=8, hidden_dim=16),
+        "rwkv": RWKVTiny(vocab_size=256, d_model=128, num_layers=2),
+    }
+
+    config = MAMLConfig(
+        inner_lr=inner_lr,
+        outer_lr=outer_lr,
+        inner_steps=inner_steps,
+        meta_batch_size=meta_batch_size,
+        num_epochs=num_epochs,
+    )
+
+    train_maml_for_compression(
+        models=models,
+        corpus_dir=corpus_dir,
+        output_dir=output_dir,
+        maml_config=config,
+        io_workers=io_workers,
+        parallel_mode=parallel_mode,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+        log_interval=log_interval,
+    )
 
 
 @app.command()

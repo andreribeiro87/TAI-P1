@@ -359,7 +359,7 @@ LOSS_REGISTRY = {
 LOSS_PARAMETERS = {
     "bce": [],
     "focal": ["gamma", "alpha"],
-    "asl": ["gamma", "clip"],
+    "asl": ["gamma_pos", "gamma_neg", "clip"],
     "weighted_bce": [],
     "dr": [],
     "soft_focal": ["gamma"],
@@ -404,6 +404,10 @@ def get_loss(
 
     if "gamma" in params:
         loss_kwargs["gamma"] = gamma
+    if "gamma_pos" in params:
+        loss_kwargs["gamma_pos"] = gamma
+    if "gamma_neg" in params:
+        loss_kwargs["gamma_neg"] = 4.0
     if "alpha" in params:
         loss_kwargs["alpha"] = alpha
     if "clip" in params:
