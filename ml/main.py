@@ -76,6 +76,27 @@ def train_reorder(
         case_sensitive=False,
         help="top_level: one entry per corpus child; all_files: every file under root",
     ),
+    device: str = typer.Option(
+        "auto",
+        "--device",
+        "-d",
+        help="PyTorch device: auto (cuda>mps>cpu), cuda, mps, or cpu",
+    ),
+    dataset_workers: int | None = typer.Option(
+        None,
+        "--dataset-workers",
+        help="Parallel workers for chunk labeling (default: min(32, CPUs)); use 1 to disable",
+    ),
+    dataset_parallel: str = typer.Option(
+        "auto",
+        "--dataset-parallel",
+        help="auto: threads if GIL disabled (e.g. 3.13t), else processes; or thread|process",
+    ),
+    io_workers: int | None = typer.Option(
+        None,
+        "--io-workers",
+        help="Threads for reading corpus files into chunks (default: min(8, CPUs))",
+    ),
 ) -> None:
     """Train the transform policy MLP on corpus data using empirical evaluation."""
     train_reorder_model(
@@ -92,6 +113,10 @@ def train_reorder(
         epoch_sample_size=epoch_sample_size,
         sampler_seed=sampler_seed,
         document_scope=document_scope,
+        device=device,
+        dataset_workers=dataset_workers,
+        dataset_parallel=dataset_parallel,
+        io_workers=io_workers,
     )
 
 

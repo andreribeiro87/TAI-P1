@@ -8,12 +8,16 @@ Usage:
     # First, build and install the PyO3 module:
     cd tai-p1-py && PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 maturin develop --release
 
-    # Then run training:
+    # Then run training (uses CUDA/MPS when --device auto and available; chunk
+    # labeling parallelizes via threads on free-threaded Python or processes on GIL builds):
     python train_learned_reorder.py --corpus-dir ./corpora --output-dir ./weights
 """
 
 import json
+import os
+import sys
 from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from itertools import combinations
 from pathlib import Path
 
@@ -23,7 +27,7 @@ import torch.nn as nn
 import torch.optim as optim
 from torch.utils.data import DataLoader, Dataset
 
-from ml.features import extract_features, extract_features_batch
+from ml.features import extract_features, features_to_vector
 from ml.models import LearnedReorderMLP
 from ml.sampler import (
     SKIP_TRAINING_ARTIFACT_SUFFIXES,
@@ -189,28 +193,114 @@ def heuristic_transforms_for_block(data: bytes) -> list[int]:
     return actions
 
 
+def resolve_training_device(kind: str = "auto") -> torch.device:
+    k = kind.strip().lower()
+    if k == "cpu":
+        return torch.device("cpu")
+    if k == "cuda":
+        if torch.cuda.is_available():
+            return torch.device("cuda")
+        print("Warning: --device cuda requested but CUDA is unavailable; using CPU.")
+        return torch.device("cpu")
+    if k == "mps":
+        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            return torch.device("mps")
+        print("Warning: --device mps requested but MPS is unavailable; using CPU.")
+        return torch.device("cpu")
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def _gil_enabled() -> bool:
+    fn = getattr(sys, "_is_gil_enabled", None)
+    if fn is None:
+        return True
+    return bool(fn())
+
+
+def _effective_dataset_parallel_mode(mode: str) -> str:
+    m = mode.strip().lower()
+    if m in ("thread", "threads", "t"):
+        return "thread"
+    if m in ("process", "processes", "p"):
+        return "process"
+    if m in ("auto", ""):
+        return "thread" if not _gil_enabled() else "process"
+    return "process"
+
+
+def _default_parallel_workers(num_tasks: int) -> int:
+    c = os.cpu_count() or 4
+    return max(1, min(32, c, max(1, num_tasks)))
+
+
+def _policy_dataset_chunk_task(pair: tuple[bytes, bool]) -> tuple[np.ndarray, np.ndarray]:
+    chunk, do_empirical = pair
+    vec = np.asarray(features_to_vector(extract_features(chunk)), dtype=np.float32)
+    if do_empirical:
+        actions = optimal_transforms_for_block_empirical(chunk)
+    else:
+        actions = heuristic_transforms_for_block(chunk)
+    label = np.zeros(len(TRANSFORM_ACTIONS), dtype=np.float32)
+    for a in actions:
+        label[a] = 1.0
+    return vec, label
+
+
+def _parallel_map_policy_rows(
+    data_chunks: list[bytes],
+    do_empirical: bool,
+    num_workers: int,
+    parallel_mode: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    pairs = [(c, do_empirical) for c in data_chunks]
+    if len(pairs) == 0:
+        return np.zeros((0, 32), dtype=np.float32), np.zeros((0, 8), dtype=np.float32)
+    nw = max(1, min(num_workers, len(pairs)))
+    if nw <= 1:
+        rows = [_policy_dataset_chunk_task(p) for p in pairs]
+    else:
+        chunksize = max(1, len(pairs) // (nw * 8))
+        backend = _effective_dataset_parallel_mode(parallel_mode)
+        if backend == "thread":
+            with ThreadPoolExecutor(max_workers=nw) as ex:
+                rows = list(ex.map(_policy_dataset_chunk_task, pairs, chunksize=chunksize))
+        else:
+            with ProcessPoolExecutor(max_workers=nw) as ex:
+                rows = list(ex.map(_policy_dataset_chunk_task, pairs, chunksize=chunksize))
+    feats = np.stack([r[0] for r in rows], axis=0)
+    labs = np.stack([r[1] for r in rows], axis=0)
+    return feats, labs
+
+
 class TransformPolicyDataset(Dataset):
-    def __init__(self, data_chunks: list[bytes], use_empirical: bool = True):
-        self.features = extract_features_batch(data_chunks)
-        self.labels = []
-        self.use_empirical = use_empirical and RUST_BINDINGS_AVAILABLE
-
-        for i, chunk in enumerate(data_chunks):
-            if self.use_empirical:
-                actions = optimal_transforms_for_block_empirical(chunk)
-            else:
-                actions = heuristic_transforms_for_block(chunk)
-
-            label = np.zeros(len(TRANSFORM_ACTIONS), dtype=np.float32)
-            for a in actions:
-                label[a] = 1.0
-            self.labels.append(label)
-
-            if (i + 1) % 100 == 0:
-                print(f"  Processed {i + 1}/{len(data_chunks)} chunks")
-
-        self.features = torch.tensor(self.features, dtype=torch.float32)
-        self.labels = torch.tensor(np.stack(self.labels), dtype=torch.float32)
+    def __init__(
+        self,
+        data_chunks: list[bytes],
+        use_empirical: bool = True,
+        num_workers: int | None = None,
+        parallel_mode: str = "auto",
+    ):
+        do_empirical = bool(use_empirical and RUST_BINDINGS_AVAILABLE)
+        nw = (
+            num_workers
+            if num_workers is not None
+            else _default_parallel_workers(len(data_chunks))
+        )
+        print(
+            f"  Building policy dataset: {len(data_chunks)} chunks, "
+            f"workers={max(1, min(nw, len(data_chunks)))}, "
+            f"backend={_effective_dataset_parallel_mode(parallel_mode)}, "
+            f"empirical_labels={do_empirical}"
+        )
+        feats, labs = _parallel_map_policy_rows(
+            data_chunks, do_empirical, nw, parallel_mode
+        )
+        self.features = torch.tensor(feats, dtype=torch.float32)
+        self.labels = torch.tensor(labs, dtype=torch.float32)
 
     def __len__(self) -> int:
         return len(self.features)
@@ -234,43 +324,83 @@ def _iter_candidate_files_under_document(
                 yield p
 
 
+def _file_to_chunks(file_path: Path, block_size: int) -> list[bytes]:
+    try:
+        data = file_path.read_bytes()
+    except OSError:
+        return []
+    out: list[bytes] = []
+    for i in range(0, len(data), block_size):
+        block = data[i : i + block_size]
+        if len(block) >= 64:
+            out.append(block)
+    return out
+
+
 def load_chunks_from_paths(
     document_paths: list[Path],
     block_size: int = 4096,
     skip_suffixes: frozenset[str] = SKIP_TRAINING_ARTIFACT_SUFFIXES,
+    io_workers: int | None = None,
 ) -> list[bytes]:
-    chunks: list[bytes] = []
+    files: list[Path] = []
     for doc in document_paths:
-        for file_path in _iter_candidate_files_under_document(doc, skip_suffixes):
-            try:
-                data = file_path.read_bytes()
-            except OSError:
-                continue
-            for i in range(0, len(data), block_size):
-                block = data[i : i + block_size]
-                if len(block) >= 64:
-                    chunks.append(block)
+        files.extend(_iter_candidate_files_under_document(doc, skip_suffixes))
+    if not files:
+        return []
+    if io_workers is not None:
+        iw = max(1, min(io_workers, len(files)))
+    else:
+        iw = max(1, min(8, len(files), os.cpu_count() or 4))
+
+    def read_one(p: Path) -> list[bytes]:
+        return _file_to_chunks(p, block_size)
+
+    if iw <= 1:
+        chunks = []
+        for fp in files:
+            chunks.extend(read_one(fp))
+        return chunks
+    chunks = []
+    with ThreadPoolExecutor(max_workers=iw) as ex:
+        for part in ex.map(read_one, files):
+            chunks.extend(part)
     return chunks
 
 
 def load_corpus_files(
-    corpus_dir: Path, block_size: int = 4096, max_files: int = 100
+    corpus_dir: Path,
+    block_size: int = 4096,
+    max_files: int = 100,
+    io_workers: int | None = None,
 ) -> list[bytes]:
-    chunks: list[bytes] = []
+    files: list[Path] = []
     file_count = 0
     for file_path in sorted(corpus_dir.rglob("*")):
         if corpus_file_is_candidate(file_path, SKIP_TRAINING_ARTIFACT_SUFFIXES):
             if file_count >= max_files:
                 break
-            try:
-                data = file_path.read_bytes()
-                for i in range(0, len(data), block_size):
-                    piece = data[i : i + block_size]
-                    if len(piece) >= 64:
-                        chunks.append(piece)
-                file_count += 1
-            except OSError:
-                continue
+            files.append(file_path)
+            file_count += 1
+    if not files:
+        return []
+    if io_workers is not None:
+        iw = max(1, min(io_workers, len(files)))
+    else:
+        iw = max(1, min(8, len(files), os.cpu_count() or 4))
+
+    def read_one(p: Path) -> list[bytes]:
+        return _file_to_chunks(p, block_size)
+
+    if iw <= 1:
+        chunks: list[bytes] = []
+        for fp in files:
+            chunks.extend(read_one(fp))
+        return chunks
+    chunks = []
+    with ThreadPoolExecutor(max_workers=iw) as ex:
+        for part in ex.map(read_one, files):
+            chunks.extend(part)
     return chunks
 
 
@@ -288,6 +418,10 @@ def train(
     epoch_sample_size: int | None = None,
     sampler_seed: int | None = None,
     document_scope: DocumentScope = DocumentScope.TOP_LEVEL,
+    device: str = "auto",
+    dataset_workers: int | None = None,
+    dataset_parallel: str = "auto",
+    io_workers: int | None = None,
 ) -> None:
     if use_empirical and not RUST_BINDINGS_AVAILABLE:
         print("Error: Empirical training requires tai_p1_py. Install it first:")
@@ -295,6 +429,16 @@ def train(
             "  cd tai-p1-py && PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 maturin develop --release"
         )
         return
+
+    if dataset_workers is not None and dataset_workers <= 0:
+        dataset_workers = None
+
+    dev = resolve_training_device(device)
+    print(f"PyTorch device: {dev}")
+    if dev.type == "cuda" and torch.cuda.is_available():
+        print(f"  CUDA: {torch.cuda.get_device_name(0)}")
+    gil_note = "disabled" if not _gil_enabled() else "enabled"
+    print(f"Python GIL: {gil_note} (dataset parallel default: {_effective_dataset_parallel_mode(dataset_parallel)})")
 
     epoch_sampler: CorpusEpochSampler | None = None
     trained_with_epoch_sampler = False
@@ -321,14 +465,16 @@ def train(
             epoch_sampler = None
 
     model = LearnedReorderMLP(input_dim=32, hidden_dim=hidden_dim, num_actions=8)
+    model.to(dev)
     criterion = nn.BCELoss()
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
+    pin_memory = dev.type == "cuda"
 
     print("Starting training...")
     if epoch_sampler is not None:
         for epoch in range(epochs):
             paths = epoch_sampler.sample_epoch(epoch)
-            chunks = load_chunks_from_paths(paths)
+            chunks = load_chunks_from_paths(paths, io_workers=io_workers)
             if not chunks:
                 print(f"Epoch {epoch + 1}: no chunks >= 64 B, skipping.")
                 continue
@@ -336,12 +482,25 @@ def train(
                 f"Epoch {epoch + 1}/{epochs}: {len(paths)} document(s), "
                 f"{len(chunks)} chunks (empirical={use_empirical})"
             )
-            dataset = TransformPolicyDataset(chunks, use_empirical=use_empirical)
-            dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
+            dataset = TransformPolicyDataset(
+                chunks,
+                use_empirical=use_empirical,
+                num_workers=dataset_workers,
+                parallel_mode=dataset_parallel,
+            )
+            dataloader = DataLoader(
+                dataset,
+                batch_size=batch_size,
+                shuffle=True,
+                num_workers=0,
+                pin_memory=pin_memory,
+            )
             if len(dataloader) == 0:
                 continue
             total_loss = 0.0
             for features, labels in dataloader:
+                features = features.to(dev, non_blocking=pin_memory)
+                labels = labels.to(dev, non_blocking=pin_memory)
                 optimizer.zero_grad()
                 outputs = model(features)
                 loss = criterion(outputs, labels)
@@ -353,17 +512,30 @@ def train(
                 print(f"Epoch {epoch + 1}/{epochs}, Loss: {avg_loss:.4f}")
     else:
         print(f"Loading corpus from {corpus_dir} (flat scan)...")
-        chunks = load_corpus_files(corpus_dir, max_files=max_files)
+        chunks = load_corpus_files(corpus_dir, max_files=max_files, io_workers=io_workers)
         print(f"Loaded {len(chunks)} data chunks")
         print(f"Creating dataset (empirical={use_empirical})...")
-        dataset = TransformPolicyDataset(chunks, use_empirical=use_empirical)
-        dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
+        dataset = TransformPolicyDataset(
+            chunks,
+            use_empirical=use_empirical,
+            num_workers=dataset_workers,
+            parallel_mode=dataset_parallel,
+        )
+        dataloader = DataLoader(
+            dataset,
+            batch_size=batch_size,
+            shuffle=True,
+            num_workers=0,
+            pin_memory=pin_memory,
+        )
         if len(dataloader) == 0:
             print("No training batches; aborting.")
             return
         for epoch in range(epochs):
             total_loss = 0.0
             for features, labels in dataloader:
+                features = features.to(dev, non_blocking=pin_memory)
+                labels = labels.to(dev, non_blocking=pin_memory)
                 optimizer.zero_grad()
                 outputs = model(features)
                 loss = criterion(outputs, labels)
@@ -376,14 +548,14 @@ def train(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     model_path = output_dir / "learned_reorder.pt"
-    torch.save(model.state_dict(), model_path)
+    torch.save({k: v.detach().cpu() for k, v in model.state_dict().items()}, model_path)
     print(f"Model saved to {model_path}")
 
     weights = {
-        "layer1_weight": model.layer1.weight.detach().numpy(),
-        "layer1_bias": model.layer1.bias.detach().numpy(),
-        "layer2_weight": model.layer2.weight.detach().numpy(),
-        "layer2_bias": model.layer2.bias.detach().numpy(),
+        "layer1_weight": model.layer1.weight.detach().cpu().numpy(),
+        "layer1_bias": model.layer1.bias.detach().cpu().numpy(),
+        "layer2_weight": model.layer2.weight.detach().cpu().numpy(),
+        "layer2_bias": model.layer2.bias.detach().cpu().numpy(),
     }
 
     weights_path = output_dir / "learned_reorder_weights.npz"
@@ -403,6 +575,12 @@ def train(
         "sampler_seed": sampler_seed,
         "document_scope": document_scope.value,
         "max_files_flat_fallback": max_files,
+        "pytorch_device": str(dev),
+        "device_request": device,
+        "dataset_parallel": dataset_parallel,
+        "dataset_workers": dataset_workers,
+        "io_workers": io_workers,
+        "gil_enabled": _gil_enabled(),
     }
     metadata_path = output_dir / "learned_reorder_metadata.json"
     with open(metadata_path, "w") as f:
@@ -523,6 +701,28 @@ if __name__ == "__main__":
         default="top_level",
         help="Corpus discovery scope for CorpusEpochSampler",
     )
+    parser.add_argument(
+        "--device",
+        default="auto",
+        help="PyTorch device: auto, cuda, mps, cpu",
+    )
+    parser.add_argument(
+        "--dataset-workers",
+        type=int,
+        default=None,
+        help="Workers for chunk labeling (default: min(32, CPUs); 1 = sequential)",
+    )
+    parser.add_argument(
+        "--dataset-parallel",
+        default="auto",
+        help="auto, thread (good for free-threaded Python), or process",
+    )
+    parser.add_argument(
+        "--io-workers",
+        type=int,
+        default=None,
+        help="Threads for reading files into chunks (default: min(8, CPUs))",
+    )
 
     args = parser.parse_args()
     scope = (
@@ -545,4 +745,8 @@ if __name__ == "__main__":
         epoch_sample_size=args.epoch_sample_size,
         sampler_seed=args.sampler_seed,
         document_scope=scope,
+        device=args.device,
+        dataset_workers=args.dataset_workers,
+        dataset_parallel=args.dataset_parallel,
+        io_workers=args.io_workers,
     )
