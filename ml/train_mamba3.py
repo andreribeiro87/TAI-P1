@@ -113,11 +113,28 @@ class ByteSequenceDataset(IterableDataset):
         self.parallel_mode = parallel_mode
         self.io_workers = io_workers or _default_parallel_workers(20)
 
-    def _load_corpus_files(self) -> list[bytes]:
-        files = []
+    def _corpus_paths(self) -> list[Path]:
+        files: list[Path] = []
         for file_path in self.corpus_dir.rglob("*"):
             if corpus_file_is_candidate(file_path, SKIP_TRAINING_ARTIFACT_SUFFIXES):
                 files.append(file_path)
+        return files
+
+    def __len__(self) -> int:
+        files = self._corpus_paths()
+        if not files:
+            return 0
+        total_bytes = 0
+        for p in files:
+            try:
+                total_bytes += p.stat().st_size
+            except OSError:
+                continue
+        step = self.seq_len + 1
+        return max(0, (total_bytes - 1) // step)
+
+    def _load_corpus_files(self) -> list[bytes]:
+        files = self._corpus_paths()
 
         if not files:
             raise ValueError(f"No corpus files found in {self.corpus_dir}")
@@ -126,11 +143,12 @@ class ByteSequenceDataset(IterableDataset):
         nw = max(1, min(self.io_workers, len(files)))
 
         if nw <= 1:
-            data_list = []
+            data_list: list[bytes] = []
             for fp in tqdm(files, desc="Loading corpus files"):
                 data = _read_file(fp)
                 if data:
                     data_list.append(data)
+            results = data_list
         else:
             chunksize = max(1, len(files) // (nw * 4))
             if parallel_backend == "thread":
@@ -267,13 +285,8 @@ def train_mamba3_pretrain(
         shuffle=True,
     )
 
-    total_samples = 0
-    for _ in dataset:
-        total_samples += 1
-        if total_samples >= 10000:
-            break
-
-    print(f"Approximate samples: {total_samples * config.seq_len:,} bytes")
+    num_samples = len(dataset)
+    print(f"Samples per epoch: {num_samples:,}")
 
     dataloader = DataLoader(
         dataset,

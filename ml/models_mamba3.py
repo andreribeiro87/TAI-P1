@@ -99,7 +99,7 @@ class Mamba3BlockV3(nn.Module):
 
         self.D = nn.Parameter(torch.ones(self.n_heads, head_dim))
 
-        self.bc_norm = nn.LayerNorm(self.d_inner)
+        self.bc_norm = nn.LayerNorm(self.d_state)
 
         self.gate_proj = nn.Linear(self.d_inner, self.d_inner, bias=False)
 
@@ -150,17 +150,17 @@ class Mamba3BlockV3(nn.Module):
         u_heads = u.view(batch_size, seq_len, self.n_heads, self.head_dim)
         v_heads = v.view(batch_size, seq_len, self.n_heads, self.head_dim)
 
-        alpha = torch.exp(self.alpha_log())
-        gamma = torch.exp(self.gamma_log())
+        alpha = torch.exp(-self.alpha_log())
+        gamma = torch.exp(-self.gamma_log())
 
         if self.use_trapezoidal:
-            beta = torch.exp(self.beta_log())
+            beta = torch.exp(-self.beta_log())
         else:
             beta = torch.zeros_like(alpha)
 
-        alpha = alpha.view(1, 1, -1, 1)
-        gamma = gamma.view(1, 1, -1, 1)
-        beta = beta.view(1, 1, -1, 1)
+        alpha = alpha.view(1, -1, 1, 1)
+        gamma = gamma.view(1, -1, 1, 1)
+        beta = beta.view(1, -1, 1, 1)
 
         B = self.B_proj(u)
         C = self.C_proj(u)
@@ -192,29 +192,24 @@ class Mamba3BlockV3(nn.Module):
         for t in range(seq_len):
             u_t = u_heads[:, t]
 
-            if self.use_complex:
-                cos_t = cos_theta[:, t]
-                sin_t = sin_theta[:, t]
-
             B_t = B[:, t]
             C_t = C[:, t]
 
-            state = alpha * state + gamma * torch.einsum("bnd,bnh->bdh", B_t, u_t)
+            delta = torch.einsum("bnd,bnh->bndh", B_t, u_t)
+            state = alpha * state + gamma * delta
 
             if self.use_complex:
-                cos_state = torch.cos(state)
-                sin_state = torch.sin(state)
-                state = torch.cat([cos_state, sin_state], dim=-1)
+                cos_t = cos_theta[:, t].unsqueeze(-1).unsqueeze(-1)
+                sin_t = sin_theta[:, t].unsqueeze(-1).unsqueeze(-1)
+                ev = state[..., ::2]
+                od = state[..., 1::2]
+                rot = torch.empty_like(state)
+                rot[..., ::2] = ev * cos_t - od * sin_t
+                rot[..., 1::2] = ev * sin_t + od * cos_t
+                state = rot
 
-            y_t = torch.einsum("bnd,bdh->bnh", C_t, state)
+            y_t = torch.einsum("bnd,bndh->bnh", C_t, state)
             y[:, t] = y_t
-
-            if self.use_complex:
-                split_dim = state.shape[-1] // 2
-                state = state[:, :, :split_dim] * cos_t.unsqueeze(-1) - torch.cos(
-                    state
-                ) * sin_t.unsqueeze(-1)
-                state = torch.cat([state, torch.sin(state)], dim=-1)
 
         y = y.view(batch_size, seq_len, self.d_inner)
 
