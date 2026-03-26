@@ -32,8 +32,8 @@ from ml.sampler import (
 from ml.train_learned_reorder import train as train_reorder_model
 from ml.train_xgboost import train_xgboost_meta_selector
 from ml.maml import train_maml_for_compression, MAMLConfig
-from ml.train_mamba3 import train_mamba3_pretrain, Mamba3PretrainConfig
-from ml.train_mamba3_maml import train_mamba3_maml, Mamba3MAMLConfig
+from ml.train_mamba3 import train_mamba3_pretrain as _train_mamba3_pretrain, Mamba3PretrainConfig
+from ml.train_mamba3_maml import train_mamba3_maml as _train_mamba3_maml, Mamba3MAMLConfig
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -615,7 +615,7 @@ def train_mamba3_pretrain(
         log_interval=log_interval,
     )
 
-    train_mamba3_pretrain(
+    _train_mamba3_pretrain(
         corpus_dir=corpus_dir,
         output_dir=output_dir,
         config=config,
@@ -651,7 +651,7 @@ def train_mamba3_maml(
         num_epochs=num_epochs,
     )
 
-    train_mamba3_maml(
+    _train_mamba3_maml(
         corpus_dir=corpus_dir,
         pretrained_path=pretrained,
         output_dir=output_dir,
