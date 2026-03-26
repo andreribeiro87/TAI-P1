@@ -32,6 +32,8 @@ from ml.sampler import (
 from ml.train_learned_reorder import train as train_reorder_model
 from ml.train_xgboost import train_xgboost_meta_selector
 from ml.maml import train_maml_for_compression, MAMLConfig
+from ml.train_mamba3 import train_mamba3_pretrain, Mamba3PretrainConfig
+from ml.train_mamba3_maml import train_mamba3_maml, Mamba3MAMLConfig
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -566,6 +568,79 @@ def train_xgb(
         cache_dir=cache_dir,
         wandb_project=wandb_project,
         wandb_run_name=wandb_run_name,
+    )
+
+
+@app.command()
+def train_mamba3_pretrain(
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
+    batch_size: int = typer.Option(64, "--batch-size", "-b", help="Batch size"),
+    seq_len: int = typer.Option(256, "--seq-len", help="Sequence length"),
+    learning_rate: float = typer.Option(1e-4, "--lr", help="Learning rate"),
+    num_epochs: int = typer.Option(10, "--epochs", help="Number of epochs"),
+    log_interval: int = typer.Option(100, "--log-interval", help="Log every N steps"),
+    device: str = typer.Option("auto", "--device", "-d", help="PyTorch device"),
+    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
+    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
+) -> None:
+    """Pre-train Mamba3 on next-byte prediction."""
+    config = Mamba3PretrainConfig(
+        batch_size=batch_size,
+        seq_len=seq_len,
+        learning_rate=learning_rate,
+        num_epochs=num_epochs,
+        log_interval=log_interval,
+    )
+
+    train_mamba3_pretrain(
+        corpus_dir=corpus_dir,
+        output_dir=output_dir,
+        config=config,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+    )
+
+
+@app.command()
+def train_mamba3_maml(
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    pretrained: Path | None = typer.Option(None, "--pretrained", help="Pre-trained checkpoint"),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
+    inner_lr: float = typer.Option(1e-3, "--inner-lr", help="Inner loop learning rate"),
+    outer_lr: float = typer.Option(1e-4, "--outer-lr", help="Outer loop learning rate"),
+    inner_steps: int = typer.Option(5, "--inner-steps", help="Number of inner loop steps"),
+    meta_batch_size: int = typer.Option(4, "--meta-batch-size", help="Meta batch size"),
+    num_epochs: int = typer.Option(50, "--epochs", help="Number of meta-training epochs"),
+    io_workers: int | None = typer.Option(None, "--io-workers", help="Parallel workers"),
+    parallel_mode: str = typer.Option("auto", "--parallel-mode", help="auto/thread/process"),
+    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
+    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
+    log_interval: int = typer.Option(10, "--log-interval", help="Log every N epochs"),
+) -> None:
+    """MAML meta-training for Mamba3 selective gates."""
+    config = Mamba3MAMLConfig(
+        inner_lr=inner_lr,
+        outer_lr=outer_lr,
+        inner_steps=inner_steps,
+        meta_batch_size=meta_batch_size,
+        num_epochs=num_epochs,
+    )
+
+    train_mamba3_maml(
+        corpus_dir=corpus_dir,
+        pretrained_path=pretrained,
+        output_dir=output_dir,
+        config=config,
+        io_workers=io_workers,
+        parallel_mode=parallel_mode,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+        log_interval=log_interval,
     )
 
 

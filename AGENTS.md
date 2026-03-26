@@ -863,8 +863,8 @@ PHASE 2 ── Per-Byte Model Ensemble
 PHASE 3 ── Gated MLP Mixer + Neural APM
     │         Context-gated mix → calibrated probability
     ▼
-PHASE 4 ── rANS Entropy Coding
-              Emit compressed bits to output file
+PHASE 4 ── Arithmetic Coding
+              Emit compressed bytes to output file
 ```
 
 ---
@@ -1144,7 +1144,7 @@ Everything known about the arithmetic coder is around here.
 
 ### Phase 5: Online Model Update (After Each Byte)
 
-After the rANS encoder has consumed `p_corrected` and the true byte `b_i` is now known, every online model updates its state. This happens in a fixed order, and the **decompressor performs the exact same updates in the same order** — this is what guarantees decompressor symmetry.
+After the arithmetic encoder has consumed `p_corrected` and the true byte `b_i` is now known, every online model updates its state. This happens in a fixed order, and the **decompressor performs the exact same updates in the same order** — this is what guarantees decompressor symmetry.
 
 ```
 ── STATISTICAL MODEL UPDATES (deterministic, O(1) each) ──────────────────────
@@ -1290,7 +1290,7 @@ write_archive_footer(output);   // BPE online merge table, SHA-256 checksum
          │                                      │   │
          │                           p_corrected │   │
          │                                      ▼   │
-         │                            rANS ENCODER   │
+         │                            ARITHMETIC ENCODER   │
          │                                      │   │
          │  true byte revealed ◄────────────────┘   │
          │  all models update state & weights        │
@@ -1363,6 +1363,12 @@ No model state, no mixing weights, no APM weights — ever.
 - ML training scripts should use package-relative imports (`from ml.features import ...` not `from features import ...`)
 - Sampler should support configurable minimum documents per type for each training epoch
 - Heuristic model selection should support parametrizable strategies: speed, compression ratio, and balanced trade-off
+- Use Polars exclusively for data processing; pandas is not acceptable
+- Python 3.14t free-threaded with no GIL is the target runtime; use multithreading wherever possible
+- Training scripts must support dataset size limits (`--max-docs`, `--max-chunks`) for rapid testing
+- All slow operations must show progress bars (tqdm) with ETA
+- Experiment tracking via Weights & Biases is required for training scripts
+- Expensive preprocessing must be disk-cached to avoid recomputation across epochs
 
 ## Learned Workspace Facts
 
@@ -1371,4 +1377,10 @@ No model state, no mixing weights, no APM weights — ever.
 - Python ML module is in `ml/` directory with entry point at `ml.main:app`
 - Trained model weights are saved to `weights/` directory
 - Transform pipeline has fixed dependency order: BWT → MTF → RLE (with optional Delta before BWT, Repair and BPE independent)
+- Python 3.14t free-threaded with GIL disabled is the primary runtime environment
+- Training corpus contains ~60K chunks from 15 documents in Silesia corpus (~274 MB total)
+- Empirical transform evaluation is the primary training bottleneck (3 hours for 2 epochs without caching)
+- GPU is NVIDIA RTX 4000 SFF Ada Generation with CUDA support
+- Rust bindings `tai_p1_py` provide transform implementations for empirical evaluation
+- Parallel processing should prefer threads when GIL is disabled, processes otherwise
 
