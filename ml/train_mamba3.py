@@ -77,6 +77,11 @@ class Mamba3PretrainConfig:
     n_layer_pairs: int = 2
     d_conv: int = 4
     head_dim: int = 64
+    expand_factor: float = 2.0
+
+    use_mimo: bool = True
+    use_complex: bool = True
+    use_trapezoidal: bool = True
 
     batch_size: int = 64
     seq_len: int = 256
@@ -234,15 +239,19 @@ def train_mamba3_pretrain(
             },
         )
 
-    from ml.models import Mamba3Tiny
+    from ml.models_mamba3 import Mamba3V3
 
-    model = Mamba3Tiny(
+    model = Mamba3V3(
         vocab_size=config.vocab_size,
         d_model=config.d_model,
         d_state=config.d_state,
-        n_layer_pairs=config.n_layer_pairs,
+        n_layers=config.n_layer_pairs,
         d_conv=config.d_conv,
         head_dim=config.head_dim,
+        expand_factor=config.expand_factor,
+        use_mimo=config.use_mimo,
+        use_complex=config.use_complex,
+        use_trapezoidal=config.use_trapezoidal,
     ).to(device)
 
     num_params = sum(p.numel() for p in model.parameters())

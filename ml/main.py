@@ -577,6 +577,18 @@ def train_mamba3_pretrain(
     output_dir: Path = typer.Option(
         Path("./weights"), "--output-dir", "-o", help="Output directory"
     ),
+    d_model: int = typer.Option(128, "--d-model", help="Model dimension"),
+    d_state: int = typer.Option(16, "--d-state", help="State dimension"),
+    n_layers: int = typer.Option(2, "--n-layers", help="Number of Mamba layers"),
+    head_dim: int = typer.Option(64, "--head-dim", help="Head dimension"),
+    expand_factor: float = typer.Option(2.0, "--expand-factor", help="Expansion factor"),
+    use_mimo: bool = typer.Option(True, "--mimo/--no-mimo", help="Enable MIMO"),
+    use_complex: bool = typer.Option(
+        True, "--complex/--no-complex", help="Enable complex-valued state"
+    ),
+    use_trapezoidal: bool = typer.Option(
+        True, "--trapezoidal/--no-trapezoidal", help="Enable trapezoidal discretization"
+    ),
     batch_size: int = typer.Option(64, "--batch-size", "-b", help="Batch size"),
     seq_len: int = typer.Option(256, "--seq-len", help="Sequence length"),
     learning_rate: float = typer.Option(1e-4, "--lr", help="Learning rate"),
@@ -588,6 +600,14 @@ def train_mamba3_pretrain(
 ) -> None:
     """Pre-train Mamba3 on next-byte prediction."""
     config = Mamba3PretrainConfig(
+        d_model=d_model,
+        d_state=d_state,
+        n_layer_pairs=n_layers,
+        head_dim=head_dim,
+        expand_factor=expand_factor,
+        use_mimo=use_mimo,
+        use_complex=use_complex,
+        use_trapezoidal=use_trapezoidal,
         batch_size=batch_size,
         seq_len=seq_len,
         learning_rate=learning_rate,
