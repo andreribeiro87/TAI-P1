@@ -10,7 +10,7 @@
 
 set -euo pipefail
 
-
+cd ../ml
 export PYTHONUNBUFFERED=1
 
 export WANDB_ENTITY="andreribeiro87-universidade-de-aveiro"
@@ -18,8 +18,7 @@ export WANDB_API_KEY="wandb_v1_9e0i3YhnLyxoXQ7ymQVRjTVlVRS_bDoVOLCwwSGmHGlvv99ac
 
 export PYTHON_GIL=0
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+PROJECT_ROOT="../"
 
 # ── defaults ────────────────────────────────────────────────────────────────
 CORPUS_DIR="${PROJECT_ROOT}/train-data"
