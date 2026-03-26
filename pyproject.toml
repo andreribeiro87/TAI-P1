@@ -32,7 +32,12 @@ polars-runtime-32 = [
 ]
 
 [dependency-groups]
-dev = ["pyright>=1.1.408", "ruff>=0.15.7", "pytest>=8.0.0", "ty>=0.0.24"]
+dev = [
+    "pyright>=1.1.408",
+    "ruff>=0.15.7",
+    "pytest>=8.0.0",
+    "ty>=0.0.24",
+]
 
 [project.scripts]
 nexus-ml = "ml.main:app"
