@@ -11,6 +11,7 @@ Available commands:
 - train-mamba3-pretrain: Pre-train Mamba3 on next-byte prediction
 - train-mamba3-maml: MAML meta-training for Mamba3
 - train-rwkv-pretrain: Pre-train RWKV on next-byte prediction
+- train-rwkv-maml: MAML meta-training for RWKV
 - export: Export weights to Rust format
 - evaluate: Evaluate compression performance
 - eda: Exploratory data analysis on training corpus
@@ -40,6 +41,8 @@ from ml.train_mamba3_maml import Mamba3MAMLConfig
 from ml.train_mamba3_maml import train_mamba3_maml as _train_mamba3_maml
 from ml.train_rwkv import RWKVPretrainConfig
 from ml.train_rwkv import train_rwkv_pretrain as _train_rwkv_pretrain
+from ml.train_rwkv_maml import RWKVMAMLConfig
+from ml.train_rwkv_maml import train_rwkv_maml as _train_rwkv_maml
 from ml.train_xgboost import train_xgboost_meta_selector
 
 if TYPE_CHECKING:
@@ -172,6 +175,16 @@ def train_reorder(
         "--loss-clip",
         help="Clip threshold for ASL negative samples. Default 0.05.",
     ),
+    patience: int = typer.Option(
+        0,
+        "--patience",
+        help="Early stopping patience in steps (0 = disabled)",
+    ),
+    min_delta: float = typer.Option(
+        1e-4,
+        "--min-delta",
+        help="Minimum EMA improvement for early stopping",
+    ),
 ) -> None:
     """Train the transform policy MLP on corpus data using empirical evaluation."""
     train_reorder_model(
@@ -204,6 +217,8 @@ def train_reorder(
         loss_gamma=loss_gamma,
         loss_alpha=loss_alpha,
         loss_clip=loss_clip,
+        patience=patience,
+        min_delta=min_delta,
     )
 
 
@@ -604,6 +619,12 @@ def train_mamba3_pretrain(
     device: str = typer.Option("auto", "--device", "-d", help="PyTorch device"),
     wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
     wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
+    patience: int = typer.Option(
+        0, "--patience", help="Early stopping patience in steps (0 = disabled)"
+    ),
+    min_delta: float = typer.Option(
+        1e-4, "--min-delta", help="Minimum EMA improvement for early stopping"
+    ),
 ) -> None:
     """Pre-train Mamba3 on next-byte prediction."""
     config = Mamba3PretrainConfig(
@@ -620,6 +641,8 @@ def train_mamba3_pretrain(
         learning_rate=learning_rate,
         num_epochs=num_epochs,
         log_interval=log_interval,
+        patience=patience,
+        min_delta=min_delta,
     )
 
     _train_mamba3_pretrain(
@@ -648,6 +671,12 @@ def train_rwkv_pretrain(
     device: str = typer.Option("auto", "--device", "-d", help="PyTorch device"),
     wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
     wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
+    patience: int = typer.Option(
+        0, "--patience", help="Early stopping patience in steps (0 = disabled)"
+    ),
+    min_delta: float = typer.Option(
+        1e-4, "--min-delta", help="Minimum EMA improvement for early stopping"
+    ),
 ) -> None:
     """Pre-train RWKV on next-byte prediction."""
     config = RWKVPretrainConfig(
@@ -660,6 +689,8 @@ def train_rwkv_pretrain(
         num_epochs=num_epochs,
         log_interval=log_interval,
         device=device,
+        patience=patience,
+        min_delta=min_delta,
     )
 
     _train_rwkv_pretrain(
@@ -688,6 +719,12 @@ def train_mamba3_maml(
     wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
     wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
     log_interval: int = typer.Option(10, "--log-interval", help="Log every N epochs"),
+    patience: int = typer.Option(
+        0, "--patience", help="Early stopping patience in meta-steps (0 = disabled)"
+    ),
+    min_delta: float = typer.Option(
+        1e-4, "--min-delta", help="Minimum EMA improvement for early stopping"
+    ),
 ) -> None:
     """MAML meta-training for Mamba3 selective gates."""
     config = Mamba3MAMLConfig(
@@ -696,6 +733,8 @@ def train_mamba3_maml(
         inner_steps=inner_steps,
         meta_batch_size=meta_batch_size,
         num_epochs=num_epochs,
+        patience=patience,
+        min_delta=min_delta,
     )
 
     _train_mamba3_maml(
@@ -703,6 +742,56 @@ def train_mamba3_maml(
         pretrained_path=pretrained,
         output_dir=output_dir,
         config=config,
+        io_workers=io_workers,
+        parallel_mode=parallel_mode,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+        log_interval=log_interval,
+    )
+
+
+@app.command()
+def train_rwkv_maml(
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    pretrained: Path | None = typer.Option(None, "--pretrained", help="Pre-trained checkpoint"),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
+    model_size: str = typer.Option("tiny", "--model-size", help="Model size: tiny or medium"),
+    inner_lr: float = typer.Option(1e-3, "--inner-lr", help="Inner loop learning rate"),
+    outer_lr: float = typer.Option(1e-4, "--outer-lr", help="Outer loop learning rate"),
+    inner_steps: int = typer.Option(5, "--inner-steps", help="Number of inner loop steps"),
+    meta_batch_size: int = typer.Option(4, "--meta-batch-size", help="Meta batch size"),
+    num_epochs: int = typer.Option(50, "--epochs", help="Number of meta-training epochs"),
+    io_workers: int | None = typer.Option(None, "--io-workers", help="Parallel workers"),
+    parallel_mode: str = typer.Option("auto", "--parallel-mode", help="auto/thread/process"),
+    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
+    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
+    log_interval: int = typer.Option(10, "--log-interval", help="Log every N epochs"),
+    patience: int = typer.Option(
+        0, "--patience", help="Early stopping patience in meta-steps (0 = disabled)"
+    ),
+    min_delta: float = typer.Option(
+        1e-4, "--min-delta", help="Minimum EMA improvement for early stopping"
+    ),
+) -> None:
+    """MAML meta-training for RWKV time-decay parameters."""
+    config = RWKVMAMLConfig(
+        inner_lr=inner_lr,
+        outer_lr=outer_lr,
+        inner_steps=inner_steps,
+        meta_batch_size=meta_batch_size,
+        num_epochs=num_epochs,
+        patience=patience,
+        min_delta=min_delta,
+    )
+
+    _train_rwkv_maml(
+        corpus_dir=corpus_dir,
+        pretrained_path=pretrained,
+        output_dir=output_dir,
+        config=config,
+        model_size=model_size,
         io_workers=io_workers,
         parallel_mode=parallel_mode,
         wandb_project=wandb_project,

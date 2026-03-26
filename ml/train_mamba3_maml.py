@@ -86,6 +86,9 @@ class Mamba3MAMLConfig:
     query_size: int = 4096
     seq_len: int = 256
 
+    patience: int = 0
+    min_delta: float = 1e-4
+
 
 def compute_bits_per_byte(loss: float) -> float:
     """Convert cross-entropy loss to bits per byte."""
@@ -218,13 +221,23 @@ class Mamba3MAMLTrainer:
         log_interval: int = 10,
         use_wandb: bool = False,
     ) -> dict[str, list[float]]:
-        """Full MAML training loop."""
+        """Full MAML training loop with per-step early stopping."""
         num_epochs = num_epochs or self.config.num_epochs
         meta_batch_size = meta_batch_size or self.config.meta_batch_size
 
         history = {"train_loss": [], "val_loss": []}
+        global_step = 0
+
+        ema_loss: float | None = None
+        ema_decay = 0.99
+        best_ema = float("inf")
+        steps_without_improvement = 0
+        best_gate_state: list[Tensor] | None = None
+        early_stopped = False
 
         for epoch in tqdm(range(num_epochs), desc="MAML Training", unit="epoch"):
+            if early_stopped:
+                break
             epoch_losses = []
 
             indices = np.random.permutation(len(episodes))
@@ -235,6 +248,26 @@ class Mamba3MAMLTrainer:
 
                 loss = self.meta_train_step(batch)
                 epoch_losses.append(loss)
+                global_step += 1
+
+                ema_loss = (
+                    loss if ema_loss is None else ema_decay * ema_loss + (1 - ema_decay) * loss
+                )
+
+                if self.config.patience > 0:
+                    if ema_loss < best_ema - self.config.min_delta:
+                        best_ema = ema_loss
+                        steps_without_improvement = 0
+                        best_gate_state = [p.detach().cpu().clone() for p in self.gate_params]
+                    else:
+                        steps_without_improvement += 1
+                        if steps_without_improvement >= self.config.patience:
+                            print(
+                                f"\nEarly stopping at step {global_step} "
+                                f"(no improvement for {self.config.patience} steps, best EMA={best_ema:.4f})"
+                            )
+                            early_stopped = True
+                            break
 
             avg_loss = np.mean(epoch_losses)
             history["train_loss"].append(avg_loss)
@@ -250,7 +283,11 @@ class Mamba3MAMLTrainer:
                     f"train_loss={avg_loss:.4f} ({compute_bits_per_byte(avg_loss):.2f} bpb)"
                 )
                 if val_loss is not None:
-                    f", val_loss={val_loss:.4f} ({compute_bits_per_byte(val_loss):.2f} bpb)"
+                    log_msg += (
+                        f", val_loss={val_loss:.4f} ({compute_bits_per_byte(val_loss):.2f} bpb)"
+                    )
+                if ema_loss is not None:
+                    log_msg += f", ema={ema_loss:.4f}"
                 print(log_msg)
 
                 if use_wandb:
@@ -261,8 +298,15 @@ class Mamba3MAMLTrainer:
                             "train_bpb": compute_bits_per_byte(avg_loss),
                             "val_loss": val_loss,
                             "val_bpb": compute_bits_per_byte(val_loss) if val_loss else None,
+                            "ema_loss": ema_loss,
+                            "global_step": global_step,
                         }
                     )
+
+        if best_gate_state is not None:
+            for param, best_val in zip(self.gate_params, best_gate_state):
+                param.data.copy_(best_val.to(param.device))
+            print(f"\nRestored best gate params (EMA loss={best_ema:.4f})")
 
         return history
 
@@ -629,6 +673,18 @@ if __name__ == "__main__":
         default=10,
         help="Log every N epochs",
     )
+    parser.add_argument(
+        "--patience",
+        type=int,
+        default=0,
+        help="Early stopping patience in meta-steps (0 = disabled)",
+    )
+    parser.add_argument(
+        "--min-delta",
+        type=float,
+        default=1e-4,
+        help="Minimum EMA improvement for early stopping",
+    )
 
     args = parser.parse_args()
 
@@ -638,6 +694,8 @@ if __name__ == "__main__":
         inner_steps=args.inner_steps,
         meta_batch_size=args.meta_batch_size,
         num_epochs=args.num_epochs,
+        patience=args.patience,
+        min_delta=args.min_delta,
     )
 
     train_mamba3_maml(

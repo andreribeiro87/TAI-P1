@@ -409,7 +409,9 @@ class Mamba3Block(nn.Module):
                 dtype=x.dtype,
             )
 
-        y = torch.zeros(batch_size, seq_len, self.n_heads, self.head_dim, device=x.device, dtype=x.dtype)
+        y = torch.zeros(
+            batch_size, seq_len, self.n_heads, self.head_dim, device=x.device, dtype=x.dtype
+        )
 
         A = self.A
 
@@ -605,10 +607,19 @@ class Mamba3Tiny(nn.Module):
 
 
 class RWKVTimeMixing(nn.Module):
-    """RWKV time-mixing block with linear attention.
+    """RWKV time-mixing block with linear attention (WKV mechanism).
 
-    Implements the WKV (weighted key-value) attention mechanism with
-    learnable time decay. This is O(1) per token during inference.
+    Implements the weighted key-value (WKV) attention mechanism with
+    learnable time decay and time-first parameters. This is O(1) per
+    token during inference with constant memory per channel.
+
+    The WKV formula (RWKV-5 style):
+        u = sigmoid(time_first)  # bonus attention weight
+        w = exp(-exp(time_decay))  # decay factor per channel
+        numerator = u * k * v + decay * numerator_prev
+        denominator = u * k + decay * denominator_prev
+        wkv = numerator / (denominator + eps)
+        output = sigmoid(receptance) * wkv
     """
 
     def __init__(self, d_model: int) -> None:
@@ -616,8 +627,10 @@ class RWKVTimeMixing(nn.Module):
 
         self.d_model = d_model
 
-        self.time_decay = nn.Parameter(torch.randn(d_model))
-        self.time_first = nn.Parameter(torch.randn(d_model))
+        # Time decay: initialized negative so exp(-exp(-2)) ≈ 0.018 (slow decay)
+        self.time_decay = nn.Parameter(torch.full((d_model,), -2.0))
+        # Time first: initialized positive so sigmoid ≈ 0.95 (strong bonus attention)
+        self.time_first = nn.Parameter(torch.full((d_model,), 3.0))
 
         self.key = nn.Linear(d_model, d_model, bias=False)
         self.value = nn.Linear(d_model, d_model, bias=False)
@@ -630,11 +643,11 @@ class RWKVTimeMixing(nn.Module):
         x: Tensor,
         state: dict[str, Tensor] | None = None,
     ) -> tuple[Tensor, dict[str, Tensor]]:
-        """Forward pass with state.
+        """Forward pass with recurrent state.
 
         Args:
             x: Input tensor of shape (batch, d_model)
-            state: Previous state with 'wkv' and 'n' keys
+            state: Previous state with 'numerator', 'denominator' keys
 
         Returns:
             (output, new_state)
@@ -643,37 +656,41 @@ class RWKVTimeMixing(nn.Module):
         v = self.value(x)
         r = torch.sigmoid(self.receptance(x))
 
-        if state is None:
-            wkv = torch.zeros_like(x)
-            n = torch.ones_like(x)
-            aa = torch.zeros_like(x)
-            bb = torch.zeros_like(x)
-            pp = torch.ones_like(x) * -1e38
-        else:
-            wkv = state["wkv"]
-            n = state["n"]
-            aa = state["aa"]
-            bb = state["bb"]
-            pp = state["pp"]
-
+        # Decay factor per channel: w in (0, 1)
         decay = torch.exp(-torch.exp(self.time_decay))
+        # Bonus attention weight: u in (0, 1)
+        u = torch.sigmoid(self.time_first)
 
-        ewkv = (aa + torch.exp(self.time_first + k) * v)
-        en = (bb + torch.exp(self.time_first + k))
+        if state is None:
+            numerator = u * k * v
+            denominator = u * k
+        else:
+            numerator = state["numerator"]
+            denominator = state["denominator"]
 
-        out = r * self.output(wkv / n)
+        # Current token's contribution (with u factor per RWKV formula)
+        kv_u = u * k * v
+        k_u = u * k
 
-        new_aa = decay * aa + torch.exp(k) * v
-        new_bb = decay * bb + torch.exp(k)
-        new_n = n + 1
+        # WKV computation
+        wkv = numerator / (denominator + 1e-8)
 
-        new_state = {
-            "wkv": ewkv / en if (en > 0).any() else wkv,
-            "n": new_n,
-            "aa": new_aa,
-            "bb": new_bb,
-            "pp": pp,
-        }
+        # Output with receptance gate
+        out = r * self.output(wkv)
+
+        # Update state for next token
+        # When state is None, current values already ARE the token's contribution,
+        # so just return them directly (no decay, no double-counting).
+        if state is None:
+            new_state = {
+                "numerator": kv_u,
+                "denominator": k_u,
+            }
+        else:
+            new_state = {
+                "numerator": decay * numerator + kv_u,
+                "denominator": decay * denominator + k_u,
+            }
 
         return out, new_state
 
@@ -778,9 +795,7 @@ class RWKVTiny(nn.Module):
         self.num_layers = num_layers
 
         self.embedding = nn.Embedding(vocab_size, d_model)
-        self.layers = nn.ModuleList([
-            RWKVLayer(d_model, hidden_factor) for _ in range(num_layers)
-        ])
+        self.layers = nn.ModuleList([RWKVLayer(d_model, hidden_factor) for _ in range(num_layers)])
         self.ln_out = nn.LayerNorm(d_model)
         self.head = nn.Linear(d_model, vocab_size)
 
@@ -828,6 +843,72 @@ class RWKVTiny(nn.Module):
         Returns:
             (logits over 256 bytes, new_state)
         """
+        x = torch.tensor([[byte_val]], dtype=torch.long)
+        logits, new_state = self.forward(x, state)
+        return logits.squeeze(0).squeeze(0), new_state
+
+    def get_initial_state(self, batch_size: int = 1) -> list[dict[str, Tensor]]:
+        """Get initial zero state."""
+        return [None for _ in range(self.num_layers)]
+
+
+class RWKVMedium(nn.Module):
+    """Medium RWKV model for sequence prediction in compression.
+
+    Larger than RWKVTiny with:
+    - d_model = 192
+    - 3 layers
+    - Higher capacity for capturing complex temporal patterns
+
+    Approx. 1.1M parameters (vs ~494K for RWKVTiny).
+    """
+
+    def __init__(
+        self,
+        vocab_size: int = 256,
+        d_model: int = 192,
+        num_layers: int = 3,
+        hidden_factor: int = 4,
+    ) -> None:
+        super().__init__()
+
+        self.vocab_size = vocab_size
+        self.d_model = d_model
+        self.num_layers = num_layers
+
+        self.embedding = nn.Embedding(vocab_size, d_model)
+        self.layers = nn.ModuleList([RWKVLayer(d_model, hidden_factor) for _ in range(num_layers)])
+        self.ln_out = nn.LayerNorm(d_model)
+        self.head = nn.Linear(d_model, vocab_size)
+
+    def forward(
+        self,
+        input_ids: Tensor,
+        state: list[dict[str, Tensor]] | None = None,
+    ) -> tuple[Tensor, list[dict[str, Tensor]]]:
+        """Forward pass."""
+        if input_ids.dim() == 1:
+            input_ids = input_ids.unsqueeze(1)
+
+        x = self.embedding(input_ids)
+
+        new_states = []
+        for i, layer in enumerate(self.layers):
+            layer_state = state[i] if state else None
+            x, new_state = layer(x, layer_state)
+            new_states.append(new_state)
+
+        x = self.ln_out(x)
+        logits = self.head(x)
+
+        return logits, new_states
+
+    def predict_next(
+        self,
+        byte_val: int,
+        state: list[dict[str, Tensor]] | None,
+    ) -> tuple[Tensor, list[dict[str, Tensor]]]:
+        """Predict next byte distribution from single byte."""
         x = torch.tensor([[byte_val]], dtype=torch.long)
         logits, new_state = self.forward(x, state)
         return logits.squeeze(0).squeeze(0), new_state
