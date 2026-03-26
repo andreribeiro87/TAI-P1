@@ -8,6 +8,9 @@ Available commands:
 - train-xgb: Train XGBoost meta-selector
 - train-maml: Train MAML meta-learning
 - train-bpe: Train BPE merge tables
+- train-mamba3-pretrain: Pre-train Mamba3 on next-byte prediction
+- train-mamba3-maml: MAML meta-training for Mamba3
+- train-rwkv-pretrain: Pre-train RWKV on next-byte prediction
 - export: Export weights to Rust format
 - evaluate: Evaluate compression performance
 - eda: Exploratory data analysis on training corpus
@@ -23,6 +26,7 @@ import typer
 from tqdm import tqdm
 
 from ml.features import extract_features, features_to_vector
+from ml.maml import MAMLConfig, train_maml_for_compression
 from ml.models import LearnedReorderMLP
 from ml.sampler import (
     SKIP_TRAINING_ARTIFACT_SUFFIXES,
@@ -30,10 +34,13 @@ from ml.sampler import (
     corpus_file_is_candidate,
 )
 from ml.train_learned_reorder import train as train_reorder_model
+from ml.train_mamba3 import Mamba3PretrainConfig
+from ml.train_mamba3 import train_mamba3_pretrain as _train_mamba3_pretrain
+from ml.train_mamba3_maml import Mamba3MAMLConfig
+from ml.train_mamba3_maml import train_mamba3_maml as _train_mamba3_maml
+from ml.train_rwkv import RWKVPretrainConfig
+from ml.train_rwkv import train_rwkv_pretrain as _train_rwkv_pretrain
 from ml.train_xgboost import train_xgboost_meta_selector
-from ml.maml import train_maml_for_compression, MAMLConfig
-from ml.train_mamba3 import train_mamba3_pretrain as _train_mamba3_pretrain, Mamba3PretrainConfig
-from ml.train_mamba3_maml import train_mamba3_maml as _train_mamba3_maml, Mamba3MAMLConfig
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -616,6 +623,46 @@ def train_mamba3_pretrain(
     )
 
     _train_mamba3_pretrain(
+        corpus_dir=corpus_dir,
+        output_dir=output_dir,
+        config=config,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+    )
+
+
+@app.command()
+def train_rwkv_pretrain(
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
+    d_model: int = typer.Option(128, "--d-model", help="Model dimension"),
+    num_layers: int = typer.Option(2, "--num-layers", help="Number of RWKV layers"),
+    hidden_factor: int = typer.Option(4, "--hidden-factor", help="Channel mix hidden factor"),
+    batch_size: int = typer.Option(64, "--batch-size", "-b", help="Batch size"),
+    seq_len: int = typer.Option(256, "--seq-len", help="Sequence length"),
+    learning_rate: float = typer.Option(1e-3, "--lr", help="Learning rate"),
+    num_epochs: int = typer.Option(10, "--epochs", help="Number of epochs"),
+    log_interval: int = typer.Option(100, "--log-interval", help="Log every N steps"),
+    device: str = typer.Option("auto", "--device", "-d", help="PyTorch device"),
+    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
+    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
+) -> None:
+    """Pre-train RWKV on next-byte prediction."""
+    config = RWKVPretrainConfig(
+        d_model=d_model,
+        num_layers=num_layers,
+        hidden_factor=hidden_factor,
+        batch_size=batch_size,
+        seq_len=seq_len,
+        learning_rate=learning_rate,
+        num_epochs=num_epochs,
+        log_interval=log_interval,
+        device=device,
+    )
+
+    _train_rwkv_pretrain(
         corpus_dir=corpus_dir,
         output_dir=output_dir,
         config=config,
