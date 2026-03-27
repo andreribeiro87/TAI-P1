@@ -162,9 +162,9 @@ impl Header {
                 )
             })?;
 
-            let mut len_buf = [0u8; 2];
+            let mut len_buf = [0u8; 4];
             reader.read_exact(&mut len_buf)?;
-            let mlen = u16::from_le_bytes(len_buf) as usize;
+            let mlen = u32::from_le_bytes(len_buf) as usize;
             let mut meta = vec![0u8; mlen];
             if mlen > 0 {
                 reader.read_exact(&mut meta)?;
