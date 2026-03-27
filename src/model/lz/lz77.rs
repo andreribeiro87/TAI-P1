@@ -70,10 +70,13 @@
 //! LZ77 algorithm: Abraham Lempel & Jacob Ziv (1977).
 //! LZMA literal coder: Igor Pavlov — <https://www.7-zip.org/sdk.html>.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 
-use super::{ALPHABET_SIZE, FP_ONE, MAX_DENOM, NUM_SLOTS, apply_method_d, build_alphabet, scale_blend_to_cumul};
+use super::{
+    apply_method_d, build_alphabet, scale_blend_to_cumul, ALPHABET_SIZE, FP_ONE, MAX_DENOM,
+    NUM_SLOTS,
+};
 
 // ── Window / hash parameters ─────────────────────────────────────────────────
 
@@ -107,7 +110,6 @@ const NO_POS: u32 = u32::MAX;
 /// Maximum entries in the LZ context table before new entries are silently
 /// dropped (encoder and decoder skip them identically).
 const MAX_LZ_CONTEXTS: usize = 65_536;
-
 
 // ── Frequency entries ────────────────────────────────────────────────────────
 
@@ -415,7 +417,13 @@ impl Lz77Model {
         if weight > 0 {
             let ctx = self.prev_byte as usize;
             let base = ctx * ns;
-            apply_method_d(&self.entries1_counts[base..base + ns], excl, ns, &mut weight, blend);
+            apply_method_d(
+                &self.entries1_counts[base..base + ns],
+                excl,
+                ns,
+                &mut weight,
+                blend,
+            );
         }
 
         // ── Level 0: Laplace global fallback ─────────────────────────────────
@@ -429,8 +437,7 @@ impl Lz77Model {
             if active_total_0 > 0 {
                 for s in 0..ns {
                     if !excl[s] {
-                        blend[s] +=
-                            weight * self.entry0.counts[s] as u64 / active_total_0;
+                        blend[s] += weight * self.entry0.counts[s] as u64 / active_total_0;
                     }
                 }
             } else {

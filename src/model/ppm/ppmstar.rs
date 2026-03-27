@@ -57,10 +57,10 @@
 //! <https://crates.io/crates/arithmetic-coding>.
 //! PPM* algorithm: Cleary, Teahan & Witten (1997); Shkarin (2002).
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 
-use super::{ContextEntry, LaplaceEntry, build_alphabet, scale_blend_to_cumul};
+use super::{build_alphabet, scale_blend_to_cumul, ContextEntry, LaplaceEntry};
 use super::{ALPHABET_SIZE, NUM_SLOTS};
 
 /// Maximum context order used by [`PpmStarModel`].
@@ -224,13 +224,21 @@ impl PpmStarModel {
     #[inline]
     fn ctx_key(ctx_buf: u64, ctx_buf_hi: u64, k: usize) -> u64 {
         if k <= 8 {
-            let mask = if k == 8 { u64::MAX } else { (1u64 << (8 * k)) - 1 };
+            let mask = if k == 8 {
+                u64::MAX
+            } else {
+                (1u64 << (8 * k)) - 1
+            };
             ctx_buf & mask
         } else {
             // Lower 8 bytes always from ctx_buf (full u64).
             // Upper (k-8) bytes from ctx_buf_hi, stored in the low bits of ctx_buf_hi.
             let hi_bytes = k - 8;
-            let hi_mask = if hi_bytes >= 8 { u64::MAX } else { (1u64 << (8 * hi_bytes)) - 1 };
+            let hi_mask = if hi_bytes >= 8 {
+                u64::MAX
+            } else {
+                (1u64 << (8 * hi_bytes)) - 1
+            };
             let hi_part = ctx_buf_hi & hi_mask;
             // XOR-fold to produce a unique 64-bit key.
             hi_part.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ctx_buf
@@ -261,9 +269,15 @@ impl PpmStarModel {
             if k == 1 {
                 let idx = (ctx_buf & 0xFF) as usize;
                 let base = idx * ns;
-                apply_order(&self.entries1_counts[base..base + ns],
-                            self.entries1_unique[idx], self.entries1_total[idx],
-                            excl, ns, &mut weight, blend);
+                apply_order(
+                    &self.entries1_counts[base..base + ns],
+                    self.entries1_unique[idx],
+                    self.entries1_total[idx],
+                    excl,
+                    ns,
+                    &mut weight,
+                    blend,
+                );
             } else {
                 let key = Self::ctx_key(ctx_buf, ctx_buf_hi, k);
                 if let Some(e) = self.entries_high[k - 2].get(&key) {
@@ -283,8 +297,7 @@ impl PpmStarModel {
             if active_total_0 > 0 {
                 for s in 0..ns {
                     if !excl[s] {
-                        blend[s] +=
-                            weight * self.entry0.counts[s] as u64 / active_total_0;
+                        blend[s] += weight * self.entry0.counts[s] as u64 / active_total_0;
                     }
                 }
             } else {
@@ -378,9 +391,8 @@ fn apply_order(
         return;
     }
 
-    let deterministic = active_unique == 1
-        && entry_unique == 1
-        && entry_total >= MIN_TOTAL_DETERMINISTIC;
+    let deterministic =
+        active_unique == 1 && entry_unique == 1 && entry_total >= MIN_TOTAL_DETERMINISTIC;
 
     let (match_w, new_weight) = if deterministic {
         (*weight, 0u64)

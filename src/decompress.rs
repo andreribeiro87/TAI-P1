@@ -1,22 +1,5 @@
 //! Decompression pipeline: compressed bytes → arithmetic decoding → output bytes.
 //!
-//! # Pipeline
-//!
-//! 1. **Header** – [`Header::read_from`] parses the magic bytes, model kind,
-//!    original length, transformation records, and optional model metadata.
-//! 2. **Model** – [`DynModel::from_header`] reconstructs the exact same
-//!    probability model that was used during compression.  For adaptive models
-//!    this is deterministic from the model kind alone; no frequency table is
-//!    needed in the header.
-//! 3. **Decode** – [`arithmetic_coding::Decoder`] recovers symbols one by one
-//!    from the arithmetic-coded bit stream until it encounters the EOF sentinel.
-//!    Preprocessing inverses from the header are then applied **last to first**,
-//!    matching the forward order used by [`crate::compress::compress`].
-//!
-//! Because both encoder and decoder call [`arithmetic_coding::Model::update`]
-//! after every symbol in the same order, their model states stay identical
-//! throughout, ensuring perfect reconstruction.
-//!
 //! Credit for the arithmetic-coding implementation:
 //! Jordan – <https://crates.io/crates/arithmetic-coding>
 
@@ -24,6 +7,7 @@ use std::io::{self, Cursor, Read};
 
 use arithmetic_coding::Decoder;
 use bitstream_io::{BigEndian, BitReader};
+use indicatif::{ProgressBar, ProgressStyle};
 use rayon::prelude::*;
 
 use crate::{
@@ -32,18 +16,30 @@ use crate::{
     transformation::inverse_by_kind,
 };
 
-/// Decompresses any TAI format (sequential `TAI1` or parallel `TAI2`).
-///
-/// Auto-detects the format from the 4-byte magic header and delegates to the
-/// appropriate implementation.
-///
-/// # Errors
-///
-/// Returns an [`io::Error`] if:
-/// - the magic bytes are invalid or the model-kind byte is unrecognised,
-/// - the bit stream is truncated or corrupt,
-/// - the number of decoded bytes does not match the header's `original_size`.
-#[inline]
+fn make_progress(len: u64, label: &str) -> ProgressBar {
+    let pb = ProgressBar::new(len);
+    pb.set_style(
+        ProgressStyle::with_template(
+            "  {prefix:.bold} [{bar:40.green/blue}] {pos}/{len} bytes ({per_sec}) {msg}",
+        )
+        .unwrap()
+        .progress_chars("█▓░"),
+    );
+    pb.set_prefix(label.to_string());
+    pb
+}
+
+fn make_spinner(label: &str) -> ProgressBar {
+    let pb = ProgressBar::new_spinner();
+    pb.set_style(
+        ProgressStyle::with_template("  {prefix:.bold} {spinner:.cyan} {msg}")
+            .unwrap()
+            .tick_strings(&["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]),
+    );
+    pb.set_prefix(label.to_string());
+    pb
+}
+
 pub fn decompress(data: &[u8]) -> io::Result<Vec<u8>> {
     if data.len() < 4 {
         return Err(io::Error::new(
@@ -57,7 +53,6 @@ pub fn decompress(data: &[u8]) -> io::Result<Vec<u8>> {
     }
 }
 
-/// Decompresses a sequential `TAI1` compressed file.
 fn decompress_sequential(data: &[u8]) -> io::Result<Vec<u8>> {
     let mut cursor = Cursor::new(data);
     let header = Header::read_from(&mut cursor)?;
@@ -69,40 +64,50 @@ fn decompress_sequential(data: &[u8]) -> io::Result<Vec<u8>> {
     };
     let model = DynModel::from_header(header.model_kind, freq_opt.as_ref());
 
+    let expected = header.original_size as u64;
+    let pb = make_progress(expected, "decoding");
+
     let bitreader = BitReader::endian(cursor, BigEndian);
     let mut decoder =
         Decoder::new(model, bitreader).unwrap_or_else(|_| panic!("failed to create decoder"));
 
-    let mut decoded: Vec<u8> = decoder
-        .decode_all()
-        .map(|result| result.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string())))
-        .collect::<io::Result<Vec<u8>>>()?;
+    let mut decoded = Vec::with_capacity(header.original_size as usize);
+    let update_every = (header.original_size as usize / 200).max(1);
+    let mut count = 0usize;
+
+    for result in decoder.decode_all() {
+        let byte = result.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        decoded.push(byte);
+        count += 1;
+        if count % update_every == 0 {
+            pb.set_position(count as u64);
+        }
+    }
+    pb.set_position(expected);
+    pb.finish_with_message("done");
 
     for (kind, meta) in header.transformations.iter().rev() {
+        let sp = make_spinner("inverse");
+        sp.set_message(format!("{kind:?}..."));
+        sp.enable_steady_tick(std::time::Duration::from_millis(80));
         decoded = inverse_by_kind(*kind, decoded, meta)?;
+        sp.finish_with_message(format!("{} bytes", decoded.len()));
     }
 
-    let output = decoded;
-
-    if output.len() != header.original_size as usize {
+    if decoded.len() != header.original_size as usize {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
                 "decompressed {} bytes but header says {}",
-                output.len(),
+                decoded.len(),
                 header.original_size
             ),
         ));
     }
 
-    Ok(output)
+    Ok(decoded)
 }
 
-/// Decompresses a parallel `TAI2` block-compressed file.
-///
-/// Reads the block table, decompresses each block in parallel using rayon,
-/// and concatenates the results in order.
-#[inline]
 fn decompress_parallel(data: &[u8]) -> io::Result<Vec<u8>> {
     let mut cursor = Cursor::new(data);
 
@@ -148,11 +153,18 @@ fn decompress_parallel(data: &[u8]) -> io::Result<Vec<u8>> {
         offset += len;
     }
 
+    let pb = make_progress(num_blocks as u64, "parallel");
     let decompressed_blocks: Result<Vec<Vec<u8>>, io::Error> = block_slices
         .par_iter()
-        .map(|block| decompress_sequential(block))
+        .enumerate()
+        .map(|(i, block)| {
+            let result = decompress_sequential(block);
+            pb.set_position((i + 1) as u64);
+            result
+        })
         .collect();
     let decompressed_blocks = decompressed_blocks?;
+    pb.finish_with_message("done");
 
     let total_len: usize = decompressed_blocks.iter().map(|b| b.len()).sum();
     let mut output = Vec::with_capacity(total_len);

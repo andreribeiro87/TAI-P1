@@ -59,7 +59,10 @@ pub struct BpeConfig {
 impl Default for BpeConfig {
     fn default() -> Self {
         Self {
-            static_merges: DEFAULT_MERGES.iter().map(|&(l, r)| (l as u16, r as u16)).collect(),
+            static_merges: DEFAULT_MERGES
+                .iter()
+                .map(|&(l, r)| (l as u16, r as u16))
+                .collect(),
             max_online_merges: MAX_MERGES,
         }
     }
@@ -150,7 +153,11 @@ impl BpeTransformation {
         counts
     }
 
-    fn decode_with_merges(sequence: &[u16], static_merges: &[(u16, u16)], online_merges: &[(u16, u16)]) -> Vec<u8> {
+    fn decode_with_merges(
+        sequence: &[u16],
+        static_merges: &[(u16, u16)],
+        online_merges: &[(u16, u16)],
+    ) -> Vec<u8> {
         if sequence.is_empty() {
             return Vec::new();
         }
@@ -273,7 +280,9 @@ impl BpeTransformation {
         }
 
         let max_count = pair_counts.values().copied().max().unwrap_or(0);
-        let text_like = data.iter().all(|&b| b >= 32 || b == b'\n' || b == b'\t' || b == b'\r');
+        let text_like = data
+            .iter()
+            .all(|&b| b >= 32 || b == b'\n' || b == b'\t' || b == b'\r');
 
         max_count >= MIN_FREQUENCY && text_like
     }
@@ -348,11 +357,8 @@ mod tests {
         let data = b"the quick brown fox jumps over the lazy dog the the the";
 
         let (sequence, merges) = bpe.bpe_encode(data);
-        let decoded = BpeTransformation::decode_with_merges(
-            &sequence,
-            &bpe.config.static_merges,
-            &merges,
-        );
+        let decoded =
+            BpeTransformation::decode_with_merges(&sequence, &bpe.config.static_merges, &merges);
 
         assert_eq!(decoded, data);
     }

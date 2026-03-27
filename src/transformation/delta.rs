@@ -265,18 +265,30 @@ impl Transformation for DeltaTransformation {
 
         match self.variant {
             DeltaVariant::FirstOrder => {
-                let first = extra.get(0).copied().unwrap_or(data.get(0).copied().unwrap_or(0));
+                let first = extra
+                    .get(0)
+                    .copied()
+                    .unwrap_or(data.get(0).copied().unwrap_or(0));
                 Self::delta_decode_first_order(&data, first)
             }
             DeltaVariant::SecondOrder => {
                 let initial = [
-                    extra.get(0).copied().unwrap_or(data.get(0).copied().unwrap_or(0)),
-                    extra.get(1).copied().unwrap_or(data.get(1).copied().unwrap_or(0)),
+                    extra
+                        .get(0)
+                        .copied()
+                        .unwrap_or(data.get(0).copied().unwrap_or(0)),
+                    extra
+                        .get(1)
+                        .copied()
+                        .unwrap_or(data.get(1).copied().unwrap_or(0)),
                 ];
                 Self::delta_decode_second_order(&data, initial)
             }
             DeltaVariant::Xor => {
-                let first = extra.get(0).copied().unwrap_or(data.get(0).copied().unwrap_or(0));
+                let first = extra
+                    .get(0)
+                    .copied()
+                    .unwrap_or(data.get(0).copied().unwrap_or(0));
                 Self::delta_decode_xor(&data, first)
             }
         }
@@ -316,13 +328,7 @@ mod tests {
 
     #[test]
     fn test_delta_second_order_roundtrip() {
-        let test_cases: &[&[u8]] = &[
-            b"",
-            b"a",
-            b"ab",
-            b"abcdef",
-            &[0, 2, 6, 12, 20, 30],
-        ];
+        let test_cases: &[&[u8]] = &[b"", b"a", b"ab", b"abcdef", &[0, 2, 6, 12, 20, 30]];
 
         for case in test_cases {
             let (encoded, initial) = DeltaTransformation::delta_encode_second_order(case);

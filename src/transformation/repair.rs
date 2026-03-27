@@ -258,7 +258,12 @@ mod tests {
 
     #[test]
     fn test_repair_roundtrip_repeated() {
-        let data: Vec<u8> = b"xyzxyzxyzxyzxyz".iter().copied().cycle().take(256).collect();
+        let data: Vec<u8> = b"xyzxyzxyzxyzxyz"
+            .iter()
+            .copied()
+            .cycle()
+            .take(256)
+            .collect();
         let (sequence, rules) = RepairTransformation::repair_encode(&data);
 
         let decoded = RepairTransformation::repair_decode(&sequence, &rules);

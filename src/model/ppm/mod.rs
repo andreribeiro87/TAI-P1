@@ -205,7 +205,10 @@ macro_rules! impl_ppm_model_trait {
             }
 
             fn symbol(&self, value: u32) -> Option<u8> {
-                let idx = self.cumul.partition_point(|&c| c <= value).saturating_sub(1);
+                let idx = self
+                    .cumul
+                    .partition_point(|&c| c <= value)
+                    .saturating_sub(1);
                 if idx < self.num_slots - 1 {
                     Some(self.slot_to_byte[idx])
                 } else {

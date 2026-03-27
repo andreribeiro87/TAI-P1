@@ -26,7 +26,7 @@
 use std::io::{self, Read, Write};
 
 use crate::{
-    model::{ALPHABET_SIZE, ModelKind},
+    model::{ModelKind, ALPHABET_SIZE},
     transformation::TransformationKind,
 };
 

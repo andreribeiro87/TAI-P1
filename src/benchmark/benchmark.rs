@@ -40,7 +40,7 @@ use plotters::style::text_anchor::{HPos, Pos, VPos};
 use crate::{
     compress::compress,
     decompress::decompress,
-    heuristic::{HeuristicMode, infer_model_by_file},
+    heuristic::{infer_model_by_file, HeuristicMode},
     mmap::mmap_read,
     model::ModelKind,
     transformation::bwt::BwtM03Transformation,
@@ -1005,7 +1005,11 @@ fn plot_metric<F>(
 
     let max_val = {
         let raw = results.iter().map(|r| value_fn(r)).fold(0.0f64, f64::max);
-        if raw < 1e-12 { 1.0 } else { raw * 1.15 }
+        if raw < 1e-12 {
+            1.0
+        } else {
+            raw * 1.15
+        }
     };
 
     let root = BitMapBackend::new(&path, (canvas_w, CANVAS_H)).into_drawing_area();
