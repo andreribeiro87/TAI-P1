@@ -78,7 +78,7 @@ def create_maml_checkpoint(
     for name, model in sorted(models.items()):
         state_dict = model.state_dict()
 
-        for param_name, sorted(state_dict.keys()):
+        for param_name in sorted(state_dict.keys()):
             param = state_dict[param_name]
             data = param.data.cpu().numpy().astype(np.float32).flatten()
 

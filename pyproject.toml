@@ -20,8 +20,8 @@ dependencies = [
     "typer>=0.12.0",
     "wandb>=0.25.1",
     "xgboost>=3.2.0",
-    "polars==1.37.1",
-    "polars-runtime-32",
+    # "polars==1.37.1",
+    # "polars-runtime-32",
 ]
 
 [tool.uv.sources]
