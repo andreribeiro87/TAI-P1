@@ -43,9 +43,9 @@ struct DecompressArgs {
     output: PathBuf,
 }
 
-use crate::heuristic::{HeuristicMode, infer_model_by_file};
-use crate::{compress::compress, decompress::decompress, model::ModelKind};
+use crate::heuristic::{infer_model_by_file, HeuristicMode};
 use crate::transformation::bwt::BwtM03Transformation;
+use crate::{compress::compress, decompress::decompress, model::ModelKind};
 
 /// Reads `input`, compresses it with the given `model`, and writes the result
 /// to `output`.

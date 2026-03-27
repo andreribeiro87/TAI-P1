@@ -14,6 +14,7 @@ use tai_p1::{
         bpe::BpeTransformation,
         bwt::BwtM03Transformation,
         delta::DeltaTransformation,
+        learned_reorder::{TransformAction, select_transformations},
         mtf::MtfTransformation,
         repair::RepairTransformation,
         rle::RleTransformation,
@@ -33,6 +34,8 @@ struct Cli {
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum CliTransform {
+    /// Let the trained reorder model select transforms automatically.
+    Auto,
     BwtM03,
     Mtf,
     Rle,
@@ -43,17 +46,50 @@ enum CliTransform {
     Bpe,
 }
 
+fn action_to_boxed(a: &TransformAction) -> Box<dyn Transformation> {
+    match a {
+        TransformAction::Bwt => Box::new(BwtM03Transformation {}),
+        TransformAction::Mtf => Box::new(MtfTransformation {}),
+        TransformAction::Rle => Box::new(RleTransformation {}),
+        TransformAction::DeltaFirstOrder => Box::new(DeltaTransformation::first_order()),
+        TransformAction::DeltaSecondOrder => Box::new(DeltaTransformation::second_order()),
+        TransformAction::DeltaXor => Box::new(DeltaTransformation::xor()),
+        TransformAction::Repair => Box::new(RepairTransformation {}),
+        TransformAction::Bpe => Box::new(BpeTransformation::new()),
+    }
+}
+
+fn auto_transform_pipeline(data: &[u8]) -> (Vec<Box<dyn Transformation>>, Vec<String>) {
+    let actions = select_transformations(data);
+    let names: Vec<String> = actions.iter().map(|a| format!("{a:?}")).collect();
+    let chain = actions.iter().map(|a| action_to_boxed(a)).collect();
+    (chain, names)
+}
+
 fn boxed_transform_pipeline(spec: &[CliTransform]) -> Vec<Box<dyn Transformation>> {
     spec.iter()
-        .map(|t| match t {
-            CliTransform::BwtM03 => Box::new(BwtM03Transformation {}) as Box<dyn Transformation>,
-            CliTransform::Mtf => Box::new(MtfTransformation {}) as Box<dyn Transformation>,
-            CliTransform::Rle => Box::new(RleTransformation {}) as Box<dyn Transformation>,
-            CliTransform::Delta1 => Box::new(DeltaTransformation::first_order()) as Box<dyn Transformation>,
-            CliTransform::Delta2 => Box::new(DeltaTransformation::second_order()) as Box<dyn Transformation>,
-            CliTransform::DeltaXor => Box::new(DeltaTransformation::xor()) as Box<dyn Transformation>,
-            CliTransform::Repair => Box::new(RepairTransformation {}) as Box<dyn Transformation>,
-            CliTransform::Bpe => Box::new(BpeTransformation::new()) as Box<dyn Transformation>,
+        .filter_map(|t| match t {
+            CliTransform::Auto => None, // handled separately
+            CliTransform::BwtM03 => {
+                Some(Box::new(BwtM03Transformation {}) as Box<dyn Transformation>)
+            }
+            CliTransform::Mtf => Some(Box::new(MtfTransformation {}) as Box<dyn Transformation>),
+            CliTransform::Rle => Some(Box::new(RleTransformation {}) as Box<dyn Transformation>),
+            CliTransform::Delta1 => {
+                Some(Box::new(DeltaTransformation::first_order()) as Box<dyn Transformation>)
+            }
+            CliTransform::Delta2 => {
+                Some(Box::new(DeltaTransformation::second_order()) as Box<dyn Transformation>)
+            }
+            CliTransform::DeltaXor => {
+                Some(Box::new(DeltaTransformation::xor()) as Box<dyn Transformation>)
+            }
+            CliTransform::Repair => {
+                Some(Box::new(RepairTransformation {}) as Box<dyn Transformation>)
+            }
+            CliTransform::Bpe => {
+                Some(Box::new(BpeTransformation::new()) as Box<dyn Transformation>)
+            }
         })
         .collect()
 }
@@ -197,19 +233,23 @@ fn main() {
             let model = model.unwrap_or_else(|| {
                 infer_model_by_file(input.to_str().unwrap_or(""), HeuristicMode::NormalFast)
             });
-            let chain = boxed_transform_pipeline(&transforms);
+
+            let (chain, transform_names) = if transforms.is_empty()
+                || transforms.iter().any(|t| matches!(t, CliTransform::Auto))
+            {
+                // Auto mode: use trained reorder model to select transforms
+                // auto_transform_pipeline(&data)
+                (Vec::new(), Vec::new())
+            } else {
+                let chain = boxed_transform_pipeline(&transforms);
+                let names: Vec<String> = transforms.iter().map(|t| format!("{t:?}")).collect();
+                (chain, names)
+            };
             let transform_refs: Vec<&dyn Transformation> =
                 chain.iter().map(|b| b.as_ref()).collect();
 
             println!("model: {}", model.label());
-            println!(
-                "transform pipeline: {}",
-                transforms
-                    .iter()
-                    .map(|t| format!("{t:?}"))
-                    .collect::<Vec<_>>()
-                    .join(" → ")
-            );
+            println!("transform pipeline: {}", transform_names.join(" → "));
             if let Some(bs) = block_size {
                 println!("parallel block size: {} bytes", bs);
             }

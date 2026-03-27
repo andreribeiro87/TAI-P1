@@ -63,10 +63,10 @@
 //! <https://crates.io/crates/arithmetic-coding>.
 //! PPMZ algorithm: Charles Bloom — <https://www.cbloom.com/src/ppmz.html>.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 
-use super::{ContextEntry, LaplaceEntry, build_alphabet, scale_blend_to_cumul};
+use super::{build_alphabet, scale_blend_to_cumul, ContextEntry, LaplaceEntry};
 
 /// Maximum context order used by [`PpmzModel`].
 pub const MAX_ORDER: usize = 3;
@@ -104,7 +104,10 @@ struct SeeCell {
 
 impl SeeCell {
     const fn primed() -> Self {
-        Self { hits: 6, escapes: 2 }
+        Self {
+            hits: 6,
+            escapes: 2,
+        }
     }
 
     #[inline]
@@ -437,4 +440,3 @@ impl Default for PpmzModel {
 }
 
 crate::impl_ppm_model_trait!(PpmzModel);
-

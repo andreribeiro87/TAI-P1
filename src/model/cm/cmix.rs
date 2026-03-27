@@ -81,8 +81,9 @@ const ETA: f64 = 0.03;
 /// Construct with [`CMixModel::new_with_active`] for both compression and
 /// decompression — both sides must receive the same active-byte mask so their
 /// internal state stays identical.
-use super::{    ALPHABET_SIZE, MAX_DENOM, MAX_O3, MAX_O4, NUM_SLOTS, SubEntry,
-    blend_f64_to_cumul, build_alphabet, normalize_log_weights, softmax_into,
+use super::{
+    blend_f64_to_cumul, build_alphabet, normalize_log_weights, softmax_into, SubEntry,
+    ALPHABET_SIZE, MAX_DENOM, MAX_O3, MAX_O4, NUM_SLOTS,
 };
 
 pub struct CMixModel {

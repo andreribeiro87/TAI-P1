@@ -67,7 +67,10 @@
 
 use std::collections::HashMap;
 
-use super::{ALPHABET_SIZE, FP_ONE, MAX_DENOM, NUM_SLOTS, apply_method_d, build_alphabet, scale_blend_to_cumul};
+use super::{
+    apply_method_d, build_alphabet, scale_blend_to_cumul, ALPHABET_SIZE, FP_ONE, MAX_DENOM,
+    NUM_SLOTS,
+};
 
 /// Maximum number of trie nodes (including root).
 ///
@@ -223,7 +226,13 @@ impl Lz78Model {
 
         // ── L1: current node (phrase-context) ───────────────────────────────
         if self.current_node != 0 {
-            apply_method_d(self.counts_of(self.current_node), excl, ns, &mut weight, blend);
+            apply_method_d(
+                self.counts_of(self.current_node),
+                excl,
+                ns,
+                &mut weight,
+                blend,
+            );
         }
 
         // ── L0: root counts (global fallback with Laplace +1) ───────────────

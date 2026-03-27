@@ -35,6 +35,7 @@ pub mod compress;
 pub mod decompress;
 pub mod header;
 pub mod heuristic;
+pub mod meta;
 pub mod lcg;
 pub mod mmap;
 pub mod model;

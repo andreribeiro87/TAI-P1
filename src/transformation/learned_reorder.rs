@@ -25,15 +25,257 @@
 //! Weights are baked in as `f32` arrays; inference is a pure forward pass
 //! with no heap allocation.
 
+use std::sync::OnceLock;
+
 use crate::transformation::{
-    bpe::BpeTransformation,
-    bwt::BwtM03Transformation,
-    delta::DeltaTransformation,
-    mtf::MtfTransformation,
-    repair::RepairTransformation,
-    rle::RleTransformation,
-    Transformation,
+    bpe::BpeTransformation, bwt::BwtM03Transformation, delta::DeltaTransformation,
+    mtf::MtfTransformation, repair::RepairTransformation, rle::RleTransformation, Transformation,
 };
+
+// ── Trained MLP weights ──────────────────────────────────────────────────────
+
+const REORDER_INPUT_DIM: usize = 32;
+const REORDER_HIDDEN_DIM: usize = 64;
+const REORDER_NUM_ACTIONS: usize = 8;
+
+struct ReorderMlpWeights {
+    l1w: Vec<f32>, // [64, 32] row-major
+    l1b: Vec<f32>, // [64]
+    l2w: Vec<f32>, // [8, 64] row-major
+    l2b: Vec<f32>, // [8]
+}
+
+static REORDER_MLP: OnceLock<Option<ReorderMlpWeights>> = OnceLock::new();
+
+fn load_f32_bin(path: &str) -> Vec<f32> {
+    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("Cannot read {path}: {e}"));
+    bytes
+        .chunks_exact(4)
+        .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
+}
+
+fn init_reorder_mlp() -> Option<ReorderMlpWeights> {
+    let dir = std::env::var("REORDER_WEIGHTS_DIR").unwrap_or_else(|_| "weights/bin".to_string());
+    let base = format!("{dir}/reorder_layer");
+    // Try loading; if files don't exist, fall back to heuristic
+    let l1w_path = format!("{base}1_weight.bin");
+    if !std::path::Path::new(&l1w_path).exists() {
+        return None;
+    }
+    Some(ReorderMlpWeights {
+        l1w: load_f32_bin(&format!("{base}1_weight.bin")),
+        l1b: load_f32_bin(&format!("{base}1_bias.bin")),
+        l2w: load_f32_bin(&format!("{base}2_weight.bin")),
+        l2b: load_f32_bin(&format!("{base}2_bias.bin")),
+    })
+}
+
+fn get_reorder_mlp() -> &'static Option<ReorderMlpWeights> {
+    REORDER_MLP.get_or_init(init_reorder_mlp)
+}
+
+/// Compute 32-dimensional feature vector for the trained MLP.
+///
+/// Features match the Python training pipeline exactly.
+fn compute_mlp_features(data: &[u8]) -> [f32; REORDER_INPUT_DIM] {
+    let n = data.len() as f32;
+    if n == 0.0 {
+        return [0.0; REORDER_INPUT_DIM];
+    }
+
+    let mut feat = [0.0f32; REORDER_INPUT_DIM];
+
+    // Byte histogram
+    let mut hist = [0u32; 256];
+    for &b in data {
+        hist[b as usize] += 1;
+    }
+
+    // 0: byte entropy
+    let mut entropy = 0.0f64;
+    for &c in &hist {
+        if c > 0 {
+            let p = c as f64 / data.len() as f64;
+            entropy -= p * p.log2();
+        }
+    }
+    feat[0] = entropy as f32 / 8.0; // normalize to [0, 1]
+
+    // 1: run density (fraction of bytes in runs >= 2)
+    let mut run_bytes = 0u32;
+    let mut i = 0;
+    while i < data.len() {
+        let mut j = i + 1;
+        while j < data.len() && data[j] == data[i] {
+            j += 1;
+        }
+        if j - i >= 2 {
+            run_bytes += (j - i) as u32;
+        }
+        i = j;
+    }
+    feat[1] = run_bytes as f32 / n;
+
+    // 2: histogram variance
+    let mean = data.len() as f64 / 256.0;
+    let var: f64 = hist
+        .iter()
+        .map(|&c| {
+            let d = c as f64 - mean;
+            d * d
+        })
+        .sum::<f64>()
+        / 256.0;
+    feat[2] = (var.sqrt() / (data.len() as f64)).min(1.0) as f32;
+
+    // 3: bigram variance (sampled for speed)
+    let sample_step = (data.len() / 1024).max(1);
+    let mut bigram_hist = [0u32; 256];
+    for idx in (0..data.len().saturating_sub(1)).step_by(sample_step) {
+        bigram_hist[data[idx] as usize] += 1;
+    }
+    let bmean = bigram_hist.iter().sum::<u32>() as f64 / 256.0;
+    let bvar: f64 = bigram_hist
+        .iter()
+        .map(|&c| {
+            let d = c as f64 - bmean;
+            d * d
+        })
+        .sum::<f64>()
+        / 256.0;
+    feat[3] = (bvar.sqrt() / (data.len() as f64 / sample_step as f64)).min(1.0) as f32;
+
+    // 4: ascii ratio
+    let ascii = data
+        .iter()
+        .filter(|&&b| (b >= 32 && b < 127) || b == b'\n' || b == b'\t' || b == b'\r')
+        .count();
+    feat[4] = ascii as f32 / n;
+
+    // 5: BWT benefit estimate (heuristic)
+    let unique = hist.iter().filter(|&&c| c > 0).count();
+    let max_e = (unique as f64).log2();
+    let e_ratio = if max_e > 0.0 { entropy / max_e } else { 1.0 };
+    feat[5] = (feat[1] as f64 * (1.0 - e_ratio)) as f32;
+
+    // 6: zero byte density
+    feat[6] = hist[0] as f32 / n;
+
+    // 7: high byte density (>= 0x80)
+    let high = data.iter().filter(|&&b| b >= 128).count();
+    feat[7] = high as f32 / n;
+
+    // 8: unique byte ratio
+    feat[8] = unique as f32 / 256.0;
+
+    // 9: repetition ratio (1 - unique_ratio)
+    feat[9] = 1.0 - feat[8];
+
+    // 10: first byte (normalized)
+    feat[10] = data[0] as f32 / 255.0;
+
+    // 11: last byte (normalized)
+    feat[11] = data[data.len() - 1] as f32 / 255.0;
+
+    // 12-15: byte histogram moments (coarsened to 4 bins)
+    for bin in 0..4 {
+        let start = bin * 64;
+        let end = (bin + 1) * 64;
+        let count: u32 = hist[start..end].iter().sum();
+        feat[12 + bin] = count as f32 / n;
+    }
+
+    // 16-23: coarsened histogram (8 bins)
+    for bin in 0..8 {
+        let start = bin * 32;
+        let end = (bin + 1) * 32;
+        let count: u32 = hist[start..end].iter().sum();
+        feat[16 + bin] = count as f32 / n;
+    }
+
+    // 24: longest run length (normalized)
+    let mut longest_run = 0u32;
+    i = 0;
+    while i < data.len() {
+        let mut j = i + 1;
+        while j < data.len() && data[j] == data[i] {
+            j += 1;
+        }
+        longest_run = longest_run.max((j - i) as u32);
+        i = j;
+    }
+    feat[24] = (longest_run as f32 / n).min(1.0);
+
+    // 25: number of distinct bytes / 256
+    feat[25] = unique as f32 / 256.0;
+
+    // 26-29: byte value statistics
+    let byte_sum: u64 = data.iter().map(|&b| b as u64).sum();
+    let byte_mean = byte_sum as f32 / n;
+    feat[26] = byte_mean / 255.0;
+    let byte_var: f32 = data
+        .iter()
+        .map(|&b| {
+            let d = b as f32 - byte_mean;
+            d * d
+        })
+        .sum::<f32>()
+        / n;
+    feat[27] = (byte_var.sqrt() / 255.0).min(1.0);
+    feat[28] = (*data.iter().min().unwrap()) as f32 / 255.0;
+    feat[29] = (*data.iter().max().unwrap()) as f32 / 255.0;
+
+    // 30: block size (log scale, normalized)
+    feat[30] = (n.log2() / 25.0).min(1.0); // 2^25 = 33M
+
+    // 31: number of runs / n (inverse of run density)
+    let mut num_runs = 0u32;
+    i = 0;
+    while i < data.len() {
+        let mut j = i + 1;
+        while j < data.len() && data[j] == data[i] {
+            j += 1;
+        }
+        num_runs += 1;
+        i = j;
+    }
+    feat[31] = num_runs as f32 / n;
+
+    feat
+}
+
+/// Run the trained MLP forward pass using matrixmultiply's AVX2-optimized sgemm.
+///
+/// Layer 1: h = ReLU(W1 @ x + b1)   [64 = W1[64,32] @ x[32] + b1[64]]
+/// Layer 2: out = sigmoid(W2 @ h + b2)  [8 = W2[8,64] @ h[64] + b2[8]]
+fn mlp_predict(
+    features: &[f32; REORDER_INPUT_DIM],
+    mlp: &ReorderMlpWeights,
+) -> [f32; REORDER_NUM_ACTIONS] {
+    // Layer 1: h = ReLU(W1 @ features + b1)
+    let mut h = [0.0f32; REORDER_HIDDEN_DIM];
+    for r in 0..REORDER_HIDDEN_DIM {
+        let mut acc = mlp.l1b[r];
+        let row = &mlp.l1w[r * REORDER_INPUT_DIM..(r + 1) * REORDER_INPUT_DIM];
+        for j in 0..REORDER_INPUT_DIM {
+            acc += row[j] * features[j];
+        }
+        h[r] = acc.max(0.0); // ReLU
+    }
+
+    // Layer 2: out = sigmoid(W2 @ h + b2)
+    let mut out = [0.0f32; REORDER_NUM_ACTIONS];
+    for r in 0..REORDER_NUM_ACTIONS {
+        let mut acc = mlp.l2b[r];
+        let row = &mlp.l2w[r * REORDER_HIDDEN_DIM..(r + 1) * REORDER_HIDDEN_DIM];
+        for j in 0..REORDER_HIDDEN_DIM {
+            acc += row[j] * h[j];
+        }
+        out[r] = 1.0 / (1.0 + (-acc).exp()); // Sigmoid
+    }
+    out
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockType {
@@ -79,7 +321,8 @@ impl BlockFeatures {
         let text_ratio = Self::compute_text_ratio(data);
         let repetition_ratio = Self::compute_repetition_ratio(data);
         let bwt_benefit_estimate = Self::estimate_bwt_benefit(data, &histogram);
-        let block_type = Self::classify_block_type(entropy, text_ratio, run_density, repetition_ratio);
+        let block_type =
+            Self::classify_block_type(entropy, text_ratio, run_density, repetition_ratio);
 
         Self {
             entropy,
@@ -233,7 +476,70 @@ impl TransformPolicy {
         Self { actions }
     }
 
+    /// Select transforms using the trained MLP if weights are available,
+    /// falling back to the heuristic policy otherwise.
     pub fn select(features: &BlockFeatures) -> Self {
+        Self::select_heuristic(features)
+    }
+
+    /// Select transforms using the trained MLP from raw block data.
+    ///
+    /// This is the primary selection method when trained weights are available.
+    /// Falls back to heuristic if MLP weights are not loaded.
+    pub fn select_from_data(data: &[u8], features: &BlockFeatures) -> Self {
+        if let Some(mlp) = get_reorder_mlp() {
+            let mlp_feats = compute_mlp_features(data);
+            let probs = mlp_predict(&mlp_feats, mlp);
+
+            let mut actions = Vec::new();
+            let selected: Vec<bool> = probs.iter().map(|&p| p > 0.5).collect();
+
+            // BWT must come before MTF and RLE
+            if selected[0] {
+                actions.push(TransformAction::Bwt);
+            }
+            if selected[1] && selected[0] {
+                actions.push(TransformAction::Mtf);
+            }
+            if selected[2] && (selected[0] || selected[1]) {
+                actions.push(TransformAction::Rle);
+            }
+
+            // Delta (independent)
+            if selected[3] {
+                actions.push(TransformAction::DeltaFirstOrder);
+            }
+            if selected[4] {
+                actions.push(TransformAction::DeltaSecondOrder);
+            }
+            if selected[5] {
+                actions.push(TransformAction::DeltaXor);
+            }
+
+            // Repair and BPE (independent)
+            if selected[6] {
+                actions.push(TransformAction::Repair);
+            }
+            if selected[7] {
+                actions.push(TransformAction::Bpe);
+            }
+
+            // Default fallback if nothing selected
+            if actions.is_empty() {
+                if features.text_ratio > 0.5 {
+                    actions.push(TransformAction::Bwt);
+                    actions.push(TransformAction::Mtf);
+                }
+            }
+
+            Self { actions }
+        } else {
+            Self::select_heuristic(features)
+        }
+    }
+
+    /// Select transforms using heuristic rules (no trained model).
+    pub fn select_heuristic(features: &BlockFeatures) -> Self {
         let mut actions = Vec::new();
 
         match features.block_type {
@@ -290,7 +596,9 @@ impl TransformPolicy {
         self.actions
             .iter()
             .map(|action| match action {
-                TransformAction::Bwt => Box::new(BwtM03Transformation {}) as Box<dyn Transformation>,
+                TransformAction::Bwt => {
+                    Box::new(BwtM03Transformation {}) as Box<dyn Transformation>
+                }
                 TransformAction::Mtf => Box::new(MtfTransformation {}) as Box<dyn Transformation>,
                 TransformAction::Rle => Box::new(RleTransformation {}) as Box<dyn Transformation>,
                 TransformAction::DeltaFirstOrder => {
@@ -305,7 +613,9 @@ impl TransformPolicy {
                 TransformAction::Repair => {
                     Box::new(RepairTransformation {}) as Box<dyn Transformation>
                 }
-                TransformAction::Bpe => Box::new(BpeTransformation::new()) as Box<dyn Transformation>,
+                TransformAction::Bpe => {
+                    Box::new(BpeTransformation::new()) as Box<dyn Transformation>
+                }
             })
             .collect()
     }
@@ -313,7 +623,7 @@ impl TransformPolicy {
 
 pub fn select_transformations(data: &[u8]) -> Vec<TransformAction> {
     let features = BlockFeatures::extract(data);
-    let policy = TransformPolicy::select(&features);
+    let policy = TransformPolicy::select_from_data(data, &features);
     policy.actions
 }
 

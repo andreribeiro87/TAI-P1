@@ -53,8 +53,8 @@ use std::collections::HashMap;
 /// Maximum context order used by [`PpmModel`].
 pub const MAX_ORDER: usize = 3;
 
+use super::{build_alphabet, scale_blend_to_cumul, LaplaceEntry};
 use super::{ALPHABET_SIZE, NUM_SLOTS};
-use super::{LaplaceEntry, build_alphabet, scale_blend_to_cumul};
 
 /// Denominator cap shared with all other models in this crate.
 ///
@@ -66,7 +66,6 @@ pub const MAX_DENOM: u32 = 1 << 14;
 /// Maximum entries kept in the order-3 context map before new contexts are
 /// silently dropped (both encoder and decoder skip them identically).
 const MAX_CONTEXTS_ORDER3: usize = 500_000;
-
 
 // ── PPM-lite model ────────────────────────────────────────────────────────────
 

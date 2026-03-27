@@ -25,7 +25,7 @@ from torch.optim import AdamW
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from ml.models import RWKVTiny
+from ml.models import RWKVMedium, RWKVTiny
 from ml.train_mamba3 import ByteSequenceDataset, cosine_decay_with_warmup
 
 try:
@@ -41,21 +41,32 @@ class RWKVPretrainConfig:
     """Configuration for RWKV pre-training."""
 
     vocab_size: int = 256
-    d_model: int = 128
-    num_layers: int = 2
+    d_model: int | None = None
+    num_layers: int | None = None
     hidden_factor: int = 4
+    model_size: str = "tiny"  # "tiny" or "medium"
 
     batch_size: int = 64
-    seq_len: int = 256
-    learning_rate: float = 1e-3
+    seq_len: int = 512
+    learning_rate: float = 5e-4
     weight_decay: float = 0.01
     num_epochs: int = 10
     grad_clip: float = 1.0
-    warmup_steps: int = 300
+    warmup_steps: int = 500
 
     device: str = "auto"
     log_interval: int = 100
     save_interval: int = 5
+
+    patience: int = 0
+    min_delta: float = 1e-4
+
+    def __post_init__(self):
+        """Set appropriate defaults based on model size if not specified."""
+        if self.d_model is None:
+            self.d_model = 192 if self.model_size == "medium" else 128
+        if self.num_layers is None:
+            self.num_layers = 3 if self.model_size == "medium" else 2
 
 
 def train_rwkv_pretrain(
@@ -98,6 +109,7 @@ def train_rwkv_pretrain(
             project=wandb_project,
             name=wandb_run_name if wandb_run_name is not None else "rwkv_pretrain",
             config={
+                "model_size": config.model_size,
                 "vocab_size": config.vocab_size,
                 "d_model": config.d_model,
                 "num_layers": config.num_layers,
@@ -112,15 +124,27 @@ def train_rwkv_pretrain(
             },
         )
 
-    model = RWKVTiny(
-        vocab_size=config.vocab_size,
-        d_model=config.d_model,
-        num_layers=config.num_layers,
-        hidden_factor=config.hidden_factor,
-    ).to(device)
+    # Select model based on config.model_size
+    if config.model_size == "medium":
+        model = RWKVMedium(
+            vocab_size=config.vocab_size,
+            d_model=config.d_model,
+            num_layers=config.num_layers,
+            hidden_factor=config.hidden_factor,
+        ).to(device)
+        model_class_name = "RWKVMedium"
+    else:  # "tiny"
+        model = RWKVTiny(
+            vocab_size=config.vocab_size,
+            d_model=config.d_model,
+            num_layers=config.num_layers,
+            hidden_factor=config.hidden_factor,
+        ).to(device)
+        model_class_name = "RWKVTiny"
 
     num_params = sum(p.numel() for p in model.parameters())
-    print(f"Model parameters: {num_params:,} ({num_params / 1e6:.2f}M)")
+    print(f"Model: {model_class_name}")
+    print(f"Model parameters: {num_params:,} ({num_params / 1e6:.3f}M)")
 
     print(f"\n{'=' * 70}")
     print("LOADING DATASET")
@@ -154,14 +178,25 @@ def train_rwkv_pretrain(
     history: dict[str, list[float]] = {"train_loss": [], "lr": [], "bits_per_byte": []}
     global_step = 0
 
+    ema_loss: float | None = None
+    ema_decay = 0.99
+    best_ema = float("inf")
+    steps_without_improvement = 0
+    best_state_dict = None
+    early_stopped = False
+
     print(f"\n{'=' * 70}")
     print("STARTING TRAINING")
     print(f"{'=' * 70}")
     print(f"Total epochs: {config.num_epochs}")
     print(f"Steps per epoch: {len(dataloader)}")
     print(f"Total steps: {total_steps}")
+    if config.patience > 0:
+        print(f"Early stopping: patience={config.patience} steps, min_delta={config.min_delta}")
 
     for epoch in range(config.num_epochs):
+        if early_stopped:
+            break
         model.train()
         epoch_loss = 0.0
         num_batches = 0
@@ -197,20 +232,45 @@ def train_rwkv_pretrain(
 
             optimizer.step()
 
-            epoch_loss += loss.item()
+            step_loss = loss.item()
+            epoch_loss += step_loss
             num_batches += 1
             global_step += 1
+
+            ema_loss = (
+                step_loss
+                if ema_loss is None
+                else ema_decay * ema_loss + (1 - ema_decay) * step_loss
+            )
+
+            if config.patience > 0 and global_step > config.warmup_steps:
+                if ema_loss < best_ema - config.min_delta:
+                    best_ema = ema_loss
+                    steps_without_improvement = 0
+                    best_state_dict = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+                else:
+                    steps_without_improvement += 1
+                    if steps_without_improvement >= config.patience:
+                        print(
+                            f"\nEarly stopping at step {global_step} "
+                            f"(no improvement for {config.patience} steps, best EMA={best_ema:.4f})"
+                        )
+                        early_stopped = True
+                        break
 
             if global_step % config.log_interval == 0:
                 avg_loss = epoch_loss / num_batches
                 bits_per_byte = avg_loss / np.log(2)
-                pbar.set_postfix(
-                    {
-                        "loss": f"{avg_loss:.4f}",
-                        "bpb": f"{bits_per_byte:.2f}",
-                        "lr": f"{lr:.2e}",
-                    }
-                )
+                postfix = {
+                    "loss": f"{avg_loss:.4f}",
+                    "bpb": f"{bits_per_byte:.2f}",
+                    "lr": f"{lr:.2e}",
+                }
+                if ema_loss is not None:
+                    postfix["ema"] = f"{ema_loss:.4f}"
+                if config.patience > 0 and global_step > config.warmup_steps:
+                    postfix["wait"] = f"{steps_without_improvement}/{config.patience}"
+                pbar.set_postfix(postfix)
 
                 if use_wandb:
                     wandb.log(
@@ -218,6 +278,7 @@ def train_rwkv_pretrain(
                             "train_loss": avg_loss,
                             "bits_per_byte": bits_per_byte,
                             "learning_rate": lr,
+                            "ema_loss": ema_loss,
                             "global_step": global_step,
                             "epoch": epoch + 1,
                         }
@@ -239,6 +300,7 @@ def train_rwkv_pretrain(
                     "model_state_dict": model.state_dict(),
                     "optimizer_state_dict": optimizer.state_dict(),
                     "config": {
+                        "model_size": config.model_size,
                         "vocab_size": config.vocab_size,
                         "d_model": config.d_model,
                         "num_layers": config.num_layers,
@@ -249,12 +311,17 @@ def train_rwkv_pretrain(
             )
             print(f"  Saved checkpoint to {checkpoint_path}")
 
+    if best_state_dict is not None:
+        model.load_state_dict(best_state_dict)
+        print(f"\nRestored best model (EMA loss={best_ema:.4f})")
+
     final_path = output_dir / "rwkv_pretrain_final.pt"
     torch.save(
         {
             "epoch": config.num_epochs,
             "model_state_dict": model.state_dict(),
             "config": {
+                "model_size": config.model_size,
                 "vocab_size": config.vocab_size,
                 "d_model": config.d_model,
                 "num_layers": config.num_layers,
@@ -266,7 +333,8 @@ def train_rwkv_pretrain(
     print(f"Final model saved to {final_path}")
 
     metadata = {
-        "model": "RWKVTiny",
+        "model": model_class_name,
+        "model_size": config.model_size,
         "num_parameters": num_params,
         "final_loss": history["train_loss"][-1],
         "final_bpb": history["bits_per_byte"][-1],
@@ -304,14 +372,21 @@ if __name__ == "__main__":
     parser.add_argument(
         "--d-model",
         type=int,
-        default=128,
-        help="Model dimension",
+        default=None,
+        help="Model dimension (default: 128 for tiny, 192 for medium)",
     )
     parser.add_argument(
         "--num-layers",
         type=int,
-        default=2,
-        help="Number of RWKV layers",
+        default=None,
+        help="Number of RWKV layers (default: 2 for tiny, 3 for medium)",
+    )
+    parser.add_argument(
+        "--model-size",
+        type=str,
+        choices=["tiny", "medium"],
+        default="tiny",
+        help="Model size: 'tiny' (d_model=128, 2 layers) or 'medium' (d_model=192, 3 layers)",
     )
     parser.add_argument(
         "--batch-size",
@@ -322,13 +397,13 @@ if __name__ == "__main__":
     parser.add_argument(
         "--seq-len",
         type=int,
-        default=256,
+        default=512,
         help="Sequence length",
     )
     parser.add_argument(
         "--learning-rate",
         type=float,
-        default=1e-3,
+        default=5e-4,
         help="Learning rate",
     )
     parser.add_argument(
@@ -355,10 +430,23 @@ if __name__ == "__main__":
         default=None,
         help="Weights & Biases run name",
     )
+    parser.add_argument(
+        "--patience",
+        type=int,
+        default=0,
+        help="Early stopping patience in steps (0 = disabled)",
+    )
+    parser.add_argument(
+        "--min-delta",
+        type=float,
+        default=1e-4,
+        help="Minimum EMA improvement for early stopping",
+    )
 
     args = parser.parse_args()
 
     config = RWKVPretrainConfig(
+        model_size=args.model_size,
         d_model=args.d_model,
         num_layers=args.num_layers,
         batch_size=args.batch_size,
@@ -366,6 +454,8 @@ if __name__ == "__main__":
         learning_rate=args.learning_rate,
         num_epochs=args.num_epochs,
         log_interval=args.log_interval,
+        patience=args.patience,
+        min_delta=args.min_delta,
     )
 
     train_rwkv_pretrain(

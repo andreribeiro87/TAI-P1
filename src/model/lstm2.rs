@@ -131,7 +131,6 @@ const LAPLACE_ALPHA: f32 = 0.005;
 /// Denominator cap shared with all models.
 pub const MAX_DENOM: u32 = 1 << 14;
 
-
 // ── Helpers ─────────────────────────────────────────────────────────────────
 
 /// Logistic sigmoid, numerically stable for large negative inputs.

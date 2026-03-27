@@ -10,6 +10,7 @@ opt-level = 3
 [dependencies]
 arithmetic-coding = { rev = "7ccc64e", git = "https://github.com/andreribeiro87/arithmetic-coding.git" }
 bitstream-io = "4.4.0"
+burn = { version = "0.20.1", features = ["ndarray"] }
 clap = { version = "4.5.60", features = ["derive"] }
 hex = "0.4.3"
 memmap2 = "0.9.10"
@@ -18,3 +19,4 @@ plotters = { version = "0.3.7", features = [
     "bitmap_encoder",
 ] }
 rayon = "1.11.0"
+indicatif = "0.17.11"

@@ -554,6 +554,8 @@ def train(
     loss_gamma: float = 2.0,
     loss_alpha: float = 0.25,
     loss_clip: float = 0.05,
+    patience: int = 0,
+    min_delta: float = 1e-4,
 ) -> None:
     """Train the transform policy MLP with caching and logging.
 
@@ -587,6 +589,8 @@ def train(
         loss_gamma: Gamma parameter for Focal/ASL losses (focusing strength). Default 2.0.
         loss_alpha: Alpha parameter for Focal loss (positive/negative balance). Default 0.25.
         loss_clip: Clip threshold for ASL negative samples. Default 0.05.
+        patience: Early stopping patience in steps (0 = disabled). Default 0.
+        min_delta: Minimum EMA improvement for early stopping. Default 1e-4.
     """
     output_dir = output_dir / "reorder"
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -802,7 +806,6 @@ def train(
     )
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
 
-    
     print(f"Model name base: {model_base_name}")
 
     print(f"\n{'=' * 70}")
@@ -815,11 +818,24 @@ def train(
     best_val_loss = float("inf")
     training_start_time = time.time()
 
+    ema_loss: float | None = None
+    ema_decay = 0.99
+    best_ema = float("inf")
+    steps_without_improvement = 0
+    best_state_dict = None
+    early_stopped = False
+    global_step = 0
+
+    if patience > 0:
+        print(f"Early stopping: patience={patience} steps, min_delta={min_delta}")
+
     epoch_rng = np.random.RandomState(sampler_seed if sampler_seed is not None else 42)
     n_train = len(train_features)
 
     # Training loop with per-epoch sampling
     for epoch in range(epochs):
+        if early_stopped:
+            break
         epoch_start = time.time()
 
         # Sample a fresh subset of training data each epoch
@@ -860,8 +876,39 @@ def train(
             loss_val.backward()
             optimizer.step()
 
-            train_loss += loss_val.item()
-            pbar.set_postfix({"loss": f"{loss_val.item():.4f}"})
+            step_loss = loss_val.item()
+            train_loss += step_loss
+            global_step += 1
+
+            ema_loss = (
+                step_loss
+                if ema_loss is None
+                else ema_decay * ema_loss + (1 - ema_decay) * step_loss
+            )
+
+            if patience > 0:
+                if ema_loss < best_ema - min_delta:
+                    best_ema = ema_loss
+                    steps_without_improvement = 0
+                    best_state_dict = {
+                        k: v.detach().cpu().clone() for k, v in model.state_dict().items()
+                    }
+                else:
+                    steps_without_improvement += 1
+                    if steps_without_improvement >= patience:
+                        print(
+                            f"\nEarly stopping at step {global_step} "
+                            f"(no improvement for {patience} steps, best EMA={best_ema:.4f})"
+                        )
+                        early_stopped = True
+                        break
+
+            postfix = {"loss": f"{step_loss:.4f}"}
+            if ema_loss is not None:
+                postfix["ema"] = f"{ema_loss:.4f}"
+            if patience > 0:
+                postfix["wait"] = f"{steps_without_improvement}/{patience}"
+            pbar.set_postfix(postfix)
 
         avg_train_loss = train_loss / len(epoch_loader)
 
@@ -884,6 +931,8 @@ def train(
                     "val_accuracy": val_acc,
                     "epoch_time": epoch_time,
                     "learning_rate": optimizer.param_groups[0]["lr"],
+                    "ema_loss": ema_loss,
+                    "global_step": global_step,
                 }
             )
 
@@ -908,6 +957,10 @@ def train(
 
     total_time = time.time() - training_start_time
     print(f"\nTraining completed in {total_time / 60:.1f} minutes")
+
+    if best_state_dict is not None:
+        model.load_state_dict(best_state_dict)
+        print(f"Restored best model (EMA loss={best_ema:.4f})")
 
     # Save final model
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1173,6 +1226,18 @@ if __name__ == "__main__":
         default=0.05,
         help="Clip threshold for ASL negative samples. Default 0.05.",
     )
+    parser.add_argument(
+        "--patience",
+        type=int,
+        default=0,
+        help="Early stopping patience in steps (0 = disabled)",
+    )
+    parser.add_argument(
+        "--min-delta",
+        type=float,
+        default=1e-4,
+        help="Minimum EMA improvement for early stopping",
+    )
 
     args = parser.parse_args()
     scope = (
@@ -1209,4 +1274,6 @@ if __name__ == "__main__":
         loss_gamma=args.loss_gamma,
         loss_alpha=args.loss_alpha,
         loss_clip=args.loss_clip,
+        patience=args.patience,
+        min_delta=args.min_delta,
     )

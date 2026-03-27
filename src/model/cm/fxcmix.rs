@@ -118,8 +118,8 @@ const MATCH_BOOST: u32 = 16;
 /// decompression.  Both sides must receive the same active-byte mask so that
 /// their internal states stay identical.
 use super::{
-    ALPHABET_SIZE, MAX_DENOM, MAX_O3, MAX_O4, NUM_SLOTS, SubEntry,
-    blend_f64_to_cumul, build_alphabet, normalize_log_weights, softmax_into,
+    blend_f64_to_cumul, build_alphabet, normalize_log_weights, softmax_into, SubEntry,
+    ALPHABET_SIZE, MAX_DENOM, MAX_O3, MAX_O4, NUM_SLOTS,
 };
 
 pub struct FxCmixModel {

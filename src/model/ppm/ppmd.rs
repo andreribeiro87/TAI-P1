@@ -56,10 +56,10 @@
 //! <https://crates.io/crates/arithmetic-coding>.
 //! PPMd algorithm: Dmitry Shkarin — <https://www.7-zip.org/>.
 
-use std::collections::HashMap;
 use std::collections::hash_map::Entry;
+use std::collections::HashMap;
 
-use super::{ContextEntry, LaplaceEntry, build_alphabet, scale_blend_to_cumul};
+use super::{build_alphabet, scale_blend_to_cumul, ContextEntry, LaplaceEntry};
 
 /// Maximum context order used by [`PpmdModel`].
 pub const MAX_ORDER: usize = 8;
@@ -213,7 +213,11 @@ impl PpmdModel {
     /// `k` must be in `1..=8`.  For `k == 8` the mask covers all 64 bits.
     #[inline]
     fn ctx_key(ctx_buf: u64, k: usize) -> u64 {
-        let mask = if k >= 8 { u64::MAX } else { (1u64 << (8 * k)) - 1 };
+        let mask = if k >= 8 {
+            u64::MAX
+        } else {
+            (1u64 << (8 * k)) - 1
+        };
         ctx_buf & mask
     }
 
@@ -243,7 +247,13 @@ impl PpmdModel {
             let contributed = if k == 1 {
                 let idx = (ctx_buf & 0xFF) as usize;
                 let base = idx * ns;
-                apply_order_d(&self.entries1_counts[base..base + ns], excl, ns, &mut weight, blend)
+                apply_order_d(
+                    &self.entries1_counts[base..base + ns],
+                    excl,
+                    ns,
+                    &mut weight,
+                    blend,
+                )
             } else {
                 let key = Self::ctx_key(ctx_buf, k);
                 match self.entries_high[k - 2].get(&key) {
@@ -266,8 +276,7 @@ impl PpmdModel {
             if active_total_0 > 0 {
                 for s in 0..ns {
                     if !excl[s] {
-                        blend[s] +=
-                            weight * self.entry0.counts[s] as u64 / active_total_0;
+                        blend[s] += weight * self.entry0.counts[s] as u64 / active_total_0;
                     }
                 }
             } else {

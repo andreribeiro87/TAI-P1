@@ -95,6 +95,9 @@ class Mamba3PretrainConfig:
     log_interval: int = 100
     save_interval: int = 1000
 
+    patience: int = 0
+    min_delta: float = 1e-4
+
 
 class ByteSequenceDataset(IterableDataset):
     """Iterable dataset for byte sequences from corpus."""
@@ -308,14 +311,25 @@ def train_mamba3_pretrain(
     global_step = 0
     epoch_losses = []
 
+    ema_loss: float | None = None
+    ema_decay = 0.99
+    best_ema = float("inf")
+    steps_without_improvement = 0
+    best_state_dict = None
+    early_stopped = False
+
     print(f"\n{'=' * 70}")
     print("STARTING TRAINING")
     print(f"{'=' * 70}")
     print(f"Total epochs: {config.num_epochs}")
     print(f"Steps per epoch: {len(dataloader)}")
     print(f"Total steps: {total_steps}")
+    if config.patience > 0:
+        print(f"Early stopping: patience={config.patience} steps, min_delta={config.min_delta}")
 
     for epoch in range(config.num_epochs):
+        if early_stopped:
+            break
         model.train()
         epoch_loss = 0.0
         num_batches = 0
@@ -351,20 +365,45 @@ def train_mamba3_pretrain(
 
             optimizer.step()
 
-            epoch_loss += loss.item()
+            step_loss = loss.item()
+            epoch_loss += step_loss
             num_batches += 1
             global_step += 1
+
+            ema_loss = (
+                step_loss
+                if ema_loss is None
+                else ema_decay * ema_loss + (1 - ema_decay) * step_loss
+            )
+
+            if config.patience > 0 and global_step > config.warmup_steps:
+                if ema_loss < best_ema - config.min_delta:
+                    best_ema = ema_loss
+                    steps_without_improvement = 0
+                    best_state_dict = {k: v.cpu().clone() for k, v in model.state_dict().items()}
+                else:
+                    steps_without_improvement += 1
+                    if steps_without_improvement >= config.patience:
+                        print(
+                            f"\nEarly stopping at step {global_step} "
+                            f"(no improvement for {config.patience} steps, best EMA={best_ema:.4f})"
+                        )
+                        early_stopped = True
+                        break
 
             if global_step % config.log_interval == 0:
                 avg_loss = epoch_loss / num_batches
                 bits_per_byte = avg_loss / np.log(2)
-                pbar.set_postfix(
-                    {
-                        "loss": f"{avg_loss:.4f}",
-                        "bpb": f"{bits_per_byte:.2f}",
-                        "lr": f"{lr:.2e}",
-                    }
-                )
+                postfix = {
+                    "loss": f"{avg_loss:.4f}",
+                    "bpb": f"{bits_per_byte:.2f}",
+                    "lr": f"{lr:.2e}",
+                }
+                if ema_loss is not None:
+                    postfix["ema"] = f"{ema_loss:.4f}"
+                if config.patience > 0 and global_step > config.warmup_steps:
+                    postfix["wait"] = f"{steps_without_improvement}/{config.patience}"
+                pbar.set_postfix(postfix)
 
                 if use_wandb:
                     wandb.log(
@@ -372,6 +411,7 @@ def train_mamba3_pretrain(
                             "train_loss": avg_loss,
                             "bits_per_byte": bits_per_byte,
                             "learning_rate": lr,
+                            "ema_loss": ema_loss,
                             "global_step": global_step,
                             "epoch": epoch + 1,
                         }
@@ -402,6 +442,10 @@ def train_mamba3_pretrain(
                 checkpoint_path,
             )
             print(f"  Saved checkpoint to {checkpoint_path}")
+
+    if best_state_dict is not None:
+        model.load_state_dict(best_state_dict)
+        print(f"\nRestored best model (EMA loss={best_ema:.4f})")
 
     final_path = output_dir / "mamba3_pretrain_final.pt"
     torch.save(
@@ -492,6 +536,18 @@ if __name__ == "__main__":
         default=None,
         help="Weights & Biases run name",
     )
+    parser.add_argument(
+        "--patience",
+        type=int,
+        default=0,
+        help="Early stopping patience (0 = disabled)",
+    )
+    parser.add_argument(
+        "--min-delta",
+        type=float,
+        default=1e-4,
+        help="Minimum improvement for early stopping",
+    )
 
     args = parser.parse_args()
 
@@ -501,6 +557,8 @@ if __name__ == "__main__":
         learning_rate=args.learning_rate,
         num_epochs=args.num_epochs,
         log_interval=args.log_interval,
+        patience=args.patience,
+        min_delta=args.min_delta,
     )
 
     train_mamba3_pretrain(
