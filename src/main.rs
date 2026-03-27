@@ -211,8 +211,8 @@ fn main() {
                 || transforms.iter().any(|t| matches!(t, CliTransform::Auto))
             {
                 // Auto mode: use trained reorder model to select transforms
-                // auto_transform_pipeline(&data)
-                (Vec::new(), Vec::new())
+                auto_transform_pipeline(&data)
+                // (Vec::new(), Vec::new())
             } else {
                 let chain = boxed_transform_pipeline(&transforms);
                 let names: Vec<String> = transforms.iter().map(|t| format!("{t:?}")).collect();

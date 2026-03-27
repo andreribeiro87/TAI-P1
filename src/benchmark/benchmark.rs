@@ -43,7 +43,7 @@ use crate::{
     heuristic::{infer_model_by_file, HeuristicMode},
     mmap::mmap_read,
     model::ModelKind,
-    transformation::bwt::BwtM03Transformation,
+    transformation::learned_reorder::{select_transformations, TransformPolicy},
 };
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -123,6 +123,8 @@ pub struct BenchmarkResult {
     pub decompress_secs: f64,
     /// `true` iff the decompressed output equals the original.
     pub lossless: bool,
+    /// Transforms selected by the learned reorder model (e.g. `"Bwt → Mtf → Rle"`).
+    pub transforms: String,
 }
 
 // ── run_benchmarks ────────────────────────────────────────────────────────────
@@ -215,8 +217,18 @@ pub fn run_benchmarks(
             let original_bytes = data.len() as u64;
 
             let t0 = Instant::now();
-            let bwt = BwtM03Transformation {};
-            let compressed = match compress(&data, kind2, &[&bwt]) {
+            let actions = select_transformations(&data);
+            let policy = TransformPolicy::new(actions);
+            let chain = policy.to_transformations();
+            let transform_refs: Vec<&dyn crate::transformation::Transformation> =
+                chain.iter().map(|b| b.as_ref()).collect();
+            let transforms_str: String = policy
+                .actions
+                .iter()
+                .map(|a| format!("{a:?}"))
+                .collect::<Vec<_>>()
+                .join(" → ");
+            let compressed = match compress(&data, kind2, &transform_refs) {
                 Ok(c) => c,
                 Err(e) => {
                     eprintln!("compression error: {e}");
@@ -246,7 +258,8 @@ pub fn run_benchmarks(
 
             println!(
                 "ratio={ratio:.3}  bpb={bits_per_byte:.3}  \
-                 c={compress_secs:.3}s  d={decompress_secs:.3}s  lossless={lossless}"
+                 c={compress_secs:.3}s  d={decompress_secs:.3}s  lossless={lossless}  \
+                 transforms=[{transforms_str}]"
             );
 
             results.push(BenchmarkResult {
@@ -259,6 +272,7 @@ pub fn run_benchmarks(
                 compress_secs,
                 decompress_secs,
                 lossless,
+                transforms: transforms_str,
             });
         }
     }
@@ -275,11 +289,11 @@ pub fn run_benchmarks(
 pub fn write_csv(results: &[BenchmarkResult], path: &str) {
     let mut out = String::from(
         "Model,File,Original (MB),Compressed (MB),Ratio,bits/byte,\
-         t_comp (s),t_decomp (s),t_total (s),Lossless\n",
+         t_comp (s),t_decomp (s),t_total (s),Lossless,Transforms\n",
     );
     for r in results {
         out.push_str(&format!(
-            "{},{},{:.4},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{}\n",
+            "{},{},{:.4},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{},\"{}\"\n",
             r.model,
             r.file,
             r.original_bytes as f64 / 1_048_576.0,
@@ -290,6 +304,7 @@ pub fn write_csv(results: &[BenchmarkResult], path: &str) {
             r.decompress_secs,
             r.compress_secs + r.decompress_secs,
             r.lossless,
+            r.transforms,
         ));
     }
     fs::write(path, &out)
@@ -316,7 +331,7 @@ pub fn append_csv(results: &[BenchmarkResult], path: &str) {
         writeln!(
             file,
             "Model,File,Original (MB),Compressed (MB),Ratio,bits/byte,\
-             t_comp (s),t_decomp (s),t_total (s),Lossless"
+             t_comp (s),t_decomp (s),t_total (s),Lossless,Transforms"
         )
         .ok();
     }
@@ -324,7 +339,7 @@ pub fn append_csv(results: &[BenchmarkResult], path: &str) {
     for r in results {
         writeln!(
             file,
-            "{},{},{:.4},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{}",
+            "{},{},{:.4},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{},\"{}\"",
             r.model,
             r.file,
             r.original_bytes as f64 / 1_048_576.0,
@@ -335,6 +350,7 @@ pub fn append_csv(results: &[BenchmarkResult], path: &str) {
             r.decompress_secs,
             r.compress_secs + r.decompress_secs,
             r.lossless,
+            r.transforms,
         )
         .ok();
     }
@@ -355,7 +371,7 @@ pub fn read_csv(path: &str) -> Vec<BenchmarkResult> {
     let mut results = Vec::new();
 
     for line in content.lines().skip(1) {
-        let cols: Vec<&str> = line.splitn(10, ',').collect();
+        let cols: Vec<&str> = line.splitn(11, ',').collect();
         if cols.len() < 10 {
             continue;
         }
@@ -367,8 +383,12 @@ pub fn read_csv(path: &str) -> Vec<BenchmarkResult> {
         let bits_per_byte: f64 = cols[5].trim().parse().unwrap_or(0.0);
         let compress_secs: f64 = cols[6].trim().parse().unwrap_or(0.0);
         let decompress_secs: f64 = cols[7].trim().parse().unwrap_or(0.0);
-        // cols[8] is t_total (derived), cols[9] is lossless
         let lossless: bool = cols[9].trim().parse().unwrap_or(false);
+        let transforms = if cols.len() >= 11 {
+            cols[10].trim().trim_matches('"').to_string()
+        } else {
+            String::new()
+        };
 
         results.push(BenchmarkResult {
             model,
@@ -380,6 +400,7 @@ pub fn read_csv(path: &str) -> Vec<BenchmarkResult> {
             compress_secs,
             decompress_secs,
             lossless,
+            transforms,
         });
     }
 
@@ -613,6 +634,7 @@ pub fn run_external_benchmarks(data_dir: &str, files: &[&str]) -> Vec<BenchmarkR
                 compress_secs,
                 decompress_secs,
                 lossless,
+                transforms: String::new(),
             });
 
             fs::remove_file(&compressed_path).ok();
