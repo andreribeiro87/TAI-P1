@@ -15,13 +15,28 @@ Usage:
 from __future__ import annotations
 
 import json
+import os
+import sys
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
 
-from ml.sampler import corpus_file_is_candidate
+from ml.chunk_cache import ChunkCache
+from ml.sampler import (
+    SKIP_TRAINING_ARTIFACT_SUFFIXES,
+    corpus_file_is_candidate,
+)
+from tqdm import tqdm
+
+try:
+    import wandb
+
+    WANDB_AVAILABLE = True
+except ImportError:
+    WANDB_AVAILABLE = False
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -33,7 +48,47 @@ except ImportError:
     xgb = None
     XGBRegressor = None
 
+
 _XGB_CORPUS_SKIP_SUFFIXES = frozenset({".bin", ".pt", ".pth", ".json", ".npz"})
+
+
+def _gil_enabled() -> bool:
+    fn = getattr(sys, "_is_gil_enabled", None)
+    if fn is None:
+        return True
+    return bool(fn())
+
+
+def _effective_parallel_mode(mode: str) -> str:
+    m = mode.strip().lower()
+    if m in ("thread", "threads", "t"):
+        return "thread"
+    if m in ("process", "processes", "p"):
+        return "process"
+    if m in ("auto", ""):
+        return "thread" if not _gil_enabled() else "process"
+    return "process"
+
+
+def _default_parallel_workers(num_tasks: int) -> int:
+    c = os.cpu_count() or 4
+    return max(1, min(64, c, max(1, num_tasks)))
+
+
+def generate_model_name(
+    n_estimators: int,
+    max_depth: int,
+    learning_rate: float,
+    sample_rate: float,
+) -> str:
+    parts = [
+        "xgb",
+        f"nest-{n_estimators}",
+        f"d-{max_depth}",
+        f"lr-{learning_rate:g}".replace(".", "p"),
+        f"sr-{sample_rate}".replace(".", "p"),
+    ]
+    return "_".join(parts)
 
 
 @dataclass
@@ -138,9 +193,7 @@ def extract_position_features(
 
         bin_size = 16
         for b in range(16):
-            features[8 + b] = np.sum(hist[b * bin_size : (b + 1) * bin_size]) / len(
-                window
-            )
+            features[8 + b] = np.sum(hist[b * bin_size : (b + 1) * bin_size]) / len(window)
 
         probs = hist[hist > 0] / len(window)
         if len(probs) > 0:
@@ -255,57 +308,144 @@ def estimate_model_errors(
     return errors
 
 
+def _read_file(p: Path) -> bytes | None:
+    try:
+        return p.read_bytes()
+    except Exception:
+        return None
+
+
 def load_corpus_files(
     corpus_dir: Path,
     max_files: int = 100,
     max_size: int = 1024 * 1024,
+    io_workers: int | None = None,
+    parallel_mode: str = "auto",
 ) -> list[bytes]:
-    """Load corpus files for training."""
+    """Load corpus files for training with parallel I/O."""
     files = []
     count = 0
 
     for file_path in corpus_dir.rglob("*"):
         if corpus_file_is_candidate(file_path, _XGB_CORPUS_SKIP_SUFFIXES):
-            try:
-                data = file_path.read_bytes()
-                if len(data) <= max_size:
-                    files.append(data)
-                    count += 1
-                    if count >= max_files:
-                        break
-            except Exception:
-                continue
+            if count >= max_files:
+                break
+            files.append(file_path)
+            count += 1
 
-    return files
+    if not files:
+        return []
+
+    if io_workers is None:
+        io_workers = _default_parallel_workers(len(files))
+
+    nw = max(1, min(io_workers, len(files)))
+    parallel_backend = _effective_parallel_mode(parallel_mode)
+
+    print(f"  Loading {len(files)} files with {nw} workers, backend={parallel_backend}")
+
+    if nw <= 1:
+        data_list = []
+        for fp in tqdm(files, desc="Loading corpus", unit="file"):
+            data = _read_file(fp)
+            if data and len(data) <= max_size:
+                data_list.append(data)
+    else:
+        chunksize = max(1, len(files) // (nw * 4))
+        if parallel_backend == "thread":
+            with ThreadPoolExecutor(max_workers=nw) as ex:
+                results = list(
+                    tqdm(
+                        ex.map(_read_file, files, chunksize=chunksize),
+                        total=len(files),
+                        desc="Loading corpus",
+                        unit="file",
+                    )
+                )
+        else:
+            with ProcessPoolExecutor(max_workers=nw) as ex:
+                results = list(
+                    tqdm(
+                        ex.map(_read_file, files, chunksize=chunksize),
+                        total=len(files),
+                        desc="Loading corpus",
+                        unit="file",
+                    )
+                )
+        data_list = [d for d in results if d and len(d) <= max_size]
+
+    print(f"  Loaded {len(data_list)} valid files")
+    return data_list
 
 
 def prepare_training_data(
     corpus_files: list[bytes],
     sample_rate: float = 0.1,
+    io_workers: int | None = None,
+    parallel_mode: str = "auto",
 ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
-    """Prepare training data from corpus files.
+    """Prepare training data from corpus files with parallel processing.
 
     Returns:
         (features, model_errors) where:
         - features: shape (n_samples, 41)
         - model_errors: shape (n_samples, num_models)
     """
-    all_features = []
-    all_errors = []
+    print(f"Preparing training data (sample_rate={sample_rate})...")
 
-    for data in corpus_files:
-        examples = simulate_model_predictions(data)
-
-        for ex in examples:
+    def process_file(data: bytes) -> tuple[list[NDArray[np.float32]], list[NDArray[np.float32]]]:
+        features_list = []
+        errors_list = []
+        for example in simulate_model_predictions(data):
             if np.random.random() < sample_rate:
-                all_features.append(ex.features)
-                all_errors.append(ex.model_errors)
+                features_list.append(example.features)
+                errors_list.append(example.model_errors)
+        return features_list, errors_list
+
+    all_features: list[NDArray[np.float32]] = []
+    all_errors: list[NDArray[np.float32]] = []
+
+    if io_workers is None:
+        io_workers = _default_parallel_workers(len(corpus_files))
+
+    nw = max(1, min(io_workers, len(corpus_files)))
+    parallel_backend = _effective_parallel_mode(parallel_mode)
+
+    if nw <= 1:
+        for data in tqdm(corpus_files, desc="Processing files", unit="file"):
+            feats, errs = process_file(data)
+            all_features.extend(feats)
+            all_errors.extend(errs)
+    else:
+        chunksize = max(1, len(corpus_files) // (nw * 4))
+        if parallel_backend == "thread":
+            with ThreadPoolExecutor(max_workers=nw) as ex:
+                results = list(
+                    tqdm(
+                        ex.map(process_file, corpus_files, chunksize=chunksize),
+                        total=len(corpus_files),
+                        desc="Processing files",
+                        unit="file",
+                    )
+                )
+        else:
+            with ProcessPoolExecutor(max_workers=nw) as ex:
+                results = list(
+                    tqdm(
+                        ex.map(process_file, corpus_files, chunksize=chunksize),
+                        total=len(corpus_files),
+                        desc="Processing files",
+                        unit="file",
+                    )
+                )
+        for feats, errs in results:
+            all_features.extend(feats)
+            all_errors.extend(errs)
 
     if not all_features:
-        return np.zeros((0, 41), dtype=np.float32), np.zeros(
-            (0, NUM_MODELS), dtype=np.float32
-        )
+        return np.zeros((0, 41), dtype=np.float32), np.zeros((0, NUM_MODELS), dtype=np.float32)
 
+    print(f"  Prepared {len(all_features)} training samples")
     return np.stack(all_features), np.stack(all_errors)
 
 
@@ -317,6 +457,11 @@ def train_xgboost_meta_selector(
     learning_rate: float = 0.1,
     sample_rate: float = 0.1,
     max_files: int = 100,
+    io_workers: int | None = None,
+    parallel_mode: str = "auto",
+    cache_dir: Path = Path("./cache"),
+    wandb_project: str | None = None,
+    wandb_run_name: str | None = None,
 ) -> dict[str, Path]:
     """Train XGBoost meta-selector for model confidence prediction.
 
@@ -326,24 +471,98 @@ def train_xgboost_meta_selector(
     if xgb is None:
         raise ImportError("xgboost is required. Install with: pip install xgboost")
 
-    print(f"Loading corpus from {corpus_dir}...")
-    corpus_files = load_corpus_files(corpus_dir, max_files=max_files)
-    print(f"Loaded {len(corpus_files)} files")
+    output_dir = output_dir / "xgb"
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    print("Preparing training data...")
-    features, model_errors = prepare_training_data(corpus_files, sample_rate)
-    print(f"Prepared {len(features)} training samples")
+    model_base_name = generate_model_name(n_estimators, max_depth, learning_rate, sample_rate)
+    print(f"Model name base: {model_base_name}")
+
+    gil_note = "disabled" if not _gil_enabled() else "enabled"
+    print(f"Python GIL: {gil_note} (parallel default: {_effective_parallel_mode(parallel_mode)})")
+
+    use_wandb = wandb_project is not None and WANDB_AVAILABLE
+    if use_wandb:
+        wandb.init(
+            project=wandb_project,
+            name=wandb_run_name,
+            config={
+                "n_estimators": n_estimators,
+                "max_depth": max_depth,
+                "learning_rate": learning_rate,
+                "sample_rate": sample_rate,
+                "max_files": max_files,
+                "model_base_name": model_base_name,
+            },
+        )
+    elif wandb_project is not None and not WANDB_AVAILABLE:
+        print("Warning: wandb requested but not installed. Skipping W&B logging.")
+
+    cache = ChunkCache(cache_dir=cache_dir)
+    cache_key = f"xgb_{max_files}_{max_size(1024 * 1024)}"
+    cache_exists = (cache_dir / f"xgb_cache_{hash(str(corpus_dir)) % 100000}.pkl").exists()
+
+    if cache_exists:
+        print(f"Loading cached training data...")
+        try:
+            import pickle
+
+            cache_path = cache_dir / f"xgb_cache_{hash(str(corpus_dir)) % 100000}.pkl"
+            with open(cache_path, "rb") as f:
+                cached = pickle.load(f)
+            features, model_errors = cached["features"], cached["errors"]
+            print(f"  Loaded {len(features)} cached samples")
+        except Exception:
+            features = None
+            model_errors = None
+    else:
+        features = None
+        model_errors = None
+
+    if features is None:
+        print(f"\n{'=' * 70}")
+        print("LOADING AND PROCESSING CORPUS")
+        print(f"{'=' * 70}")
+
+        corpus_files = load_corpus_files(
+            corpus_dir,
+            max_files=max_files,
+            io_workers=io_workers,
+            parallel_mode=parallel_mode,
+        )
+        print(f"Loaded {len(corpus_files)} files")
+
+        print("\nPreparing training data...")
+        features, model_errors = prepare_training_data(
+            corpus_files,
+            sample_rate=sample_rate,
+            io_workers=io_workers,
+            parallel_mode=parallel_mode,
+        )
+
+        print(f"\nSaving to cache...")
+        try:
+            import pickle
+
+            cache_path = cache_dir / f"xgb_cache_{hash(str(corpus_dir)) % 100000}.pkl"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            with open(cache_path, "wb") as f:
+                pickle.dump({"features": features, "errors": model_errors}, f)
+            print(f"  Cache saved to: {cache_path}")
+        except Exception as e:
+            print(f"  Warning: Could not save cache: {e}")
 
     if len(features) == 0:
         raise ValueError("No training data extracted from corpus")
 
-    output_dir.mkdir(parents=True, exist_ok=True)
+    print(f"\n{'=' * 70}")
+    print("TRAINING XGBOOST MODELS")
+    print(f"{'=' * 70}")
+    print(f"Training data: {len(features)} samples, {features.shape[1]} features")
 
     model_paths = {}
 
-    print("Training XGBoost models for each model predictor...")
     for i, model_name in enumerate(MODEL_NAMES):
-        print(f"  Training for {model_name}...")
+        print(f"  [{i + 1}/{NUM_MODELS}] Training for {model_name}...")
 
         y = model_errors[:, i]
 
@@ -362,6 +581,9 @@ def train_xgboost_meta_selector(
         model.save_model(str(model_path))
         model_paths[model_name] = model_path
 
+        if use_wandb:
+            wandb.log({f"model_trained": model_name, "step": i})
+
     metadata = {
         "num_models": NUM_MODELS,
         "model_names": MODEL_NAMES,
@@ -369,12 +591,20 @@ def train_xgboost_meta_selector(
         "n_estimators": n_estimators,
         "max_depth": max_depth,
         "learning_rate": learning_rate,
+        "sample_rate": sample_rate,
+        "max_files": max_files,
+        "num_samples": len(features),
+        "model_base_name": model_base_name,
     }
-    metadata_path = output_dir / "xgboost_metadata.json"
+    metadata_path = output_dir / f"{model_base_name}_metadata.json"
     with open(metadata_path, "w") as f:
         json.dump(metadata, f, indent=2)
 
-    print(f"Saved metadata to {metadata_path}")
+    print(f"\nSaved metadata to {metadata_path}")
+    print(f"Models saved to {output_dir}")
+
+    if use_wandb:
+        wandb.finish()
 
     return model_paths
 
@@ -499,6 +729,35 @@ if __name__ == "__main__":
         default=100,
         help="Maximum number of corpus files to use",
     )
+    parser.add_argument(
+        "--io-workers",
+        type=int,
+        default=None,
+        help="Parallel workers for I/O (default: min(64, CPUs))",
+    )
+    parser.add_argument(
+        "--parallel-mode",
+        default="auto",
+        help="auto, thread, or process",
+    )
+    parser.add_argument(
+        "--cache-dir",
+        type=Path,
+        default=Path("./cache"),
+        help="Directory for caching",
+    )
+    parser.add_argument(
+        "--wandb-project",
+        type=str,
+        default=None,
+        help="Weights & Biases project name",
+    )
+    parser.add_argument(
+        "--wandb-run-name",
+        type=str,
+        default=None,
+        help="Weights & Biases run name",
+    )
 
     args = parser.parse_args()
 
@@ -510,4 +769,9 @@ if __name__ == "__main__":
         learning_rate=args.learning_rate,
         sample_rate=args.sample_rate,
         max_files=args.max_files,
+        io_workers=args.io_workers,
+        parallel_mode=args.parallel_mode,
+        cache_dir=args.cache_dir,
+        wandb_project=args.wandb_project,
+        wandb_run_name=args.wandb_run_name,
     )

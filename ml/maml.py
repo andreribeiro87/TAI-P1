@@ -22,6 +22,9 @@ from __future__ import annotations
 
 import copy
 import json
+import os
+import sys
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -30,14 +33,65 @@ import numpy as np
 import torch
 import torch.nn as nn
 from torch.optim import Adam
+from tqdm import tqdm
 
-from ml.sampler import corpus_file_is_candidate
+from ml.sampler import (
+    SKIP_TRAINING_ARTIFACT_SUFFIXES,
+    corpus_file_is_candidate,
+)
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
     from torch import Tensor
 
 _MAML_CORPUS_SKIP_SUFFIXES = frozenset({".bin", ".pt", ".pth", ".json", ".npz"})
+
+
+def _gil_enabled() -> bool:
+    fn = getattr(sys, "_is_gil_enabled", None)
+    if fn is None:
+        return True
+    return bool(fn())
+
+
+def _effective_parallel_mode(mode: str) -> str:
+    m = mode.strip().lower()
+    if m in ("thread", "threads", "t"):
+        return "thread"
+    if m in ("process", "processes", "p"):
+        return "process"
+    if m in ("auto", ""):
+        return "thread" if not _gil_enabled() else "process"
+    return "process"
+
+
+def _default_parallel_workers(num_tasks: int) -> int:
+    c = os.cpu_count() or 4
+    return max(1, min(64, c, max(1, num_tasks)))
+
+
+def generate_model_name(
+    inner_lr: float,
+    outer_lr: float,
+    inner_steps: int,
+    meta_batch_size: int,
+) -> str:
+    parts = [
+        "maml",
+        f"ilr-{inner_lr:g}".replace(".", "p"),
+        f"olr-{outer_lr:g}".replace(".", "p"),
+        f"steps-{inner_steps}",
+        f"mb-{meta_batch_size}",
+    ]
+    return "_".join(parts)
+
+
+try:
+    import wandb
+
+    WANDB_AVAILABLE = True
+except ImportError:
+    WANDB_AVAILABLE = False
 
 
 @dataclass
@@ -252,6 +306,9 @@ class MAMLTrainer:
         num_epochs: int | None = None,
         meta_batch_size: int | None = None,
         validation_episodes: list[tuple[Tensor, Tensor, Tensor, Tensor]] | None = None,
+        log_interval: int = 10,
+        use_wandb: bool = False,
+        model_base_name: str = "",
     ) -> dict[str, list[float]]:
         """Full MAML training loop.
 
@@ -260,6 +317,9 @@ class MAMLTrainer:
             num_epochs: Override config num_epochs
             meta_batch_size: Override config meta_batch_size
             validation_episodes: Optional validation episodes
+            log_interval: Log every N epochs
+            use_wandb: Whether to log to W&B
+            model_base_name: Base name for model files
 
         Returns:
             Training history dictionary
@@ -272,7 +332,7 @@ class MAMLTrainer:
             "val_loss": [],
         }
 
-        for epoch in range(num_epochs):
+        for epoch in tqdm(range(num_epochs), desc="MAML Training", unit="epoch"):
             epoch_losses = []
 
             indices = np.random.permutation(len(episodes))
@@ -287,20 +347,32 @@ class MAMLTrainer:
             avg_loss = np.mean(epoch_losses)
             history["train_loss"].append(avg_loss)
 
-            if validation_episodes and (epoch + 1) % 10 == 0:
+            val_loss = None
+            if validation_episodes and (epoch + 1) % log_interval == 0:
                 val_loss = self.evaluate(validation_episodes)
                 history["val_loss"].append(val_loss)
-                print(
+
+            if (epoch + 1) % log_interval == 0:
+                log_msg = (
                     f"Epoch {epoch + 1}/{num_epochs}: "
-                    f"train_loss={avg_loss:.4f}, val_loss={val_loss:.4f} "
-                    f"({compute_bits_per_byte(avg_loss):.2f} bpb)"
+                    f"train_loss={avg_loss:.4f} ({compute_bits_per_byte(avg_loss):.2f} bpb)"
                 )
-            elif (epoch + 1) % 10 == 0:
-                print(
-                    f"Epoch {epoch + 1}/{num_epochs}: "
-                    f"train_loss={avg_loss:.4f} "
-                    f"({compute_bits_per_byte(avg_loss):.2f} bpb)"
-                )
+                if val_loss is not None:
+                    log_msg += (
+                        f", val_loss={val_loss:.4f} ({compute_bits_per_byte(val_loss):.2f} bpb)"
+                    )
+                print(log_msg)
+
+                if use_wandb:
+                    wandb.log(
+                        {
+                            "epoch": epoch + 1,
+                            "train_loss": avg_loss,
+                            "train_bpb": compute_bits_per_byte(avg_loss),
+                            "val_loss": val_loss,
+                            "val_bpb": compute_bits_per_byte(val_loss) if val_loss else None,
+                        }
+                    )
 
         return history
 
@@ -495,30 +567,84 @@ def create_meta_episode(
     )
 
 
+def _read_file(p: Path) -> bytes | None:
+    try:
+        return p.read_bytes()
+    except Exception:
+        return None
+
+
 def load_meta_episodes(
     corpus_dir: Path,
     config: MetaDatasetConfig,
     max_files_per_domain: int = 10,
+    io_workers: int | None = None,
+    parallel_mode: str = "auto",
 ) -> list[tuple[Tensor, Tensor, Tensor, Tensor]]:
-    """Load meta-training episodes from corpus directory."""
-    episodes = []
+    """Load meta-training episodes from corpus directory with parallel I/O."""
+    print(f"Loading episodes from {corpus_dir}...")
 
+    files = []
     for file_path in corpus_dir.rglob("*"):
         if corpus_file_is_candidate(file_path, _MAML_CORPUS_SKIP_SUFFIXES):
-            try:
-                data = file_path.read_bytes()
-                episode = create_meta_episode(
-                    data,
-                    support_size=config.support_size,
-                    query_size=config.query_size,
-                )
-                if episode is not None:
-                    episodes.append(episode)
-                    if len(episodes) >= config.num_episodes:
-                        break
-            except Exception:
-                continue
+            files.append(file_path)
 
+    if not files:
+        return []
+
+    if io_workers is None:
+        io_workers = _default_parallel_workers(len(files))
+
+    nw = max(1, min(io_workers, len(files)))
+    parallel_backend = _effective_parallel_mode(parallel_mode)
+
+    print(f"  Found {len(files)} files, loading with {nw} workers, backend={parallel_backend}")
+
+    if nw <= 1:
+        data_list = []
+        for fp in tqdm(files, desc="Loading files", unit="file"):
+            data = _read_file(fp)
+            if data:
+                data_list.append(data)
+    else:
+        chunksize = max(1, len(files) // (nw * 4))
+        if parallel_backend == "thread":
+            with ThreadPoolExecutor(max_workers=nw) as ex:
+                results = list(
+                    tqdm(
+                        ex.map(_read_file, files, chunksize=chunksize),
+                        total=len(files),
+                        desc="Loading files",
+                        unit="file",
+                    )
+                )
+        else:
+            with ProcessPoolExecutor(max_workers=nw) as ex:
+                results = list(
+                    tqdm(
+                        ex.map(_read_file, files, chunksize=chunksize),
+                        total=len(files),
+                        desc="Loading files",
+                        unit="file",
+                    )
+                )
+        data_list = [d for d in results if d]
+
+    print(f"  Loaded {len(data_list)} files, creating episodes...")
+
+    episodes = []
+    for data in tqdm(data_list, desc="Creating episodes", unit="file"):
+        episode = create_meta_episode(
+            data,
+            support_size=config.support_size,
+            query_size=config.query_size,
+        )
+        if episode is not None:
+            episodes.append(episode)
+            if len(episodes) >= config.num_episodes:
+                break
+
+    print(f"  Created {len(episodes)} episodes")
     return episodes
 
 
@@ -528,6 +654,11 @@ def train_maml_for_compression(
     output_dir: Path,
     maml_config: MAMLConfig | None = None,
     dataset_config: MetaDatasetConfig | None = None,
+    io_workers: int | None = None,
+    parallel_mode: str = "auto",
+    wandb_project: str | None = None,
+    wandb_run_name: str | None = None,
+    log_interval: int = 10,
 ) -> MAMLCheckpoint:
     """Train MAML for all compression models.
 
@@ -537,6 +668,11 @@ def train_maml_for_compression(
         output_dir: Output directory for checkpoint
         maml_config: MAML training configuration
         dataset_config: Meta-dataset configuration
+        io_workers: Parallel workers for I/O
+        parallel_mode: auto/thread/process
+        wandb_project: W&B project name
+        wandb_run_name: W&B run name
+        log_interval: Log every N epochs
 
     Returns:
         MAML checkpoint with meta-trained weights
@@ -544,11 +680,48 @@ def train_maml_for_compression(
     maml_config = maml_config or MAMLConfig()
     dataset_config = dataset_config or MetaDatasetConfig()
 
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    output_dir = output_dir / "maml"
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Loading meta-episodes from {corpus_dir}...")
-    episodes = load_meta_episodes(corpus_dir, dataset_config)
-    print(f"Loaded {len(episodes)} episodes")
+    model_base_name = generate_model_name(
+        maml_config.inner_lr,
+        maml_config.outer_lr,
+        maml_config.inner_steps,
+        maml_config.meta_batch_size,
+    )
+    print(f"Model name base: {model_base_name}")
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"PyTorch device: {device}")
+    if device.type == "cuda":
+        print(f"  CUDA: {torch.cuda.get_device_name(0)}")
+
+    gil_note = "disabled" if not _gil_enabled() else "enabled"
+    print(f"Python GIL: {gil_note} (parallel default: {_effective_parallel_mode(parallel_mode)})")
+
+    use_wandb = wandb_project is not None and WANDB_AVAILABLE
+    if use_wandb:
+        wandb.init(
+            project=wandb_project,
+            name=wandb_run_name,
+            config={
+                "inner_lr": maml_config.inner_lr,
+                "outer_lr": maml_config.outer_lr,
+                "inner_steps": maml_config.inner_steps,
+                "meta_batch_size": maml_config.meta_batch_size,
+                "num_epochs": maml_config.num_epochs,
+                "model_base_name": model_base_name,
+            },
+        )
+    elif wandb_project is not None and not WANDB_AVAILABLE:
+        print("Warning: wandb requested but not installed. Skipping W&B logging.")
+
+    print(f"\n{'=' * 70}")
+    print("LOADING META-EPISODES")
+    print(f"{'=' * 70}")
+    episodes = load_meta_episodes(
+        corpus_dir, dataset_config, io_workers=io_workers, parallel_mode=parallel_mode
+    )
 
     if len(episodes) == 0:
         raise ValueError("No episodes loaded from corpus")
@@ -557,18 +730,32 @@ def train_maml_for_compression(
     train_episodes = episodes[:split_idx]
     val_episodes = episodes[split_idx:]
 
+    print(f"  Train episodes: {len(train_episodes)}, Val episodes: {len(val_episodes)}")
+
     checkpoint = MAMLCheckpoint()
 
     for model_name, model in models.items():
-        print(f"\nTraining MAML for {model_name}...")
+        print(f"\n{'=' * 70}")
+        print(f"TRAINING MAML FOR {model_name}")
+        print(f"{'=' * 70}")
+
         model = model.to(device)
 
         trainer = MAMLTrainer(model, maml_config, device)
-        trainer.fit(train_episodes, validation_episodes=val_episodes)
+        trainer.fit(
+            train_episodes,
+            validation_episodes=val_episodes,
+            log_interval=log_interval,
+            use_wandb=use_wandb,
+            model_base_name=model_base_name,
+        )
 
         checkpoint.add_model(model_name, model)
 
-    checkpoint.save(output_dir / "maml_init.bin")
+    checkpoint.save(output_dir / f"{model_base_name}_init.bin")
+
+    if use_wandb:
+        wandb.finish()
 
     return checkpoint
 
@@ -619,10 +806,39 @@ if __name__ == "__main__":
         default=100,
         help="Number of meta-training epochs",
     )
+    parser.add_argument(
+        "--io-workers",
+        type=int,
+        default=None,
+        help="Parallel workers for I/O (default: min(64, CPUs))",
+    )
+    parser.add_argument(
+        "--parallel-mode",
+        default="auto",
+        help="auto, thread, or process",
+    )
+    parser.add_argument(
+        "--log-interval",
+        type=int,
+        default=10,
+        help="Log every N epochs",
+    )
+    parser.add_argument(
+        "--wandb-project",
+        type=str,
+        default=None,
+        help="Weights & Biases project name",
+    )
+    parser.add_argument(
+        "--wandb-run-name",
+        type=str,
+        default=None,
+        help="Weights & Biases run name",
+    )
 
     args = parser.parse_args()
 
-    from models import GatedMLPMixer, NeuralAPM, RWKVTiny
+    from ml.models import GatedMLPMixer, NeuralAPM, RWKVTiny
 
     models = {
         "gated_mixer": GatedMLPMixer(num_models=14, hidden_dim=64),
@@ -643,4 +859,9 @@ if __name__ == "__main__":
         corpus_dir=args.corpus_dir,
         output_dir=args.output_dir,
         maml_config=config,
+        io_workers=args.io_workers,
+        parallel_mode=args.parallel_mode,
+        wandb_project=args.wandb_project,
+        wandb_run_name=args.wandb_run_name,
+        log_interval=args.log_interval,
     )

@@ -1,0 +1,778 @@
+{
+  "overall": {
+    "total_files": 1983,
+    "total_size_mb": 274.07,
+    "mean_file_size_mb": 0.14,
+    "median_file_size_mb": 0.0,
+    "mean_entropy": 5.1152,
+    "median_entropy": 5.0057,
+    "mean_text_ratio": 0.8485,
+    "mean_run_density": 0.1191
+  },
+  "by_block_type": [
+    {
+      "block_type": "TEXT",
+      "count": 891,
+      "total_size_mb": 96.46000000000001,
+      "mean_size_mb": 0.10826038159371494,
+      "mean_entropy": 4.932318518518519,
+      "std_entropy": 0.4668803026405783,
+      "mean_text_ratio": 0.9996563411896745,
+      "mean_run_density": 0.0960094276094276,
+      "mean_bwt_benefit": 0.020448260381593714
+    },
+    {
+      "block_type": "REPETITIVE",
+      "count": 631,
+      "total_size_mb": 40.040000000000006,
+      "mean_size_mb": 0.06345483359746436,
+      "mean_entropy": 4.836418066561014,
+      "std_entropy": 0.39777516109504923,
+      "mean_text_ratio": 0.9820786053882725,
+      "mean_run_density": 0.09319635499207607,
+      "mean_bwt_benefit": 0.02217638668779715
+    },
+    {
+      "block_type": "MIXED",
+      "count": 386,
+      "total_size_mb": 41.91,
+      "mean_size_mb": 0.10857512953367875,
+      "mean_entropy": 6.223070984455958,
+      "std_entropy": 1.364840430114596,
+      "mean_text_ratio": 0.4084163212435233,
+      "mean_run_density": 0.15400077720207253,
+      "mean_bwt_benefit": 0.04358419689119171
+    },
+    {
+      "block_type": "BINARY",
+      "count": 72,
+      "total_size_mb": 95.6,
+      "mean_size_mb": 1.3277777777777777,
+      "mean_entropy": 3.965570833333333,
+      "std_entropy": 1.1867629090836807,
+      "mean_text_ratio": 0.18517916666666667,
+      "mean_run_density": 0.4246319444444444,
+      "mean_bwt_benefit": 0.23024722222222221
+    },
+    {
+      "block_type": "NUMERICAL",
+      "count": 3,
+      "total_size_mb": 0.06,
+      "mean_size_mb": 0.02,
+      "mean_entropy": 3.1085333333333334,
+      "std_entropy": 0.12649744397944707,
+      "mean_text_ratio": 0.3860333333333333,
+      "mean_run_density": 0.5818,
+      "mean_bwt_benefit": 0.2977666666666667
+    }
+  ],
+  "top_extensions": [
+    {
+      "extension": ".c",
+      "count": 364,
+      "mean_entropy": 5.052384615384618
+    },
+    {
+      "extension": "(none)",
+      "count": 210,
+      "mean_entropy": 4.750147619047619
+    },
+    {
+      "extension": ".html",
+      "count": 168,
+      "mean_entropy": 5.204038095238095
+    },
+    {
+      "extension": ".gif",
+      "count": 168,
+      "mean_entropy": 7.299068452380952
+    },
+    {
+      "extension": ".xpt",
+      "count": 135,
+      "mean_entropy": 4.649098518518517
+    },
+    {
+      "extension": ".so",
+      "count": 118,
+      "mean_entropy": 4.835590677966103
+    },
+    {
+      "extension": ".h",
+      "count": 85,
+      "mean_entropy": 4.962648235294118
+    },
+    {
+      "extension": ".sgml",
+      "count": 46,
+      "mean_entropy": 4.892473913043477
+    },
+    {
+      "extension": ".txt",
+      "count": 45,
+      "mean_entropy": 4.733237777777778
+    },
+    {
+      "extension": ".sh",
+      "count": 37,
+      "mean_entropy": 4.904224324324323
+    }
+  ],
+  "size_quartiles_mb": {
+    "q25": 0.0,
+    "q50": 0.0,
+    "q75": 0.01,
+    "q90": 0.05,
+    "q95": 0.19,
+    "q99": 0.86
+  },
+  "entropy_quartiles": {
+    "q25": 4.7331,
+    "q50": 5.0057,
+    "q75": 5.2691,
+    "q90": 5.9918,
+    "q95": 7.8667,
+    "q99": 7.9565
+  },
+  "high_entropy_files": [
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/US.jar",
+      "entropy": 7.7819,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/chatzilla.jar",
+      "entropy": 7.9924,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/classic.jar",
+      "entropy": 7.9107,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/comm.jar",
+      "entropy": 7.9942,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/content-packs.jar",
+      "entropy": 7.8216,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/embed-sample.jar",
+      "entropy": 7.8148,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/en-US.jar",
+      "entropy": 7.9481,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/forms.jar",
+      "entropy": 7.8716,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/help.jar",
+      "entropy": 7.9409,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/inspector.jar",
+      "entropy": 7.9768,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/messenger.jar",
+      "entropy": 7.9796,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/modern.jar",
+      "entropy": 7.9722,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/pippki.jar",
+      "entropy": 7.9747,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/toolkit.jar",
+      "entropy": 7.9855,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/chrome/venkman.jar",
+      "entropy": 7.9926,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/res/samples/Anieyes.gif",
+      "entropy": 7.7945,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/res/samples/bg.jpg",
+      "entropy": 7.6684,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/res/samples/rock_gra.gif",
+      "entropy": 7.657,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/res/samples/sampleimages/bongo.gif",
+      "entropy": 7.8934,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/res/throbber/anim.gif",
+      "entropy": 7.7525,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0101.gif",
+      "entropy": 7.9466,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0102.gif",
+      "entropy": 7.9251,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0103.gif",
+      "entropy": 7.8723,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0104.gif",
+      "entropy": 7.9581,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0105.gif",
+      "entropy": 7.9197,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0106.gif",
+      "entropy": 7.8121,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0107.gif",
+      "entropy": 7.8814,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0108.gif",
+      "entropy": 7.9223,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0109.gif",
+      "entropy": 7.9326,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0110.gif",
+      "entropy": 7.8885,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0111.gif",
+      "entropy": 7.945,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0112.gif",
+      "entropy": 7.9414,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0113.gif",
+      "entropy": 7.9337,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0114.gif",
+      "entropy": 7.9185,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0201.gif",
+      "entropy": 7.8799,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0202.gif",
+      "entropy": 7.9168,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0203.gif",
+      "entropy": 7.936,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0204.gif",
+      "entropy": 7.9567,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0301.gif",
+      "entropy": 7.9408,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0302.gif",
+      "entropy": 7.9418,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0303.gif",
+      "entropy": 7.8745,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0304.gif",
+      "entropy": 7.9025,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0305.gif",
+      "entropy": 7.9443,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0306.gif",
+      "entropy": 7.9041,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0307.gif",
+      "entropy": 7.9361,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0308.gif",
+      "entropy": 7.9584,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0309.gif",
+      "entropy": 7.9639,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0310.gif",
+      "entropy": 7.9438,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0311.gif",
+      "entropy": 7.9399,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0312.gif",
+      "entropy": 7.9504,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0313.gif",
+      "entropy": 7.9179,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0314.gif",
+      "entropy": 7.8489,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0315.gif",
+      "entropy": 7.8738,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0316.gif",
+      "entropy": 7.9168,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0317.gif",
+      "entropy": 7.9455,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0318.gif",
+      "entropy": 7.9186,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0319.gif",
+      "entropy": 7.9276,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0320.gif",
+      "entropy": 7.9252,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0321.gif",
+      "entropy": 7.9319,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0322.gif",
+      "entropy": 7.945,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0323.gif",
+      "entropy": 7.9617,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0324.gif",
+      "entropy": 7.9695,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0325.gif",
+      "entropy": 7.9565,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0326.gif",
+      "entropy": 7.8965,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0327.gif",
+      "entropy": 7.8878,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0328.gif",
+      "entropy": 7.8669,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0401.gif",
+      "entropy": 7.945,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0402.gif",
+      "entropy": 7.9084,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0403.gif",
+      "entropy": 7.9293,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0404.gif",
+      "entropy": 7.8654,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0405.gif",
+      "entropy": 7.874,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0406.gif",
+      "entropy": 7.8612,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0407.gif",
+      "entropy": 7.9283,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0501.gif",
+      "entropy": 7.9711,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0502.gif",
+      "entropy": 7.8996,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0503.gif",
+      "entropy": 7.9019,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0504.gif",
+      "entropy": 7.885,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0505.gif",
+      "entropy": 7.92,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0506.gif",
+      "entropy": 7.9498,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0507.gif",
+      "entropy": 7.9303,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0508.gif",
+      "entropy": 7.9355,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0601.gif",
+      "entropy": 7.9513,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0602.gif",
+      "entropy": 7.9255,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0603.gif",
+      "entropy": 7.8968,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0604.gif",
+      "entropy": 7.9632,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0605.gif",
+      "entropy": 7.9691,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0606.gif",
+      "entropy": 7.9418,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0701.gif",
+      "entropy": 7.849,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0702.gif",
+      "entropy": 7.9062,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0703.gif",
+      "entropy": 7.9419,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0704.gif",
+      "entropy": 7.9231,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0705.gif",
+      "entropy": 7.872,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0706.gif",
+      "entropy": 7.8956,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0707.gif",
+      "entropy": 7.9103,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0708.gif",
+      "entropy": 7.9514,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0709.gif",
+      "entropy": 7.9517,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0801.gif",
+      "entropy": 7.9524,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0802.gif",
+      "entropy": 7.9507,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0803.gif",
+      "entropy": 7.9511,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0804.gif",
+      "entropy": 7.9565,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0805.gif",
+      "entropy": 7.9242,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0901.gif",
+      "entropy": 7.9549,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0902.gif",
+      "entropy": 7.9637,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0903.gif",
+      "entropy": 7.9361,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0904.gif",
+      "entropy": 7.9062,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.0905.gif",
+      "entropy": 7.8966,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.aa01.gif",
+      "entropy": 7.9379,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.ab01.gif",
+      "entropy": 7.9287,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/figs/sam.ab02.gif",
+      "entropy": 7.9124,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/htmldocs/using_samba/gifs/samba.s.gif",
+      "entropy": 7.7117,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/docs/textdocs/kurs.pdf",
+      "entropy": 7.991,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/packaging/Mandrake/swat_16.xpm.bz2",
+      "entropy": 7.6632,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/packaging/Mandrake/swat_32.xpm.bz2",
+      "entropy": 7.9035,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/packaging/Mandrake/swat_48.xpm.bz2",
+      "entropy": 7.9224,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/swat/images/printers.gif",
+      "entropy": 7.5619,
+      "block_type": "MIXED"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/swat/images/viewconfig.gif",
+      "entropy": 7.5333,
+      "block_type": "MIXED"
+    }
+  ],
+  "low_entropy_files": [
+    {
+      "filepath": "train-data/mozilla/mozilla/dirver",
+      "entropy": 1.9635,
+      "block_type": "BINARY"
+    },
+    {
+      "filepath": "train-data/mozilla/mozilla/timebombgen",
+      "entropy": 1.925,
+      "block_type": "BINARY"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/packaging/SGI/samba.config",
+      "entropy": 1.585,
+      "block_type": "TEXT"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/packaging/SGI/winbindd.config",
+      "entropy": 1.5,
+      "block_type": "TEXT"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/source/aparser/spool_io_printer_driver_info_level_3.prs",
+      "entropy": 0.5939,
+      "block_type": "BINARY"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/source/aparser/spool_io_printer_driver_info_level_6.prs",
+      "entropy": 0.5203,
+      "block_type": "BINARY"
+    },
+    {
+      "filepath": "train-data/samba-2.2.3a/source/aparser/templates/ifptr_end.tpl",
+      "entropy": 1.585,
+      "block_type": "TEXT"
+    }
+  ],
+  "large_files": [
+    {
+      "filepath": "train-data/mozilla.tar",
+      "file_size_mb": 48.85,
+      "block_type": "BINARY"
+    },
+    {
+      "filepath": "train-data/nci",
+      "file_size_mb": 32.0,
+      "block_type": "REPETITIVE"
+    },
+    {
+      "filepath": "train-data/samba.tar",
+      "file_size_mb": 20.61,
+      "block_type": "TEXT"
+    },
+    {
+      "filepath": "train-data/webster",
+      "file_size_mb": 39.54,
+      "block_type": "TEXT"
+    }
+  ]
+}

@@ -5,10 +5,15 @@ used in the compression system.
 
 Available commands:
 - train-reorder: Train transform policy MLP
-- train-bpe: Train BPE merge tables
+- train-xgb: Train XGBoost meta-selector
 - train-maml: Train MAML meta-learning
+- train-bpe: Train BPE merge tables
+- train-mamba3-pretrain: Pre-train Mamba3 on next-byte prediction
+- train-mamba3-maml: MAML meta-training for Mamba3
+- train-rwkv-pretrain: Pre-train RWKV on next-byte prediction
 - export: Export weights to Rust format
 - evaluate: Evaluate compression performance
+- eda: Exploratory data analysis on training corpus
 """
 
 import json
@@ -21,10 +26,21 @@ import typer
 from tqdm import tqdm
 
 from ml.features import extract_features, features_to_vector
+from ml.maml import MAMLConfig, train_maml_for_compression
 from ml.models import LearnedReorderMLP
-from ml.sampler import SKIP_TRAINING_ARTIFACT_SUFFIXES, corpus_file_is_candidate
-
-_REORDER_CORPUS_SKIP_SUFFIXES = frozenset({".bin", ".pt", ".pth", ".pyc", ".so", ".dll"})
+from ml.sampler import (
+    SKIP_TRAINING_ARTIFACT_SUFFIXES,
+    DocumentScope,
+    corpus_file_is_candidate,
+)
+from ml.train_learned_reorder import train as train_reorder_model
+from ml.train_mamba3 import Mamba3PretrainConfig
+from ml.train_mamba3 import train_mamba3_pretrain as _train_mamba3_pretrain
+from ml.train_mamba3_maml import Mamba3MAMLConfig
+from ml.train_mamba3_maml import train_mamba3_maml as _train_mamba3_maml
+from ml.train_rwkv import RWKVPretrainConfig
+from ml.train_rwkv import train_rwkv_pretrain as _train_rwkv_pretrain
+from ml.train_xgboost import train_xgboost_meta_selector
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -35,160 +51,168 @@ app = typer.Typer(help="NEXUS-COMPRESS ML Training Infrastructure")
 @app.command()
 def train_reorder(
     corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
-    output_dir: Path = typer.Option(Path("./weights"), "--output-dir", "-o", help="Output directory"),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
     epochs: int = typer.Option(100, "--epochs", "-e", help="Training epochs"),
     batch_size: int = typer.Option(64, "--batch-size", "-b", help="Batch size"),
     hidden_dim: int = typer.Option(64, "--hidden-dim", help="Hidden layer dimension"),
     learning_rate: float = typer.Option(0.001, "--lr", help="Learning rate"),
+    max_files: int = typer.Option(
+        100, "--max-files", "-m", help="Maximum files when not using epoch sampler"
+    ),
+    heuristic: bool = typer.Option(
+        False, "--heuristic", help="Use heuristic labels instead of empirical"
+    ),
+    no_epoch_sampler: bool = typer.Option(
+        False,
+        "--no-epoch-sampler",
+        help="Disable CorpusEpochSampler; scan corpus flat with --max-files cap",
+    ),
+    min_per_type: int = typer.Option(
+        2,
+        "--min-per-type",
+        help="Minimum documents per BlockType each epoch (CorpusEpochSampler)",
+    ),
+    epoch_sample_size: int | None = typer.Option(
+        None,
+        "--epoch-sample-size",
+        help="Cap documents per epoch after min-per-type picks (default: all remaining)",
+    ),
+    sampler_seed: int | None = typer.Option(
+        None,
+        "--sampler-seed",
+        help="RNG seed base for CorpusEpochSampler (epoch offsets added)",
+    ),
+    document_scope: DocumentScope = typer.Option(
+        DocumentScope.TOP_LEVEL,
+        "--document-scope",
+        case_sensitive=False,
+        help="top_level: one entry per corpus child; all_files: every file under root",
+    ),
+    device: str = typer.Option(
+        "auto",
+        "--device",
+        "-d",
+        help="PyTorch device: auto (cuda>mps>cpu), cuda, mps, or cpu",
+    ),
+    dataset_workers: int | None = typer.Option(
+        None,
+        "--dataset-workers",
+        help="Parallel workers for chunk labeling (default: min(32, CPUs)); use 1 to disable",
+    ),
+    dataset_parallel: str = typer.Option(
+        "auto",
+        "--dataset-parallel",
+        help="auto: threads if GIL disabled (e.g. 3.13t), else processes; or thread|process",
+    ),
+    io_workers: int | None = typer.Option(
+        8,
+        "--io-workers",
+        help="Threads for reading corpus files into chunks (default: min(8, CPUs))",
+    ),
+    cache_dir: Path = typer.Option(
+        Path("./cache"),
+        "--cache-dir",
+        help="Directory for caching preprocessed chunks",
+    ),
+    val_ratio: float = typer.Option(
+        0.1,
+        "--val-ratio",
+        help="Validation set ratio (0-1)",
+    ),
+    wandb_project: str | None = typer.Option(
+        None,
+        "--wandb-project",
+        help="Weights & Biases project name (None to disable logging)",
+    ),
+    wandb_run_name: str | None = typer.Option(
+        None,
+        "--wandb-run-name",
+        help="Weights & Biases run name",
+    ),
+    log_interval: int = typer.Option(
+        1,
+        "--log-interval",
+        help="Log metrics every N epochs",
+    ),
+    max_docs: int | None = typer.Option(
+        None,
+        "--max-docs",
+        "-n",
+        help="Maximum number of documents to use (limits dataset size)",
+    ),
+    max_chunks: int | None = typer.Option(
+        None,
+        "--max-chunks",
+        help="Maximum number of chunks to use for training",
+    ),
+    epoch_sample_ratio: float = typer.Option(
+        0.7,
+        "--epoch-sample-ratio",
+        help="Fraction of cached training data to sample each epoch (0-1). Default 0.7.",
+    ),
+    loss: str = typer.Option(
+        "focal",
+        "--loss",
+        help="Loss function: bce, focal (default), asl, weighted_bce, dr, soft_focal",
+    ),
+    loss_gamma: float = typer.Option(
+        2.0,
+        "--loss-gamma",
+        help="Gamma parameter for Focal/ASL losses. Default 2.0.",
+    ),
+    loss_alpha: float = typer.Option(
+        0.25,
+        "--loss-alpha",
+        help="Alpha parameter for Focal loss. Default 0.25.",
+    ),
+    loss_clip: float = typer.Option(
+        0.05,
+        "--loss-clip",
+        help="Clip threshold for ASL negative samples. Default 0.05.",
+    ),
 ) -> None:
-    """Train the transform policy MLP on corpus data."""
-    corpus_files = sorted(corpus_dir.rglob("*"))
-    corpus_files = [
-        f for f in corpus_files if corpus_file_is_candidate(f, _REORDER_CORPUS_SKIP_SUFFIXES)
-    ]
-
-    if not corpus_files:
-        typer.echo(f"No corpus files found in {corpus_dir}", err=True)
-        raise typer.Exit(1)
-
-    typer.echo(f"Loading {len(corpus_files)} corpus files...")
-
-    all_data = bytearray()
-    for path in tqdm(corpus_files, desc="Reading files"):
-        try:
-            all_data.extend(path.read_bytes())
-        except Exception as e:
-            typer.echo(f"Warning: Could not read {path}: {e}", err=True)
-
-    typer.echo(f"Total corpus size: {len(all_data):,} bytes")
-
-    chunk_size = 4096
-    chunks = []
-    for i in range(0, len(all_data), chunk_size):
-        chunk = bytes(all_data[i : i + chunk_size])
-        if len(chunk) >= 64:
-            chunks.append(chunk)
-
-    typer.echo(f"Created {len(chunks)} training chunks")
-
-    features_list = []
-    labels_list = []
-
-    for chunk in tqdm(chunks, desc="Extracting features"):
-        feat = extract_features(chunk)
-        vec = features_to_vector(feat)
-        features_list.append(vec)
-
-        labels = _get_optimal_transforms(feat)
-        labels_list.append(labels)
-
-    features = torch.tensor(np.stack(features_list), dtype=torch.float32)
-    labels = torch.tensor(np.stack(labels_list), dtype=torch.float32)
-
-    typer.echo(f"Features shape: {features.shape}")
-    typer.echo(f"Labels shape: {labels.shape}")
-
-    model = LearnedReorderMLP(input_dim=32, hidden_dim=hidden_dim, num_actions=8)
-
-    criterion = torch.nn.BCELoss()
-    optimizer = torch.optim.Adam(model.parameters(), lr=learning_rate)
-
-    model.train()
-    for epoch in tqdm(range(epochs), desc="Training"):
-        perm = torch.randperm(len(features))
-        total_loss = 0.0
-        num_batches = 0
-
-        for i in range(0, len(features), batch_size):
-            idx = perm[i : i + batch_size]
-            batch_features = features[idx]
-            batch_labels = labels[idx]
-
-            optimizer.zero_grad()
-            outputs = model(batch_features)
-            loss = criterion(outputs, batch_labels)
-            loss.backward()
-            optimizer.step()
-
-            total_loss += loss.item()
-            num_batches += 1
-
-        if (epoch + 1) % 10 == 0:
-            avg_loss = total_loss / num_batches
-            typer.echo(f"Epoch {epoch + 1}/{epochs}, Loss: {avg_loss:.4f}")
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    model_path = output_dir / "learned_reorder.pt"
-    torch.save(model.state_dict(), model_path)
-    typer.echo(f"Saved model to {model_path}")
-
-    _export_weights(model, output_dir)
-
-    metadata = {
-        "input_dim": 32,
-        "hidden_dim": hidden_dim,
-        "num_actions": 8,
-        "action_names": ["bwt", "mtf", "rle", "delta1", "delta2", "deltaxor", "repair", "bpe"],
-        "epochs": epochs,
-        "training_chunks": len(chunks),
-    }
-    metadata_path = output_dir / "learned_reorder_metadata.json"
-    with open(metadata_path, "w") as f:
-        json.dump(metadata, f, indent=2)
-    typer.echo(f"Saved metadata to {metadata_path}")
-
-
-def _get_optimal_transforms(features: dict) -> list[float]:
-    """Determine optimal transforms based on block features."""
-    actions = [0.0] * 8
-
-    if features["text_ratio"] > 0.9:
-        actions[0] = 1.0
-        actions[1] = 1.0
-        if features["run_density"] > 0.3:
-            actions[2] = 1.0
-        if features["entropy"] < 6.0:
-            actions[7] = 1.0
-
-    elif features["text_ratio"] < 0.3:
-        if features["bwt_benefit_estimate"] > 0.3:
-            actions[0] = 1.0
-            actions[1] = 1.0
-            if features["run_density"] > 0.4:
-                actions[2] = 1.0
-        if features["repetition_ratio"] > 0.3:
-            actions[6] = 1.0
-
-    else:
-        if features["bwt_benefit_estimate"] > 0.2:
-            actions[0] = 1.0
-            actions[1] = 1.0
-        if features["run_density"] > 0.4:
-            actions[2] = 1.0
-
-    return actions
-
-
-def _export_weights(model: torch.nn.Module, output_dir: Path) -> None:
-    """Export model weights in Rust-compatible format."""
-    state = model.state_dict()
-
-    weights_path = output_dir / "learned_reorder_weights.npz"
-    np.savez(
-        weights_path,
-        layer1_weight=state["layer1.weight"].numpy(),
-        layer1_bias=state["layer1.bias"].numpy(),
-        layer2_weight=state["layer2.weight"].numpy(),
-        layer2_bias=state["layer2.bias"].numpy(),
+    """Train the transform policy MLP on corpus data using empirical evaluation."""
+    train_reorder_model(
+        corpus_dir=corpus_dir,
+        output_dir=output_dir,
+        epochs=epochs,
+        batch_size=batch_size,
+        learning_rate=learning_rate,
+        hidden_dim=hidden_dim,
+        use_empirical=not heuristic,
+        max_files=max_files,
+        use_corpus_epoch_sampler=not no_epoch_sampler,
+        min_per_type=min_per_type,
+        epoch_sample_size=epoch_sample_size,
+        sampler_seed=sampler_seed,
+        document_scope=document_scope,
+        device=device,
+        dataset_workers=dataset_workers,
+        dataset_parallel=dataset_parallel,
+        io_workers=io_workers,
+        cache_dir=cache_dir,
+        val_ratio=val_ratio,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+        log_interval=log_interval,
+        max_docs=max_docs,
+        max_chunks=max_chunks,
+        epoch_sample_ratio=epoch_sample_ratio,
+        loss=loss,
+        loss_gamma=loss_gamma,
+        loss_alpha=loss_alpha,
+        loss_clip=loss_clip,
     )
-    typer.echo(f"Saved weights to {weights_path}")
 
 
 @app.command()
 def train_bpe(
     corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
-    output_file: Path = typer.Option(Path("./weights/bpe_merges.bin"), "--output", "-o", help="Output file"),
+    output_file: Path = typer.Option(
+        Path("./weights/bpe_merges.bin"), "--output", "-o", help="Output file"
+    ),
     num_merges: int = typer.Option(256, "--num-merges", "-n", help="Maximum merge operations"),
     min_freq: int = typer.Option(3, "--min-freq", "-m", help="Minimum frequency for merge"),
 ) -> None:
@@ -297,7 +321,9 @@ def _serialize_merges(merges: list[tuple[int, int]]) -> bytes:
 @app.command()
 def export(
     input_file: Path = typer.Option(..., "--input", "-i", help="PyTorch checkpoint file"),
-    output_dir: Path = typer.Option(Path("./weights"), "--output-dir", "-o", help="Output directory"),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
     model_name: str = typer.Option(..., "--name", "-n", help="Model name prefix"),
 ) -> None:
     """Export PyTorch weights to Rust-compatible format."""
@@ -351,6 +377,413 @@ def evaluate(
     typer.echo(f"  Compression ratio: {ratio:.4f}")
     typer.echo(f"  Bits per byte:     {bits_per_byte:.2f}")
     typer.echo(f"  Space savings:     {savings:.1f}%")
+
+
+@app.command()
+def inference(
+    model_path: Path = typer.Option(..., "--model", "-m", help="Path to trained model (.pt file)"),
+    files: list[Path] = typer.Argument(..., help="Files to run inference on"),
+    chunk_size: int = typer.Option(4096, "--chunk-size", "-c", help="Chunk size for processing"),
+) -> None:
+    """Run inference on files and output predictions with confidences."""
+    import torch.nn.functional as F
+
+    if not model_path.exists():
+        typer.echo(f"Error: Model not found at {model_path}", err=True)
+        raise typer.Exit(1)
+
+    # Load model
+    typer.echo(f"Loading model from {model_path}...")
+    checkpoint = torch.load(model_path, map_location="cpu")
+
+    model = LearnedReorderMLP(input_dim=32, hidden_dim=256, num_actions=8)
+    model.load_state_dict(checkpoint)
+    model.eval()
+
+    action_names = [
+        "BWT",
+        "MTF",
+        "RLE",
+        "Delta1",
+        "Delta2",
+        "DeltaXOR",
+        "Repair",
+        "BPE",
+    ]
+
+    typer.echo("\n" + "=" * 70)
+    typer.echo("INFERENCE RESULTS")
+    typer.echo("=" * 70)
+
+    for file_path in files[:4]:  # Limit to 4 files
+        if not file_path.exists():
+            typer.echo(f"\nWarning: File not found: {file_path}", err=True)
+            continue
+
+        typer.echo(f"\n{'─' * 70}")
+        typer.echo(f"FILE: {file_path}")
+        typer.echo(f"{'─' * 70}")
+
+        try:
+            data = file_path.read_bytes()
+        except Exception as e:
+            typer.echo(f"Error reading file: {e}", err=True)
+            continue
+
+        file_size = len(data)
+        typer.echo(f"Size: {file_size:,} bytes")
+
+        if file_size == 0:
+            typer.echo("Empty file, skipping.")
+            continue
+
+        # Process file in chunks
+        num_chunks = max(1, file_size // chunk_size)
+        chunk_results = []
+
+        for i in range(num_chunks):
+            start = i * chunk_size
+            end = min(start + chunk_size, file_size)
+            chunk = data[start:end]
+
+            if len(chunk) < 64:
+                continue
+
+            # Extract features and predict
+            feat = extract_features(chunk)
+            vec = features_to_vector(feat)
+            features_tensor = torch.tensor(vec, dtype=torch.float32).unsqueeze(0)
+
+            with torch.no_grad():
+                predictions = model(features_tensor)
+                probs = predictions.squeeze(0).numpy()
+
+            chunk_results.append(
+                {
+                    "chunk": i,
+                    "entropy": feat["entropy"],
+                    "text_ratio": feat["text_ratio"],
+                    "block_type": feat["block_type"].name,
+                    "predictions": probs,
+                }
+            )
+
+        if not chunk_results:
+            typer.echo("No valid chunks to analyze.")
+            continue
+
+        # Display results for each chunk
+        typer.echo(f"\nAnalyzed {len(chunk_results)} chunk(s) of {chunk_size} bytes:")
+        typer.echo()
+
+        # Header
+        header = (
+            f"{'Chunk':>6} | {'Entropy':>8} | {'Text%':>6} | {'Type':>12} | Transform Predictions"
+        )
+        typer.echo(header)
+        typer.echo("─" * len(header))
+
+        for result in chunk_results:  # Show first 5 chunks
+            probs = result["predictions"]
+            pred_str = " ".join(
+                [
+                    f"{action_names[j]}:{probs[j]:.2f}"
+                    for j in range(8)
+                    if probs[j] > 0.3  # Only show significant predictions
+                ]
+            )
+
+            typer.echo(
+                f"{result['chunk']:>6} | "
+                f"{result['entropy']:>8.2f} | "
+                f"{result['text_ratio'] * 100:>5.1f}% | "
+                f"{result['block_type']:>12} | "
+                f"{pred_str if pred_str else '(none)'}"
+            )
+
+        # Aggregate predictions across all chunks
+        all_probs = np.stack([r["predictions"] for r in chunk_results])
+        mean_probs = np.mean(all_probs, axis=0)
+        max_probs = np.max(all_probs, axis=0)
+        std_probs = np.std(all_probs, axis=0)
+
+        typer.echo(f"\n{'─' * 70}")
+        typer.echo("AGGREGATE PREDICTIONS (across all chunks):")
+        typer.echo(f"{'─' * 70}")
+
+        # Sort by confidence
+        sorted_indices = np.argsort(mean_probs)[::-1]
+
+        typer.echo(f"\n{'Transform':<15} {'Mean':>8} {'Max':>8} {'Std':>8} {'Status'}")
+        typer.echo("─" * 55)
+
+        for idx in sorted_indices:
+            status = "✓ SELECTED" if mean_probs[idx] > 0.5 else ""
+            typer.echo(
+                f"{action_names[idx]:<15} "
+                f"{mean_probs[idx]:>8.3f} "
+                f"{max_probs[idx]:>8.3f} "
+                f"{std_probs[idx]:>8.3f} "
+                f"{status}"
+            )
+
+        # Overall file classification
+        selected_transforms = [action_names[i] for i in range(8) if mean_probs[i] > 0.5]
+        typer.echo(
+            f"\n📊 RECOMMENDED TRANSFORMS: {', '.join(selected_transforms) if selected_transforms else 'None'}"
+        )
+
+        # Confidence statistics
+        avg_confidence = np.mean(mean_probs)
+        typer.echo(f"📊 AVERAGE CONFIDENCE: {avg_confidence:.3f}")
+
+        typer.echo("\n" + "=" * 70)
+    typer.echo("INFERENCE COMPLETE")
+    typer.echo("=" * 70)
+
+
+@app.command()
+def train_xgb(
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
+    n_estimators: int = typer.Option(200, "--n-estimators", help="Number of boosting rounds"),
+    max_depth: int = typer.Option(6, "--max-depth", help="Maximum tree depth"),
+    learning_rate: float = typer.Option(0.1, "--lr", help="Learning rate"),
+    sample_rate: float = typer.Option(
+        0.1, "--sample-rate", help="Sampling rate for training examples"
+    ),
+    max_files: int = typer.Option(100, "--max-files", help="Maximum number of corpus files"),
+    io_workers: int | None = typer.Option(None, "--io-workers", help="Parallel workers for I/O"),
+    parallel_mode: str = typer.Option("auto", "--parallel-mode", help="auto, thread, or process"),
+    cache_dir: Path = typer.Option(Path("./cache"), "--cache-dir", help="Directory for caching"),
+    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
+    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
+) -> None:
+    """Train XGBoost meta-selector for model confidence weighting."""
+    train_xgboost_meta_selector(
+        corpus_dir=corpus_dir,
+        output_dir=output_dir,
+        n_estimators=n_estimators,
+        max_depth=max_depth,
+        learning_rate=learning_rate,
+        sample_rate=sample_rate,
+        max_files=max_files,
+        io_workers=io_workers,
+        parallel_mode=parallel_mode,
+        cache_dir=cache_dir,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+    )
+
+
+@app.command()
+def train_mamba3_pretrain(
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
+    d_model: int = typer.Option(128, "--d-model", help="Model dimension"),
+    d_state: int = typer.Option(16, "--d-state", help="State dimension"),
+    n_layers: int = typer.Option(2, "--n-layers", help="Number of Mamba layers"),
+    head_dim: int = typer.Option(64, "--head-dim", help="Head dimension"),
+    expand_factor: float = typer.Option(2.0, "--expand-factor", help="Expansion factor"),
+    use_mimo: bool = typer.Option(True, "--mimo/--no-mimo", help="Enable MIMO"),
+    use_complex: bool = typer.Option(
+        True, "--complex/--no-complex", help="Enable complex-valued state"
+    ),
+    use_trapezoidal: bool = typer.Option(
+        True, "--trapezoidal/--no-trapezoidal", help="Enable trapezoidal discretization"
+    ),
+    batch_size: int = typer.Option(64, "--batch-size", "-b", help="Batch size"),
+    seq_len: int = typer.Option(256, "--seq-len", help="Sequence length"),
+    learning_rate: float = typer.Option(1e-4, "--lr", help="Learning rate"),
+    num_epochs: int = typer.Option(10, "--epochs", help="Number of epochs"),
+    log_interval: int = typer.Option(100, "--log-interval", help="Log every N steps"),
+    device: str = typer.Option("auto", "--device", "-d", help="PyTorch device"),
+    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
+    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
+) -> None:
+    """Pre-train Mamba3 on next-byte prediction."""
+    config = Mamba3PretrainConfig(
+        d_model=d_model,
+        d_state=d_state,
+        n_layer_pairs=n_layers,
+        head_dim=head_dim,
+        expand_factor=expand_factor,
+        use_mimo=use_mimo,
+        use_complex=use_complex,
+        use_trapezoidal=use_trapezoidal,
+        batch_size=batch_size,
+        seq_len=seq_len,
+        learning_rate=learning_rate,
+        num_epochs=num_epochs,
+        log_interval=log_interval,
+    )
+
+    _train_mamba3_pretrain(
+        corpus_dir=corpus_dir,
+        output_dir=output_dir,
+        config=config,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+    )
+
+
+@app.command()
+def train_rwkv_pretrain(
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
+    d_model: int = typer.Option(128, "--d-model", help="Model dimension"),
+    num_layers: int = typer.Option(2, "--num-layers", help="Number of RWKV layers"),
+    hidden_factor: int = typer.Option(4, "--hidden-factor", help="Channel mix hidden factor"),
+    batch_size: int = typer.Option(64, "--batch-size", "-b", help="Batch size"),
+    seq_len: int = typer.Option(256, "--seq-len", help="Sequence length"),
+    learning_rate: float = typer.Option(1e-3, "--lr", help="Learning rate"),
+    num_epochs: int = typer.Option(10, "--epochs", help="Number of epochs"),
+    log_interval: int = typer.Option(100, "--log-interval", help="Log every N steps"),
+    device: str = typer.Option("auto", "--device", "-d", help="PyTorch device"),
+    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
+    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
+) -> None:
+    """Pre-train RWKV on next-byte prediction."""
+    config = RWKVPretrainConfig(
+        d_model=d_model,
+        num_layers=num_layers,
+        hidden_factor=hidden_factor,
+        batch_size=batch_size,
+        seq_len=seq_len,
+        learning_rate=learning_rate,
+        num_epochs=num_epochs,
+        log_interval=log_interval,
+        device=device,
+    )
+
+    _train_rwkv_pretrain(
+        corpus_dir=corpus_dir,
+        output_dir=output_dir,
+        config=config,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+    )
+
+
+@app.command()
+def train_mamba3_maml(
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    pretrained: Path | None = typer.Option(None, "--pretrained", help="Pre-trained checkpoint"),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
+    inner_lr: float = typer.Option(1e-3, "--inner-lr", help="Inner loop learning rate"),
+    outer_lr: float = typer.Option(1e-4, "--outer-lr", help="Outer loop learning rate"),
+    inner_steps: int = typer.Option(5, "--inner-steps", help="Number of inner loop steps"),
+    meta_batch_size: int = typer.Option(4, "--meta-batch-size", help="Meta batch size"),
+    num_epochs: int = typer.Option(50, "--epochs", help="Number of meta-training epochs"),
+    io_workers: int | None = typer.Option(None, "--io-workers", help="Parallel workers"),
+    parallel_mode: str = typer.Option("auto", "--parallel-mode", help="auto/thread/process"),
+    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
+    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
+    log_interval: int = typer.Option(10, "--log-interval", help="Log every N epochs"),
+) -> None:
+    """MAML meta-training for Mamba3 selective gates."""
+    config = Mamba3MAMLConfig(
+        inner_lr=inner_lr,
+        outer_lr=outer_lr,
+        inner_steps=inner_steps,
+        meta_batch_size=meta_batch_size,
+        num_epochs=num_epochs,
+    )
+
+    _train_mamba3_maml(
+        corpus_dir=corpus_dir,
+        pretrained_path=pretrained,
+        output_dir=output_dir,
+        config=config,
+        io_workers=io_workers,
+        parallel_mode=parallel_mode,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+        log_interval=log_interval,
+    )
+
+
+@app.command()
+def train_maml(
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    output_dir: Path = typer.Option(
+        Path("./weights"), "--output-dir", "-o", help="Output directory"
+    ),
+    inner_lr: float = typer.Option(1e-3, "--inner-lr", help="Inner loop learning rate"),
+    outer_lr: float = typer.Option(1e-4, "--outer-lr", help="Outer loop learning rate"),
+    inner_steps: int = typer.Option(5, "--inner-steps", help="Number of inner loop steps"),
+    meta_batch_size: int = typer.Option(4, "--meta-batch-size", help="Meta batch size"),
+    num_epochs: int = typer.Option(100, "--epochs", help="Number of meta-training epochs"),
+    io_workers: int | None = typer.Option(None, "--io-workers", help="Parallel workers for I/O"),
+    parallel_mode: str = typer.Option("auto", "--parallel-mode", help="auto, thread, or process"),
+    log_interval: int = typer.Option(10, "--log-interval", help="Log every N epochs"),
+    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
+    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
+) -> None:
+    """Train MAML for fast cold-start adaptation."""
+    from ml.models import GatedMLPMixer, NeuralAPM, RWKVTiny
+
+    models = {
+        "gated_mixer": GatedMLPMixer(num_models=14, hidden_dim=64),
+        "neural_apm": NeuralAPM(input_dim=8, hidden_dim=16),
+        "rwkv": RWKVTiny(vocab_size=256, d_model=128, num_layers=2),
+    }
+
+    config = MAMLConfig(
+        inner_lr=inner_lr,
+        outer_lr=outer_lr,
+        inner_steps=inner_steps,
+        meta_batch_size=meta_batch_size,
+        num_epochs=num_epochs,
+    )
+
+    train_maml_for_compression(
+        models=models,
+        corpus_dir=corpus_dir,
+        output_dir=output_dir,
+        maml_config=config,
+        io_workers=io_workers,
+        parallel_mode=parallel_mode,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+        log_interval=log_interval,
+    )
+
+
+@app.command()
+def eda(
+    corpus_dir: Path = typer.Option(
+        Path("./train-data"), "--corpus-dir", "-c", help="Directory with corpus files"
+    ),
+    output_dir: Path = typer.Option(
+        Path("./eda_output"), "--output-dir", "-o", help="Output directory for analysis"
+    ),
+) -> None:
+    """Run exploratory data analysis on training corpus."""
+    from ml.eda_corpus import run_eda
+
+    typer.echo("=" * 70)
+    typer.echo("NEXUS-COMPRESS ML - Exploratory Data Analysis")
+    typer.echo("=" * 70)
+
+    try:
+        df = run_eda(corpus_dir, output_dir)
+        typer.echo(f"\n✅ Analysis complete! Generated files in {output_dir.resolve()}")
+        typer.echo(f"\n📊 Summary:")
+        typer.echo(f"   Total files: {len(df)}")
+        typer.echo(f"   Total size: {df['file_size_mb'].sum():.2f} MB")
+        typer.echo(f"   Mean entropy: {df['entropy'].mean():.4f} bits")
+    except Exception as e:
+        typer.echo(f"❌ Error during analysis: {e}", err=True)
+        raise typer.Exit(1)
 
 
 if __name__ == "__main__":
