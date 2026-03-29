@@ -36,14 +36,15 @@ use std::{
 
 use plotters::prelude::*;
 use plotters::style::text_anchor::{HPos, Pos, VPos};
+use rayon::prelude::*;
 
 use crate::{
     compress::compress,
     decompress::decompress,
-    heuristic::{infer_model_by_file, HeuristicMode},
+    heuristic::{HeuristicMode, infer_model_by_file},
     mmap::mmap_read,
     model::ModelKind,
-    transformation::bwt::BwtM03Transformation,
+    transformation::learned_reorder::{TransformPolicy, select_transformations},
 };
 
 // ── Constants ─────────────────────────────────────────────────────────────────
@@ -123,6 +124,8 @@ pub struct BenchmarkResult {
     pub decompress_secs: f64,
     /// `true` iff the decompressed output equals the original.
     pub lossless: bool,
+    /// Transforms selected by the learned reorder model (e.g. `"Bwt → Mtf → Rle"`).
+    pub transforms: String,
 }
 
 // ── run_benchmarks ────────────────────────────────────────────────────────────
@@ -177,92 +180,112 @@ pub fn run_benchmarks(
     };
 
     let base = Path::new(data_dir);
-    let mut results = Vec::new();
 
-    for (kind, model_name) in &model_list {
-        for &file_name in &file_list {
-            let path: PathBuf = base.join(file_name);
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap();
 
-            if !path.exists() {
-                eprintln!("warning: '{}' not found, skipping", path.display());
-                continue;
+    let results = pool.install(|| {
+        let results_iter = model_list.par_iter().map(|(kind, model_name)| {
+            let mut results = Vec::new();
+            for &file_name in &file_list {
+                let path: PathBuf = base.join(file_name);
+
+                if !path.exists() {
+                    eprintln!("warning: '{}' not found, skipping", path.display());
+                    continue;
+                }
+
+                let kind2 = match model_name {
+                    &"heuristic-fast"
+                    | &"heuristic-normal-fast"
+                    | &"heuristic-normal-accurate"
+                    | &"heuristic-accurate" => {
+                        let model = infer_model_by_file(
+                            path.to_str().unwrap(),
+                            HeuristicMode::from_str(model_name),
+                        );
+                        model
+                    }
+                    _ => *kind,
+                };
+
+                print!("  {model_name:8} × {file_name} … ");
+
+                let data = match mmap_read(&path) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("cannot read: {e}");
+                        continue;
+                    }
+                };
+
+                let original_bytes = data.len() as u64;
+
+                let t0 = Instant::now();
+                let actions = select_transformations(&data);
+                let policy = TransformPolicy::new(actions);
+                let chain = policy.to_transformations();
+                let transform_refs: Vec<&dyn crate::transformation::Transformation> =
+                    chain.iter().map(|b| b.as_ref()).collect();
+                let transforms_str: String = policy
+                    .actions
+                    .iter()
+                    .map(|a| format!("{a:?}"))
+                    .collect::<Vec<_>>()
+                    .join(" → ");
+                let compressed = match compress(&data, kind2, &transform_refs) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        eprintln!("compression error: {e}");
+                        continue;
+                    }
+                };
+                let compress_secs = t0.elapsed().as_secs_f64();
+
+                let compressed_bytes = compressed.len() as u64;
+                let ratio = original_bytes as f64 / compressed_bytes as f64;
+                let bits_per_byte = (compressed_bytes as f64 * 8.0) / original_bytes as f64;
+
+                let t0 = Instant::now();
+                let recovered = match decompress(&compressed) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        eprintln!("decompression error: {e}");
+                        continue;
+                    }
+                };
+                let decompress_secs = t0.elapsed().as_secs_f64();
+
+                let lossless = recovered[..] == data[..];
+                if !lossless {
+                    eprintln!("ERROR: lossless check FAILED for {model_name} × {file_name}!");
+                }
+
+                println!(
+                    "ratio={ratio:.3}  bpb={bits_per_byte:.3}  \
+                 c={compress_secs:.3}s  d={decompress_secs:.3}s  lossless={lossless}  \
+                 transforms=[{transforms_str}]"
+                );
+
+                results.push(BenchmarkResult {
+                    model: model_name.to_string(),
+                    file: file_name.to_string(),
+                    original_bytes,
+                    compressed_bytes,
+                    ratio,
+                    bits_per_byte,
+                    compress_secs,
+                    decompress_secs,
+                    lossless,
+                    transforms: transforms_str,
+                });
             }
-
-            let kind2 = match model_name {
-                &"heuristic-fast"
-                | &"heuristic-normal-fast"
-                | &"heuristic-normal-accurate"
-                | &"heuristic-accurate" => {
-                    let model = infer_model_by_file(
-                        path.to_str().unwrap(),
-                        HeuristicMode::from_str(model_name),
-                    );
-                    model
-                }
-                _ => *kind,
-            };
-
-            print!("  {model_name:8} × {file_name} … ");
-
-            let data = match mmap_read(&path) {
-                Ok(d) => d,
-                Err(e) => {
-                    eprintln!("cannot read: {e}");
-                    continue;
-                }
-            };
-
-            let original_bytes = data.len() as u64;
-
-            let t0 = Instant::now();
-            let bwt = BwtM03Transformation {};
-            let compressed = match compress(&data, kind2, &[&bwt]) {
-                Ok(c) => c,
-                Err(e) => {
-                    eprintln!("compression error: {e}");
-                    continue;
-                }
-            };
-            let compress_secs = t0.elapsed().as_secs_f64();
-
-            let compressed_bytes = compressed.len() as u64;
-            let ratio = original_bytes as f64 / compressed_bytes as f64;
-            let bits_per_byte = (compressed_bytes as f64 * 8.0) / original_bytes as f64;
-
-            let t0 = Instant::now();
-            let recovered = match decompress(&compressed) {
-                Ok(r) => r,
-                Err(e) => {
-                    eprintln!("decompression error: {e}");
-                    continue;
-                }
-            };
-            let decompress_secs = t0.elapsed().as_secs_f64();
-
-            let lossless = recovered[..] == data[..];
-            if !lossless {
-                eprintln!("ERROR: lossless check FAILED for {model_name} × {file_name}!");
-            }
-
-            println!(
-                "ratio={ratio:.3}  bpb={bits_per_byte:.3}  \
-                 c={compress_secs:.3}s  d={decompress_secs:.3}s  lossless={lossless}"
-            );
-
-            results.push(BenchmarkResult {
-                model: model_name.to_string(),
-                file: file_name.to_string(),
-                original_bytes,
-                compressed_bytes,
-                ratio,
-                bits_per_byte,
-                compress_secs,
-                decompress_secs,
-                lossless,
-            });
-        }
-    }
-
+            results
+        });
+        results_iter.flatten().collect()
+    });
     results
 }
 
@@ -275,11 +298,11 @@ pub fn run_benchmarks(
 pub fn write_csv(results: &[BenchmarkResult], path: &str) {
     let mut out = String::from(
         "Model,File,Original (MB),Compressed (MB),Ratio,bits/byte,\
-         t_comp (s),t_decomp (s),t_total (s),Lossless\n",
+         t_comp (s),t_decomp (s),t_total (s),Lossless,Transforms\n",
     );
     for r in results {
         out.push_str(&format!(
-            "{},{},{:.4},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{}\n",
+            "{},{},{:.4},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{},\"{}\"\n",
             r.model,
             r.file,
             r.original_bytes as f64 / 1_048_576.0,
@@ -290,6 +313,7 @@ pub fn write_csv(results: &[BenchmarkResult], path: &str) {
             r.decompress_secs,
             r.compress_secs + r.decompress_secs,
             r.lossless,
+            r.transforms,
         ));
     }
     fs::write(path, &out)
@@ -316,7 +340,7 @@ pub fn append_csv(results: &[BenchmarkResult], path: &str) {
         writeln!(
             file,
             "Model,File,Original (MB),Compressed (MB),Ratio,bits/byte,\
-             t_comp (s),t_decomp (s),t_total (s),Lossless"
+             t_comp (s),t_decomp (s),t_total (s),Lossless,Transforms"
         )
         .ok();
     }
@@ -324,7 +348,7 @@ pub fn append_csv(results: &[BenchmarkResult], path: &str) {
     for r in results {
         writeln!(
             file,
-            "{},{},{:.4},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{}",
+            "{},{},{:.4},{:.4},{:.4},{:.4},{:.6},{:.6},{:.6},{},\"{}\"",
             r.model,
             r.file,
             r.original_bytes as f64 / 1_048_576.0,
@@ -335,6 +359,7 @@ pub fn append_csv(results: &[BenchmarkResult], path: &str) {
             r.decompress_secs,
             r.compress_secs + r.decompress_secs,
             r.lossless,
+            r.transforms,
         )
         .ok();
     }
@@ -355,7 +380,7 @@ pub fn read_csv(path: &str) -> Vec<BenchmarkResult> {
     let mut results = Vec::new();
 
     for line in content.lines().skip(1) {
-        let cols: Vec<&str> = line.splitn(10, ',').collect();
+        let cols: Vec<&str> = line.splitn(11, ',').collect();
         if cols.len() < 10 {
             continue;
         }
@@ -367,8 +392,12 @@ pub fn read_csv(path: &str) -> Vec<BenchmarkResult> {
         let bits_per_byte: f64 = cols[5].trim().parse().unwrap_or(0.0);
         let compress_secs: f64 = cols[6].trim().parse().unwrap_or(0.0);
         let decompress_secs: f64 = cols[7].trim().parse().unwrap_or(0.0);
-        // cols[8] is t_total (derived), cols[9] is lossless
         let lossless: bool = cols[9].trim().parse().unwrap_or(false);
+        let transforms = if cols.len() >= 11 {
+            cols[10].trim().trim_matches('"').to_string()
+        } else {
+            String::new()
+        };
 
         results.push(BenchmarkResult {
             model,
@@ -380,6 +409,7 @@ pub fn read_csv(path: &str) -> Vec<BenchmarkResult> {
             compress_secs,
             decompress_secs,
             lossless,
+            transforms,
         });
     }
 
@@ -613,6 +643,7 @@ pub fn run_external_benchmarks(data_dir: &str, files: &[&str]) -> Vec<BenchmarkR
                 compress_secs,
                 decompress_secs,
                 lossless,
+                transforms: String::new(),
             });
 
             fs::remove_file(&compressed_path).ok();
@@ -1005,11 +1036,7 @@ fn plot_metric<F>(
 
     let max_val = {
         let raw = results.iter().map(|r| value_fn(r)).fold(0.0f64, f64::max);
-        if raw < 1e-12 {
-            1.0
-        } else {
-            raw * 1.15
-        }
+        if raw < 1e-12 { 1.0 } else { raw * 1.15 }
     };
 
     let root = BitMapBackend::new(&path, (canvas_w, CANVAS_H)).into_drawing_area();

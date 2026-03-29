@@ -52,8 +52,8 @@ pub fn apply_forward_chain<'a>(
     let mut records = Vec::with_capacity(transformations.len());
     for &t in transformations {
         let (opt, meta) = t.transform(cur.as_ref());
-        records.push((t.kind(), meta));
         if let Some(v) = opt {
+            records.push((t.kind(), meta));
             cur = Cow::Owned(v);
         }
     }

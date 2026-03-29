@@ -3,15 +3,6 @@
 //! Provides centralized functions for loading flat `f32` binary arrays
 //! exported from the Python training pipeline.  All weights are stored
 //! as little-endian `f32` values.
-//!
-//! ## Usage
-//!
-//! ```rust
-//! use tai_p1::meta::maml_init;
-//!
-//! let weights = maml_init::load_f32("weights/bin/mamba3_embedding_weight.bin");
-//! assert_eq!(weights.len(), 256 * 128);
-//! ```
 
 /// Load a flat `f32` array from a little-endian binary file.
 ///
@@ -39,8 +30,6 @@ pub fn try_load_f32(path: &str) -> Option<Vec<f32>> {
 }
 
 /// Load a flat `f32` array from a subdirectory with a prefix.
-///
-/// Equivalent to `load_f32(&format!("{dir}/{prefix}.bin"))`.
 pub fn load_f32_prefixed(dir: &str, prefix: &str) -> Vec<f32> {
     load_f32(&format!("{dir}/{prefix}.bin"))
 }
@@ -51,8 +40,6 @@ pub fn weight_file_exists(dir: &str, prefix: &str) -> bool {
 }
 
 /// Get the default weights directory.
-///
-/// Checks `WEIGHTS_DIR` environment variable first, falls back to `weights/bin`.
 pub fn default_weights_dir() -> String {
     std::env::var("WEIGHTS_DIR").unwrap_or_else(|_| "weights/bin".to_string())
 }
@@ -69,15 +56,5 @@ mod tests {
         }
         let w = load_f32_prefixed(&dir, "reorder_layer1_weight");
         assert_eq!(w.len(), 64 * 32);
-    }
-
-    #[test]
-    fn test_load_mamba3_embedding() {
-        let dir = default_weights_dir();
-        if !weight_file_exists(&dir, "mamba3_embedding_weight") {
-            return;
-        }
-        let w = load_f32_prefixed(&dir, "mamba3_embedding_weight");
-        assert_eq!(w.len(), 256 * 128);
     }
 }

@@ -50,7 +50,6 @@ pub mod knn;
 // pub mod lstm;
 pub mod lstm2;
 pub mod lz;
-pub mod mamba3;
 pub mod markov;
 pub mod mondrian_forest;
 pub mod order0;
@@ -63,10 +62,8 @@ use arithmetic_coding::Model;
 
 use cm::{CMixModel, FxCmixModel};
 use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};
-// use lstm::LstmModel;
 use lstm2::LstmModel as Lstm2Model;
 use lz::{Lz77Model, Lz78Model};
-use mamba3::Mamba3Model;
 use markov::{Order1Model, Order2Model, Order3Model};
 use order0::adaptive::AdaptiveOrder0Model;
 use order0::r#static::Order0Model;
@@ -415,11 +412,6 @@ define_models! {
     /// (orders 0–4 + sparse-2a + sparse-2b + match model), weight-update
     /// skipping.  Inspired by fx2-cmix by Kaido Orav & Byron Knoll.
     FxCmix = 16, "fxcmix (fx2-cmix: ctx-dep weights, sparse+match, update-skip)", FxCmixModel;
-
-    /// Mamba-3 Selective State Space Model: pre-trained long-range predictor
-    /// loaded from binary weight files. Uses recurrent inference for online
-    /// sequential compression.
-    Mamba3 = 18, "mamba3 (selective SSM, d_model=128, 2 layer pairs)", Mamba3Model;
 
     HeuristicFast = 19, "heuristic-fast (inferred from file type, fast)", Order0Model;
     HeuristicNormalFast = 20, "heuristic-normal-fast (inferred from file type, normal fast)", Order0Model;

@@ -84,20 +84,26 @@ pub fn compress(
     // ── Encode with progress bar ──────────────────────────────────────────
     let pb = make_progress(encode_data.len() as u64, "encoding");
     let mut bitwriter = BitWriter::endian(Vec::new(), BigEndian);
-    {
-        let mut encoder = Encoder::new(model, &mut bitwriter);
-        let update_every = (encode_data.len() / 200).max(1);
-        for (i, &byte) in encode_data.iter().enumerate() {
-            encoder
-                .encode(Some(&byte))
-                .expect("in-memory arithmetic encode should never fail");
-            if i % update_every == 0 {
-                pb.set_position(i as u64 + 1);
-            }
+    let mut encoder = Encoder::new(model, &mut bitwriter);
+    let update_every = (encode_data.len() / 200).max(1);
+    for (i, &byte) in encode_data.iter().enumerate() {
+        encoder
+            .encode(Some(&byte))
+            .expect("in-memory arithmetic encode should never fail");
+        if i % update_every == 0 {
+            pb.set_position(i as u64 + 1);
         }
-        pb.set_position(encode_data.len() as u64);
     }
+    // EOF sentinel — without this the decoder loops forever
+    encoder
+        .encode(None)
+        .expect("in-memory arithmetic encode should never fail");
+    pb.set_position(encode_data.len() as u64);
     pb.finish_with_message("done");
+    encoder
+        .flush()
+        .expect("in-memory encoder flush should never fail");
+    let mut bitwriter = bitwriter;
     bitwriter
         .byte_align()
         .expect("in-memory byte-align should never fail");

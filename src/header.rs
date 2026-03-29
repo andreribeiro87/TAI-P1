@@ -26,7 +26,7 @@
 use std::io::{self, Read, Write};
 
 use crate::{
-    model::{ModelKind, ALPHABET_SIZE},
+    model::{ALPHABET_SIZE, ModelKind},
     transformation::TransformationKind,
 };
 
@@ -101,10 +101,10 @@ impl Header {
             ));
         }
         for (_, meta) in &self.transformations {
-            u16::try_from(meta.len()).map_err(|_| {
+            u32::try_from(meta.len()).map_err(|_| {
                 io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "transformation metadata exceeds u16::MAX bytes",
+                    "transformation metadata exceeds u32::MAX bytes",
                 )
             })?;
         }
@@ -121,7 +121,7 @@ impl Header {
         writer.write_all(&[self.transformations.len() as u8])?;
         for (kind, meta) in &self.transformations {
             writer.write_all(&[*kind as u8])?;
-            writer.write_all(&(meta.len() as u16).to_le_bytes())?;
+            writer.write_all(&(meta.len() as u32).to_le_bytes())?;
             writer.write_all(meta)?;
         }
         writer.write_all(&model_len.to_le_bytes())?;
@@ -162,9 +162,9 @@ impl Header {
                 )
             })?;
 
-            let mut len_buf = [0u8; 2];
+            let mut len_buf = [0u8; 4];
             reader.read_exact(&mut len_buf)?;
-            let mlen = u16::from_le_bytes(len_buf) as usize;
+            let mlen = u32::from_le_bytes(len_buf) as usize;
             let mut meta = vec![0u8; mlen];
             if mlen > 0 {
                 reader.read_exact(&mut meta)?;

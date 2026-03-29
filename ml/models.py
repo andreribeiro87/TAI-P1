@@ -36,7 +36,7 @@ class LearnedReorderMLP(nn.Module):
     def __init__(
         self,
         input_dim: int = 32,
-        hidden_dim: int = 64,
+        hidden_dim: int = 128,
         num_actions: int = 8,
     ) -> None:
         super().__init__()
