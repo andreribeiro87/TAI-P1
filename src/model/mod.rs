@@ -44,14 +44,18 @@
 //! Jordan – <https://crates.io/crates/arithmetic-coding>.
 
 pub mod cm;
+pub mod feature_vec;
 pub mod fenwick;
+pub mod knn;
 // pub mod lstm;
 pub mod lstm2;
 pub mod lz;
 pub mod mamba3;
 pub mod markov;
+pub mod mondrian_forest;
 pub mod order0;
 pub mod ppm;
+pub mod xgboost;
 
 use clap::ValueEnum;
 

@@ -20,3 +20,6 @@ plotters = { version = "0.3.7", features = [
 ] }
 rayon = "1.11.0"
 indicatif = "0.17.11"
+rand = "0.8"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

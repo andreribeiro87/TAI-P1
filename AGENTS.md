@@ -1271,28 +1271,28 @@ write_archive_footer(output);   // BPE online merge table, SHA-256 checksum
               └─────────────┬──────────────┘
                             │ transformed bytes (one at a time)
          ┌──────────────────▼──────────────────────┐
-         │            PER-BYTE LOOP                 │
-         │                                          │
-         │  fvec ──────────────────────────────┐   │
-         │  (41-d)     PPM/Markov/CTW/Fenwick   │   │
-         │             SAM logits               │   │
-         │             Mamba3 logits            │   │
-         │             RWKV logits    ──────────┤   │
-         │             KNN logits               │   │
-         │                                      ▼   │
+         │            PER-BYTE LOOP                  │
+         │                                           │
+         │  fvec ──────────────────────────────┐     │
+         │  (41-d)     PPM/Markov/CTW/Fenwick   │    │
+         │             SAM logits               │    │
+         │             Mamba3 logits            │    │
+         │             RWKV logits    ──────────┤    │
+         │             KNN logits               │    │
+         │                                      ▼    │
          │        XGBoost conf weights ──► GATED MLP MIXER
          │        Mondrian regime+drift ──►  (online SGD)
-         │                                      │   │
-         │                               p_mixed │   │
-         │                                      ▼   │
+         │                                      │    │
+         │                               p_mixed│    │
+         │                                      ▼    │
          │                              NEURAL APM   │
          │                              (online SGD) │
-         │                                      │   │
-         │                           p_corrected │   │
-         │                                      ▼   │
+         │                                      │    │
+         │                           p_corrected│    │
+         │                                      ▼    │
          │                            ARITHMETIC ENCODER   │
-         │                                      │   │
-         │  true byte revealed ◄────────────────┘   │
+         │                                      │    │
+         │  true byte revealed ◄────────────────┘    │
          │  all models update state & weights        │
          └───────────────────────────────────────────┘
                             │

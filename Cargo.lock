@@ -5727,7 +5727,10 @@ dependencies = [
  "indicatif",
  "memmap2",
  "plotters",
+ "rand 0.8.5",
  "rayon",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
