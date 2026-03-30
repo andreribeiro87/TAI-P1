@@ -54,6 +54,9 @@ pub mod markov;
 pub mod mondrian_forest;
 pub mod order0;
 pub mod ppm;
+pub mod rwkv;
+pub mod gated_mlp;
+pub mod neural_apm;
 pub mod xgboost;
 
 use clap::ValueEnum;

@@ -77,12 +77,11 @@ DEPENDENCY_ORDER = {
 
 
 def _is_valid_chain(actions: list[int]) -> bool:
-    action_set = set(actions)
-    for action_idx in action_set:
+    for action_idx in actions:
         action_name = ACTION_NAMES[action_idx]
         deps = DEPENDENCY_ORDER.get(action_name, [])
         for dep in deps:
-            if TRANSFORM_ACTIONS[dep] not in action_set:
+            if TRANSFORM_ACTIONS[dep] not in actions:
                 return False
     return True
 
@@ -99,7 +98,7 @@ def _generate_valid_chains(max_length: int = 4) -> list[tuple[int, ...]]:
     return valid_chains
 
 
-VALID_CHAINS = _generate_valid_chains(max_length=4)
+VALID_CHAINS = _generate_valid_chains(max_length=8)
 
 
 def generate_model_name(
