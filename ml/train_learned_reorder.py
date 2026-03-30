@@ -98,7 +98,7 @@ def _generate_valid_chains(max_length: int = 4) -> list[tuple[int, ...]]:
     return valid_chains
 
 
-VALID_CHAINS = _generate_valid_chains(max_length=8)
+VALID_CHAINS = _generate_valid_chains(max_length=6)
 
 
 def generate_model_name(
