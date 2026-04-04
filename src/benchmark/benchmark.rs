@@ -58,6 +58,7 @@ pub const ALL_MODELS: &[(ModelKind, &str)] = &[
         "heuristic-normal-accurate",
     ),
     (ModelKind::HeuristicAccurate, "heuristic-accurate"),
+    (ModelKind::GlibcRandByte, "glibc-rand-byte"),
     (ModelKind::Order0, "order-0"),
     (ModelKind::Order0Adaptive, "order-0-adaptive"),
     (ModelKind::Order1, "order-1"),
@@ -224,17 +225,24 @@ pub fn run_benchmarks(
                 let original_bytes = data.len() as u64;
 
                 let t0 = Instant::now();
-                let actions = select_transformations(&data);
-                let policy = TransformPolicy::new(actions);
-                let chain = policy.to_transformations();
+                let (chain, transforms_str) = if kind2.prefers_identity_transform() {
+                    (
+                        Vec::<Box<dyn crate::transformation::Transformation>>::new(),
+                        "Identity".to_string(),
+                    )
+                } else {
+                    let actions = select_transformations(&data);
+                    let policy = TransformPolicy::new(actions);
+                    let transforms_str = policy
+                        .actions
+                        .iter()
+                        .map(|a| format!("{a:?}"))
+                        .collect::<Vec<_>>()
+                        .join(" → ");
+                    (policy.to_transformations(), transforms_str)
+                };
                 let transform_refs: Vec<&dyn crate::transformation::Transformation> =
                     chain.iter().map(|b| b.as_ref()).collect();
-                let transforms_str: String = policy
-                    .actions
-                    .iter()
-                    .map(|a| format!("{a:?}"))
-                    .collect::<Vec<_>>()
-                    .join(" → ");
                 let compressed = match compress(&data, kind2, &transform_refs) {
                     Ok(c) => c,
                     Err(e) => {

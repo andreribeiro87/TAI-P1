@@ -9,6 +9,7 @@ use tai_p1::{
     lcg::{create_lcg_with_seed, pack_u2},
     mmap::mmap_read,
     model::ModelKind,
+    prng::analyze_glibc_random_bytes,
     transformation::{
         Transformation,
         bpe::BpeTransformation,
@@ -206,12 +207,40 @@ enum LcgCommand {
         #[arg(short, long)]
         output: PathBuf,
     },
-    /// Search for `(seed, a, b, m)` that reproduces the given output sequence.
+    /// Analyze a raw byte stream for the glibc-style lagged-byte recurrence.
     Break {
-        /// File containing space- or comma-separated symbols in `0..=3` (e.g. `2 0 1` or `2,0,1`).
+        /// Raw byte stream to analyze.
         #[arg(short, long)]
         input: PathBuf,
     },
+}
+
+fn default_transform_pipeline_for_model(
+    model: ModelKind,
+    data: &[u8],
+) -> (Vec<Box<dyn Transformation>>, Vec<String>) {
+    if model.prefers_identity_transform() {
+        (Vec::new(), vec!["Identity".to_string()])
+    } else {
+        auto_transform_pipeline(data)
+    }
+}
+
+fn resolve_requested_model(requested: Option<ModelKind>, input: &PathBuf) -> ModelKind {
+    let selected = requested.unwrap_or_else(|| {
+        infer_model_by_file(input.to_str().unwrap_or(""), HeuristicMode::NormalFast)
+    });
+
+    match selected {
+        ModelKind::HeuristicFast
+        | ModelKind::HeuristicNormalFast
+        | ModelKind::HeuristicNormalAccurate
+        | ModelKind::HeuristicAccurate => infer_model_by_file(
+            input.to_str().unwrap_or(""),
+            HeuristicMode::from_str(selected.label().split(" (").next().unwrap_or("normal-fast")),
+        ),
+        _ => selected,
+    }
 }
 
 fn main() {
@@ -230,16 +259,12 @@ fn main() {
                 std::process::exit(1);
             });
 
-            let model = model.unwrap_or_else(|| {
-                infer_model_by_file(input.to_str().unwrap_or(""), HeuristicMode::NormalFast)
-            });
+            let model = resolve_requested_model(model, &input);
 
             let (chain, transform_names) = if transforms.is_empty()
                 || transforms.iter().any(|t| matches!(t, CliTransform::Auto))
             {
-                // Auto mode: use trained reorder model to select transforms
-                auto_transform_pipeline(&data)
-                // (Vec::new(), Vec::new())
+                default_transform_pipeline_for_model(model, &data)
             } else {
                 let chain = boxed_transform_pipeline(&transforms);
                 let names: Vec<String> = transforms.iter().map(|t| format!("{t:?}")).collect();
@@ -395,8 +420,38 @@ fn main() {
                     std::process::exit(1);
                 });
             }
-            LcgCommand::Break { input: _ } => {
-                todo!()
+            LcgCommand::Break { input } => {
+                let data = mmap_read(&input).unwrap_or_else(|e| {
+                    eprintln!("error: cannot read {}: {e}", input.display());
+                    std::process::exit(1);
+                });
+                let analysis = analyze_glibc_random_bytes(&data);
+                println!("bytes: {}", analysis.sample_len);
+                println!("warmup: {}", analysis.warmup_len);
+                println!("post-warmup: {}", analysis.post_warmup_len);
+                println!(
+                    "lagged hits: {} / {} ({:.6}%)",
+                    analysis.total_hits(),
+                    analysis.post_warmup_len,
+                    analysis.hit_rate() * 100.0,
+                );
+                println!(
+                    "candidate branch rates: base={:.6}% plus_one={:.6}%",
+                    analysis.branch_zero_rate() * 100.0,
+                    analysis.branch_one_rate() * 100.0,
+                );
+                println!("misses: {}", analysis.misses);
+                println!(
+                    "glibc-like lagged-byte generator: {}",
+                    if analysis.is_confident_glibc_like() {
+                        "yes"
+                    } else {
+                        "no"
+                    }
+                );
+                if analysis.is_confident_glibc_like() {
+                    println!("recommended model: {}", ModelKind::GlibcRandByte.label());
+                }
             }
         },
     }

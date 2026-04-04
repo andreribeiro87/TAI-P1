@@ -46,17 +46,18 @@
 pub mod cm;
 pub mod feature_vec;
 pub mod fenwick;
+pub mod glibc_rand;
 pub mod knn;
 // pub mod lstm;
+pub mod gated_mlp;
 pub mod lstm2;
 pub mod lz;
 pub mod markov;
 pub mod mondrian_forest;
+pub mod neural_apm;
 pub mod order0;
 pub mod ppm;
 pub mod rwkv;
-pub mod gated_mlp;
-pub mod neural_apm;
 pub mod xgboost;
 
 use clap::ValueEnum;
@@ -65,6 +66,7 @@ use arithmetic_coding::Model;
 
 use cm::{CMixModel, FxCmixModel};
 use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};
+use glibc_rand::GlibcRandByteModel;
 use lstm2::LstmModel as Lstm2Model;
 use lz::{Lz77Model, Lz78Model};
 use markov::{Order1Model, Order2Model, Order3Model};
@@ -197,6 +199,7 @@ impl_adaptive_compress_model!(
     FenwickOrder0Model,
     FenwickOrder1Model,
     FenwickOrder2Model,
+    GlibcRandByteModel,
 );
 
 macro_rules! impl_ppm_compress_model {
@@ -415,9 +418,17 @@ define_models! {
     /// (orders 0–4 + sparse-2a + sparse-2b + match model), weight-update
     /// skipping.  Inspired by fx2-cmix by Kaido Orav & Byron Knoll.
     FxCmix = 16, "fxcmix (fx2-cmix: ctx-dep weights, sparse+match, update-skip)", FxCmixModel;
+    /// Specialized predictor for glibc-style lagged pseudo-random byte streams.
+    GlibcRandByte = 18, "glibc-rand-byte (lagged 31/3 two-candidate predictor)", GlibcRandByteModel;
 
     HeuristicFast = 19, "heuristic-fast (inferred from file type, fast)", Order0Model;
     HeuristicNormalFast = 20, "heuristic-normal-fast (inferred from file type, normal fast)", Order0Model;
     HeuristicNormalAccurate = 21, "heuristic-normal-accurate (inferred from file type, normal accurate)", Order0Model;
     HeuristicAccurate = 22, "heuristic-accurate (inferred from file type, accurate)", Order0Model;
+}
+
+impl ModelKind {
+    pub fn prefers_identity_transform(self) -> bool {
+        matches!(self, ModelKind::GlibcRandByte)
+    }
 }

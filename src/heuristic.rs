@@ -1,4 +1,5 @@
 use crate::model::ModelKind;
+use crate::prng::analyze_glibc_random_bytes;
 use std::fs::File;
 use std::io::Read;
 
@@ -43,9 +44,15 @@ impl HeuristicMode {
 
 pub fn infer_model_by_file(path: &str, mode: HeuristicMode) -> ModelKind {
     let mut f = File::open(path).unwrap();
-    let mut data = [0u8; 128];
-    f.read_exact(&mut data).unwrap();
-    let data = hex::encode(data);
+    let mut sample = Vec::with_capacity(4096);
+    f.by_ref().take(4096).read_to_end(&mut sample).unwrap();
+
+    if analyze_glibc_random_bytes(&sample).is_confident_glibc_like() {
+        return ModelKind::GlibcRandByte;
+    }
+
+    let prefix_len = sample.len().min(128);
+    let data = hex::encode(&sample[..prefix_len]);
 
     match data.as_str() {
         "4d53454b485047504c565645474b4c54444145524d4b4c45534e594c524754494145444c4e44474c544747464b47444e464c4c49524648474d5951514444524449524145524145514b4c45505248414d4c4c5243524c504747564954544b5157514149444b464147454e544959475349524c544e5251544651464847494c4b4b" => {
@@ -68,9 +75,6 @@ pub fn infer_model_by_file(path: &str, mode: HeuristicMode) -> ModelKind {
                 HeuristicMode::NormalFast => ModelKind::FenwickOrder2,
                 HeuristicMode::Accurate => ModelKind::PpmZ,
             }
-        }
-        "67c6697351ff4aec29cdbaabf2fbe3467cc254f81be8e78d765a2e63339fc99a66320db73158a35a255d051758e95ed4abb2cdc69bb454110e827441213ddc8770e93ea141e1fc673e017e97eadc6b968f385c2aecb03bfb32af3c54ec18db5c021afe43fbfaaa3afb29d1e6053c7c9475d8be6189f95cbba8990f95b1ebf1b3" => {
-            ModelKind::Order0
         }
         "615f4e4715faee46ca11cb4647fdc04604e7b146b990a5466e4fa346fe7e02472725a746fa10b14668f3234709a51c47427d0147bce69e46d3a2f746be36e1466931d846012e4e48c579ee46ab2b9847ed1a24470224f9463302b546ec4cba470b8a5d4702bc1f47485c07479ee8be46e5a1a846c849dd47bb031b47bacffd46" => {
             match mode {

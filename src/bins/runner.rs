@@ -72,11 +72,18 @@ pub fn run_compress(model: ModelKind, input: PathBuf, output: PathBuf) {
     println!("model: {}", model.label());
 
     let t0 = Instant::now();
-    let bwt = BwtM03Transformation {};
-    let compressed = compress(&data, model, &[&bwt]).unwrap_or_else(|e| {
-        eprintln!("error: compression failed: {e}");
-        std::process::exit(1);
-    });
+    let compressed = if model.prefers_identity_transform() {
+        compress(&data, model, &[]).unwrap_or_else(|e| {
+            eprintln!("error: compression failed: {e}");
+            std::process::exit(1);
+        })
+    } else {
+        let bwt = BwtM03Transformation {};
+        compress(&data, model, &[&bwt]).unwrap_or_else(|e| {
+            eprintln!("error: compression failed: {e}");
+            std::process::exit(1);
+        })
+    };
     let elapsed = t0.elapsed();
 
     fs::write(&output, &compressed).unwrap_or_else(|e| {
