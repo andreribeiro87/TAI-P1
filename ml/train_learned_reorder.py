@@ -1247,12 +1247,24 @@ def train(
     )
     model.to(dev)
     class_weights, num_train_classes = _present_class_weights(train_labels, num_chains)
+
+    # Push absent class output biases to large negative values so they don't steal softmax
+    # probability mass from the present classes.  Without this, zero-weight absent classes
+    # remain at their random-init logit (~0) and collectively capture >50% of softmax probability
+    # even though they never appear in training, making the present-class signal very weak.
+    absent_mask = class_weights == 0.0
+    if absent_mask.any():
+        with torch.no_grad():
+            model.output.bias[torch.from_numpy(absent_mask)] = -10.0
+
     effective_label_smoothing = label_smoothing if num_train_classes > 1 else 0.0
     present_weights = class_weights[class_weights > 0]
     print(
         f"Train-time class weighting: {num_train_classes}/{num_chains} classes | "
         f"weight range {present_weights.min():.3f}..{present_weights.max():.3f}"
     )
+    if absent_mask.any():
+        print(f"  Absent classes ({absent_mask.sum()} / {num_chains}): output bias pinned to -10")
     if effective_label_smoothing != label_smoothing:
         print("Disabling label smoothing because the training split contains only one class")
     criterion = nn.CrossEntropyLoss(
