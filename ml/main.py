@@ -4,7 +4,7 @@ This module provides training and evaluation tools for the ML/DL models
 used in the compression system.
 
 Available commands:
-- train-reorder: Train transform policy MLP
+- train-reorder: Train transform policy MLP (--domain text|image)
 - train-xgb: Train XGBoost meta-selector
 - train-maml: Train MAML meta-learning
 - train-bpe: Train BPE merge tables
@@ -142,8 +142,13 @@ def train_reorder(
         "--min-delta",
         help="Minimum EMA improvement for early stopping",
     ),
+    domain: str = typer.Option(
+        "text",
+        "--domain",
+        help="Training domain: 'text' for text/binary, 'image' for image transforms",
+    ),
 ) -> None:
-    """Train the image transform-chain MLP using empirical evaluation."""
+    """Train the transform-chain MLP using empirical evaluation."""
     train_reorder_model(
         corpus_dir=corpus_dir,
         output_dir=output_dir,
@@ -167,6 +172,7 @@ def train_reorder(
         label_smoothing=label_smoothing,
         patience=patience,
         min_delta=min_delta,
+        domain=domain,
     )
 
 

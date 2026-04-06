@@ -83,18 +83,70 @@ EMPIRICAL_REFERENCE_MODELS = (
     "PpmLite",
 )
 
-CHAIN_RECIPES: list[tuple[str, ...]] = [
-    (),  # 0: identity — best for compressed/random data
-    ("bwt", "mtf"),  # 1: BWT + MTF — general text and structured binary
-    ("bwt", "mtf", "rle"),  # 2: BWT + MTF + RLE — text with high run density
-    ("delta_first_order",),  # 3: delta first-order — numerical / audio PCM
-    ("delta_xor",),  # 4: delta XOR — floating-point / non-monotone data
-    ("repair",),  # 5: Re-Pair grammar — highly repetitive data
-    ("row_predictor", "bwt", "mtf"),  # 6: row predictor → BWT + MTF — raw image rows
+TEXT_CHAIN_RECIPES: list[tuple[str, ...]] = [
+    (),                                                                    # 0: identity
+    ("bwt", "mtf"),                                                        # 1: BWT → MTF
+    ("bwt", "mtf", "rle"),                                                 # 2: BWT → MTF → RLE
+    ("delta_first_order",),                                                # 3: delta 1st
+    ("delta_first_order", "bwt", "mtf"),                                   # 4: delta 1st → BWT → MTF
+    ("delta_first_order", "bwt", "mtf", "rle"),                            # 5: delta 1st → BWT → MTF → RLE
+    ("delta_xor",),                                                        # 6: delta XOR
+    ("delta_xor", "bwt", "mtf"),                                           # 7: delta XOR → BWT → MTF
+    ("delta_xor", "bwt", "mtf", "rle"),                                    # 8: delta XOR → BWT → MTF → RLE
+    ("delta_second_order",),                                               # 9: delta 2nd
+    ("delta_second_order", "bwt", "mtf"),                                  # 10: delta 2nd → BWT → MTF
+    ("delta_second_order", "bwt", "mtf", "rle"),                           # 11: delta 2nd → BWT → MTF → RLE
+    ("repair",),                                                           # 12: Re-Pair
+    ("repair", "bwt", "mtf"),                                              # 13: Re-Pair → BWT → MTF
+    ("repair", "bwt", "mtf", "rle"),                                       # 14: Re-Pair → BWT → MTF → RLE
+    ("bpe",),                                                              # 15: BPE
+    ("bpe", "bwt", "mtf"),                                                 # 16: BPE → BWT → MTF
+    ("bpe", "bwt", "mtf", "rle"),                                          # 17: BPE → BWT → MTF → RLE
+    ("repair", "delta_first_order", "bwt", "mtf", "rle"),                  # 18: repair → delta → BWT (5)
+    ("bpe", "delta_first_order", "bwt", "mtf", "rle"),                     # 19: BPE → delta → BWT (5)
+    ("repair", "delta_xor", "bwt", "mtf", "rle"),                          # 20: repair → delta XOR → BWT (5)
+    ("bpe", "repair", "bwt", "mtf", "rle"),                                # 21: BPE → repair → BWT (5)
+    ("bpe", "repair", "delta_first_order", "bwt", "mtf", "rle"),           # 22: BPE → repair → delta → BWT (6)
+    ("bpe", "repair", "delta_xor", "bwt", "mtf", "rle"),                   # 23: BPE → repair → delta XOR → BWT (6)
 ]
 
-# Keep for backward compatibility with any code that still references the old name.
-IMAGE_CHAIN_RECIPES = CHAIN_RECIPES
+IMAGE_CHAIN_RECIPES: list[tuple[str, ...]] = [
+    (),                                                                                    # 0: identity
+    ("row_predictor",),                                                                    # 1: row predictor
+    ("row_predictor", "byte_plane"),                                                       # 2: row → byte_plane
+    ("row_predictor", "bwt", "mtf"),                                                       # 3: row → BWT → MTF
+    ("row_predictor", "bwt", "mtf", "rle"),                                                # 4: row → BWT → MTF → RLE
+    ("row_predictor", "byte_plane", "bwt", "mtf"),                                         # 5: row → bp → BWT → MTF
+    ("row_predictor", "byte_plane", "bwt", "mtf", "rle"),                                  # 6: row → bp → BWT → MTF → RLE (5)
+    ("color_ycocg", "row_predictor"),                                                      # 7: color → row
+    ("color_ycocg", "row_predictor", "byte_plane"),                                        # 8: color → row → byte_plane
+    ("color_ycocg", "row_predictor", "bwt", "mtf"),                                        # 9: color → row → BWT → MTF
+    ("color_ycocg", "row_predictor", "bwt", "mtf", "rle"),                                 # 10: color → row → BWT → MTF → RLE (5)
+    ("color_ycocg", "row_predictor", "byte_plane", "bwt", "mtf"),                          # 11: color → row → bp → BWT → MTF (5)
+    ("color_ycocg", "row_predictor", "byte_plane", "bwt", "mtf", "rle"),                   # 12: color → row → bp → BWT → MTF → RLE (6)
+    ("byte_plane",),                                                                       # 13: byte_plane
+    ("byte_plane", "bwt", "mtf"),                                                          # 14: bp → BWT → MTF
+    ("byte_plane", "bwt", "mtf", "rle"),                                                   # 15: bp → BWT → MTF → RLE
+    ("wavelet53",),                                                                        # 16: wavelet
+    ("wavelet53", "byte_plane"),                                                           # 17: wavelet → byte_plane
+    ("wavelet53", "bwt", "mtf"),                                                           # 18: wavelet → BWT → MTF
+    ("wavelet53", "bwt", "mtf", "rle"),                                                    # 19: wavelet → BWT → MTF → RLE
+    ("wavelet53", "byte_plane", "bwt", "mtf"),                                             # 20: wavelet → bp → BWT → MTF
+    ("wavelet53", "byte_plane", "bwt", "mtf", "rle"),                                      # 21: wavelet → bp → BWT → MTF → RLE (5)
+    ("color_ycocg", "wavelet53", "byte_plane"),                                            # 22: color → wavelet → byte_plane
+    ("color_ycocg", "wavelet53", "bwt", "mtf"),                                            # 23: color → wavelet → BWT → MTF
+    ("color_ycocg", "wavelet53", "bwt", "mtf", "rle"),                                     # 24: color → wavelet → BWT → MTF → RLE (5)
+    ("color_ycocg", "wavelet53", "byte_plane", "bwt", "mtf"),                              # 25: color → wavelet → bp → BWT → MTF (5)
+    ("color_ycocg", "wavelet53", "byte_plane", "bwt", "mtf", "rle"),                       # 26: color → wavelet → bp → BWT → MTF → RLE (6)
+    ("delta_first_order",),                                                                # 27: delta
+    ("delta_first_order", "byte_plane"),                                                   # 28: delta → byte_plane
+    ("delta_first_order", "bwt", "mtf"),                                                   # 29: delta → BWT → MTF
+    ("delta_first_order", "bwt", "mtf", "rle"),                                            # 30: delta → BWT → MTF → RLE
+    ("delta_first_order", "byte_plane", "bwt", "mtf", "rle"),                              # 31: delta → bp → BWT → MTF → RLE (5)
+    ("color_ycocg", "row_predictor", "delta_first_order", "byte_plane", "bwt", "mtf", "rle"),  # 32: full pipeline (7)
+]
+
+CHAIN_RECIPES = TEXT_CHAIN_RECIPES
 
 DEPENDENCY_ORDER = {
     "mtf": ["bwt"],
@@ -112,19 +164,33 @@ def _is_valid_chain(actions: list[int]) -> bool:
     return True
 
 
-VALID_CHAINS = [tuple(TRANSFORM_ACTIONS[name] for name in recipe) for recipe in CHAIN_RECIPES]
+def _build_valid_chains(recipes: list[tuple[str, ...]]) -> list[tuple[int, ...]]:
+    return [tuple(TRANSFORM_ACTIONS[name] for name in recipe) for recipe in recipes]
 
-CHAIN_NAMES = ["identity" if not recipe else " -> ".join(recipe) for recipe in CHAIN_RECIPES]
+
+def _build_chain_names(recipes: list[tuple[str, ...]]) -> list[str]:
+    return ["identity" if not recipe else " -> ".join(recipe) for recipe in recipes]
+
+
+VALID_CHAINS = _build_valid_chains(CHAIN_RECIPES)
+CHAIN_NAMES = _build_chain_names(CHAIN_RECIPES)
+
+TEXT_VALID_CHAINS = _build_valid_chains(TEXT_CHAIN_RECIPES)
+TEXT_CHAIN_NAMES = _build_chain_names(TEXT_CHAIN_RECIPES)
+
+IMAGE_VALID_CHAINS = _build_valid_chains(IMAGE_CHAIN_RECIPES)
+IMAGE_CHAIN_NAMES = _build_chain_names(IMAGE_CHAIN_RECIPES)
 
 
 def generate_model_name(
     hidden_dim: int,
     learning_rate: float,
     epoch_sample_ratio: float,
+    domain: str = "text",
 ) -> str:
     parts = [
         "reorder",
-        "domain-universal",
+        f"domain-{domain}",
         "arch-gated_residual",
         f"hdim-{hidden_dim}",
         f"lr-{learning_rate:g}".replace(".", "p"),
@@ -207,14 +273,18 @@ def evaluate_transform_chain(data: bytes, actions: tuple[int, ...]) -> float:
     return _chain_cost(results)
 
 
-def optimal_transforms_for_block_empirical(data: bytes) -> list[int]:
+def optimal_transforms_for_block_empirical(
+    data: bytes,
+    valid_chains: list[tuple[int, ...]] | None = None,
+) -> list[int]:
     if not RUST_BINDINGS_AVAILABLE:
         raise RuntimeError("Rust bindings not available. Install tai_p1_py first.")
 
+    chains = valid_chains if valid_chains is not None else VALID_CHAINS
     best_actions: list[int] = []
     best_score = evaluate_transform_chain(data, ())
 
-    for chain in VALID_CHAINS:
+    for chain in chains:
         try:
             score = evaluate_transform_chain(data, chain)
             if score < best_score:
@@ -226,14 +296,18 @@ def optimal_transforms_for_block_empirical(data: bytes) -> list[int]:
     return best_actions
 
 
-def optimal_chain_index_for_block_empirical(data: bytes) -> int:
+def optimal_chain_index_for_block_empirical(
+    data: bytes,
+    valid_chains: list[tuple[int, ...]] | None = None,
+) -> int:
     if not RUST_BINDINGS_AVAILABLE:
         raise RuntimeError("Rust bindings not available. Install tai_p1_py first.")
 
+    chains = valid_chains if valid_chains is not None else VALID_CHAINS
     best_index = 0
-    best_score = evaluate_transform_chain(data, VALID_CHAINS[0])
+    best_score = evaluate_transform_chain(data, chains[0])
 
-    for chain_index, chain in enumerate(VALID_CHAINS[1:], start=1):
+    for chain_index, chain in enumerate(chains[1:], start=1):
         try:
             score = evaluate_transform_chain(data, chain)
             if score < best_score:
@@ -289,9 +363,12 @@ def _default_parallel_workers(num_tasks: int) -> int:
     return max(1, min(64, c, max(1, num_tasks)))
 
 
+_ACTIVE_VALID_CHAINS: list[tuple[int, ...]] | None = None
+
+
 def _policy_dataset_chunk_task(chunk: bytes) -> tuple[np.ndarray, np.int64]:
     vec = np.asarray(extract_reorder_feature_vector(chunk), dtype=np.float32)
-    chain_index = optimal_chain_index_for_block_empirical(chunk)
+    chain_index = optimal_chain_index_for_block_empirical(chunk, _ACTIVE_VALID_CHAINS)
     return vec, np.int64(chain_index)
 
 
@@ -300,7 +377,10 @@ def _parallel_map_policy_rows(
     num_workers: int,
     parallel_mode: str,
     desc: str = "Computing labels",
+    valid_chains: list[tuple[int, ...]] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
+    global _ACTIVE_VALID_CHAINS
+    _ACTIVE_VALID_CHAINS = valid_chains
     if len(data_chunks) == 0:
         return np.zeros((0, 32), dtype=np.float32), np.zeros((0,), dtype=np.int64)
     nw = max(1, min(num_workers, len(data_chunks)))
@@ -343,6 +423,7 @@ class TransformPolicyDataset(Dataset):
         num_workers: int | None = None,
         parallel_mode: str = "auto",
         desc: str = "Building dataset",
+        valid_chains: list[tuple[int, ...]] | None = None,
     ):
         nw = num_workers if num_workers is not None else _default_parallel_workers(len(data_chunks))
         print(
@@ -351,7 +432,9 @@ class TransformPolicyDataset(Dataset):
             f"backend={_effective_dataset_parallel_mode(parallel_mode)}, "
             "empirical_labels=True"
         )
-        feats, labs = _parallel_map_policy_rows(data_chunks, nw, parallel_mode, desc=desc)
+        feats, labs = _parallel_map_policy_rows(
+            data_chunks, nw, parallel_mode, desc=desc, valid_chains=valid_chains,
+        )
         self.features = torch.tensor(feats, dtype=torch.float32)
         self.labels = torch.tensor(labs, dtype=torch.long)
 
@@ -602,15 +685,15 @@ def sample_balanced_indices(
     return sampled_idx
 
 
-def _label_distribution(labels: np.ndarray) -> dict[str, int]:
-    counts = np.bincount(labels, minlength=len(CHAIN_NAMES))
-    return {CHAIN_NAMES[idx]: int(counts[idx]) for idx in np.flatnonzero(counts)}
+def _label_distribution(labels: np.ndarray, chain_names: list[str]) -> dict[str, int]:
+    counts = np.bincount(labels, minlength=len(chain_names))
+    return {chain_names[idx]: int(counts[idx]) for idx in np.flatnonzero(counts)}
 
 
-def _present_class_weights(labels: np.ndarray) -> tuple[np.ndarray, int]:
-    counts = np.bincount(labels, minlength=len(CHAIN_NAMES)).astype(np.float32)
+def _present_class_weights(labels: np.ndarray, num_classes: int) -> tuple[np.ndarray, int]:
+    counts = np.bincount(labels, minlength=num_classes).astype(np.float32)
     present = counts > 0
-    weights = np.zeros(len(CHAIN_NAMES), dtype=np.float32)
+    weights = np.zeros(num_classes, dtype=np.float32)
     if present.any():
         present_weights = counts[present].sum() / np.maximum(counts[present], 1.0)
         present_weights /= present_weights.mean()
@@ -625,14 +708,18 @@ def evaluate_model_on_data(
     device: torch.device,
     criterion: nn.Module,
     batch_size: int = 256,
+    num_classes: int | None = None,
+    chain_names: list[str] | None = None,
 ) -> dict:
-    """Evaluate model on a dataset."""
     model.eval()
+    _chain_names = chain_names if chain_names is not None else CHAIN_NAMES
+    _num_classes = num_classes if num_classes is not None else len(_chain_names)
     weighted_loss_sum = 0.0
     ce_loss_sum = 0.0
     total_correct = 0
     total_samples = 0
-    confusion_matrix = np.zeros((len(CHAIN_NAMES), len(CHAIN_NAMES)), dtype=np.int64)
+    total_entropy = 0.0
+    confusion_matrix = np.zeros((_num_classes, _num_classes), dtype=np.int64)
     class_weights = getattr(criterion, "weight", None)
     label_smoothing = float(getattr(criterion, "label_smoothing", 0.0))
 
@@ -663,6 +750,11 @@ def evaluate_model_on_data(
             weighted_loss_sum += weighted_per_sample.sum().item()
             ce_loss_sum += ce_per_sample.sum().item()
 
+            probs = F.softmax(outputs, dim=-1)
+            log_probs = torch.log(probs + 1e-10)
+            batch_entropy = -(probs * log_probs).sum(dim=-1).mean().item()
+            total_entropy += batch_entropy * (end - start)
+
             preds = outputs.argmax(dim=1)
             correct = (preds == batch_labels).sum().item()
             total_correct += correct
@@ -675,27 +767,55 @@ def evaluate_model_on_data(
     avg_weighted_loss = weighted_loss_sum / total_samples if total_samples > 0 else 0.0
     avg_ce_loss = ce_loss_sum / total_samples if total_samples > 0 else 0.0
     accuracy = total_correct / total_samples if total_samples > 0 else 0
+    avg_entropy = total_entropy / total_samples if total_samples > 0 else 0.0
 
     per_class_stats = []
-    for idx, name in enumerate(CHAIN_NAMES):
+    macro_precision_sum = 0.0
+    macro_recall_sum = 0.0
+    macro_f1_sum = 0.0
+    num_present_classes = 0
+
+    for idx in range(_num_classes):
+        name = _chain_names[idx] if idx < len(_chain_names) else f"chain_{idx}"
         support = int(confusion_matrix[idx].sum())
-        correct = int(confusion_matrix[idx, idx])
-        recall = correct / support if support > 0 else 0.0
+        tp = int(confusion_matrix[idx, idx])
+        predicted_as_idx = int(confusion_matrix[:, idx].sum())
+
+        recall = tp / support if support > 0 else 0.0
+        precision = tp / predicted_as_idx if predicted_as_idx > 0 else 0.0
+        f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
+
         per_class_stats.append(
             {
                 "index": idx,
                 "chain": name,
                 "support": support,
-                "correct": correct,
+                "correct": tp,
                 "recall": recall,
+                "precision": precision,
+                "f1": f1,
             }
         )
+
+        if support > 0:
+            macro_precision_sum += precision
+            macro_recall_sum += recall
+            macro_f1_sum += f1
+            num_present_classes += 1
+
+    macro_precision = macro_precision_sum / num_present_classes if num_present_classes > 0 else 0.0
+    macro_recall = macro_recall_sum / num_present_classes if num_present_classes > 0 else 0.0
+    macro_f1 = macro_f1_sum / num_present_classes if num_present_classes > 0 else 0.0
 
     return {
         "loss": avg_weighted_loss,
         "weighted_loss": avg_weighted_loss,
         "ce_loss": avg_ce_loss,
         "accuracy": accuracy,
+        "macro_precision": macro_precision,
+        "macro_recall": macro_recall,
+        "macro_f1": macro_f1,
+        "prediction_entropy": avg_entropy,
         "num_samples": total_samples,
         "confusion_matrix": confusion_matrix,
         "per_class_stats": per_class_stats,
@@ -725,6 +845,7 @@ def train(
     label_smoothing: float = 0.05,
     patience: int = 0,
     min_delta: float = 1e-4,
+    domain: str = "text",
 ) -> None:
     """Train the image transform policy MLP with empirical chain labels.
 
@@ -751,7 +872,19 @@ def train(
         label_smoothing: Label smoothing for cross-entropy training.
         patience: Early stopping patience in steps (0 = disabled). Default 0.
         min_delta: Minimum EMA improvement for early stopping. Default 1e-4.
+        domain: Training domain: 'text' for text/binary, 'image' for image transforms.
     """
+    if domain == "image":
+        active_chain_recipes = IMAGE_CHAIN_RECIPES
+        active_valid_chains = IMAGE_VALID_CHAINS
+        active_chain_names = IMAGE_CHAIN_NAMES
+    else:
+        active_chain_recipes = TEXT_CHAIN_RECIPES
+        active_valid_chains = TEXT_VALID_CHAINS
+        active_chain_names = TEXT_CHAIN_NAMES
+
+    num_chains = len(active_chain_recipes)
+
     output_dir = output_dir / "reorder"
     output_dir.mkdir(parents=True, exist_ok=True)
     if not RUST_BINDINGS_AVAILABLE:
@@ -763,6 +896,8 @@ def train(
         dataset_workers = None
 
     dev = resolve_training_device(device)
+    print(f"Domain: {domain} ({num_chains} chains)")
+    print(f"Chains: {active_chain_names}")
     print(f"PyTorch device: {dev}")
     if dev.type == "cuda" and torch.cuda.is_available():
         print(f"  CUDA: {torch.cuda.get_device_name(0)}")
@@ -771,7 +906,15 @@ def train(
         f"Python GIL: {gil_note} (dataset parallel default: {_effective_dataset_parallel_mode(dataset_parallel)})"
     )
 
+    if domain == "image":
+        image_dir = corpus_dir / "images"
+        if image_dir.is_dir():
+            corpus_dir = image_dir
+            print(f"Image domain: auto-resolved corpus to {corpus_dir}")
+
     all_files = collect_corpus_files(corpus_dir)
+    if domain == "text":
+        all_files = [f for f in all_files if "images" not in f.parts]
     if max_docs is not None:
         all_files = all_files[:max_docs]
     print(f"Training corpus: {corpus_dir} — {len(all_files)} candidate files")
@@ -780,9 +923,9 @@ def train(
         hidden_dim,
         learning_rate,
         epoch_sample_ratio,
+        domain=domain,
     )
 
-    # Initialize W&B if requested
     use_wandb = wandb_project is not None and WANDB_AVAILABLE
     if use_wandb:
         try:
@@ -790,6 +933,9 @@ def train(
                 project=wandb_project,
                 name=wandb_run_name if wandb_run_name is not None else model_base_name,
                 config={
+                    "domain": domain,
+                    "num_chains": num_chains,
+                    "chain_names": active_chain_names,
                     "epochs": epochs,
                     "batch_size": batch_size,
                     "learning_rate": learning_rate,
@@ -943,6 +1089,7 @@ def train(
             num_workers=dataset_workers,
             parallel_mode=dataset_parallel,
             desc="Computing empirical labels",
+            valid_chains=active_valid_chains,
         )
 
         # Convert to numpy for caching and splitting
@@ -993,18 +1140,18 @@ def train(
     assert val_chunks is not None
 
     all_seen_labels = np.concatenate([train_labels, val_labels])
-    train_label_distribution = _label_distribution(train_labels)
-    val_label_distribution = _label_distribution(val_labels)
-    all_label_distribution = _label_distribution(all_seen_labels)
+    train_label_distribution = _label_distribution(train_labels, active_chain_names)
+    val_label_distribution = _label_distribution(val_labels, active_chain_names)
+    all_label_distribution = _label_distribution(all_seen_labels, active_chain_names)
     train_label_set = set(np.unique(train_labels).tolist())
     val_label_set = set(np.unique(val_labels).tolist())
     unseen_val_labels = sorted(val_label_set - train_label_set)
 
-    print(f"Train label support: {len(train_label_distribution)}/{len(CHAIN_NAMES)} classes")
+    print(f"Train label support: {len(train_label_distribution)}/{num_chains} classes")
     print(f"  Train labels: {train_label_distribution}")
     print(f"  Val labels: {val_label_distribution}")
     if unseen_val_labels:
-        unseen_names = [CHAIN_NAMES[idx] for idx in unseen_val_labels]
+        unseen_names = [active_chain_names[idx] for idx in unseen_val_labels if idx < num_chains]
         print(f"Warning: validation contains labels unseen in train: {unseen_names}")
 
     if len(all_label_distribution) < 2:
@@ -1044,14 +1191,14 @@ def train(
     model = LearnedReorderMLP(
         input_dim=32,
         hidden_dim=hidden_dim,
-        num_classes=len(CHAIN_NAMES),
+        num_classes=num_chains,
     )
     model.to(dev)
-    class_weights, num_train_classes = _present_class_weights(train_labels)
+    class_weights, num_train_classes = _present_class_weights(train_labels, num_chains)
     effective_label_smoothing = label_smoothing if num_train_classes > 1 else 0.0
     present_weights = class_weights[class_weights > 0]
     print(
-        f"Train-time class weighting: {num_train_classes}/{len(CHAIN_NAMES)} classes | "
+        f"Train-time class weighting: {num_train_classes}/{num_chains} classes | "
         f"weight range {present_weights.min():.3f}..{present_weights.max():.3f}"
     )
     if effective_label_smoothing != label_smoothing:
@@ -1069,7 +1216,7 @@ def train(
     print(f"{'=' * 70}")
     print(
         f"Model: LearnedReorderMLP ({sum(p.numel() for p in model.parameters())} params, "
-        f"chains={len(CHAIN_NAMES)})"
+        f"chains={num_chains})"
     )
     print(f"Loss: cross_entropy (label_smoothing={effective_label_smoothing})")
     print(f"Train batches: {len(train_loader)}, Val batches: {len(val_loader)}")
@@ -1173,7 +1320,8 @@ def train(
 
         # Validation
         val_metrics = evaluate_model_on_data(
-            model, val_dataset.tensors[0], val_dataset.tensors[1], dev, criterion, batch_size * 2
+            model, val_dataset.tensors[0], val_dataset.tensors[1], dev, criterion, batch_size * 2,
+            num_classes=num_chains, chain_names=active_chain_names,
         )
         val_loss = float(val_metrics["weighted_loss"])
         val_ce_loss = float(val_metrics["ce_loss"])
@@ -1190,6 +1338,10 @@ def train(
                     "val_loss": val_loss,
                     "val_ce_loss": val_ce_loss,
                     "val_accuracy": val_acc,
+                    "val_macro_f1": float(val_metrics.get("macro_f1", 0)),
+                    "val_macro_precision": float(val_metrics.get("macro_precision", 0)),
+                    "val_macro_recall": float(val_metrics.get("macro_recall", 0)),
+                    "val_prediction_entropy": float(val_metrics.get("prediction_entropy", 0)),
                     "epoch_time": epoch_time,
                     "learning_rate": optimizer.param_groups[0]["lr"],
                     "ema_loss": ema_loss,
@@ -1248,12 +1400,17 @@ def train(
 
     # Final evaluation on validation set
     final_metrics = evaluate_model_on_data(
-        model, val_dataset.tensors[0], val_dataset.tensors[1], dev, criterion, batch_size
+        model, val_dataset.tensors[0], val_dataset.tensors[1], dev, criterion, batch_size,
+        num_classes=num_chains, chain_names=active_chain_names,
     )
     print("\nFinal validation metrics:")
     print(f"  Weighted loss: {float(final_metrics['weighted_loss']):.4f}")
     print(f"  Cross-entropy: {float(final_metrics['ce_loss']):.4f}")
     print(f"  Accuracy: {float(final_metrics['accuracy']):.4f}")
+    print(f"  Macro F1: {float(final_metrics.get('macro_f1', 0)):.4f}")
+    print(f"  Macro Precision: {float(final_metrics.get('macro_precision', 0)):.4f}")
+    print(f"  Macro Recall: {float(final_metrics.get('macro_recall', 0)):.4f}")
+    print(f"  Prediction Entropy: {float(final_metrics.get('prediction_entropy', 0)):.4f}")
 
     print("\nPer-class recall:")
     for stats in cast(list[dict], final_metrics["per_class_stats"]):
@@ -1265,7 +1422,7 @@ def train(
     print("\nConfusion matrix (rows=true, cols=pred):")
     print(np.array2string(cast(np.ndarray, final_metrics["confusion_matrix"]), max_line_width=200))
 
-    regret_metrics = evaluate_model(model, val_chunks, dev)
+    regret_metrics = evaluate_model(model, val_chunks, dev, valid_chains=active_valid_chains, chain_names=active_chain_names)
     print("\nValidation compression regret:")
     print(f"  Avg identity cost: {regret_metrics['avg_identity_cost']:.4f}")
     print(f"  Avg predicted cost: {regret_metrics['avg_predicted_cost']:.4f}")
@@ -1280,12 +1437,13 @@ def train(
 
     # Metadata
     metadata = {
+        "domain": domain,
         "input_dim": 32,
         "hidden_dim": hidden_dim,
-        "num_chains": len(CHAIN_NAMES),
+        "num_chains": num_chains,
         "action_names": ACTION_NAMES,
-        "chain_names": CHAIN_NAMES,
-        "chain_recipes": [list(recipe) for recipe in CHAIN_RECIPES],
+        "chain_names": active_chain_names,
+        "chain_recipes": [list(recipe) for recipe in active_chain_recipes],
         "empirical_reference_models": list(EMPIRICAL_REFERENCE_MODELS),
         "epochs": epochs,
         "use_empirical": True,
@@ -1304,6 +1462,10 @@ def train(
         "final_val_weighted_loss": float(final_metrics["weighted_loss"]),
         "final_val_ce_loss": float(final_metrics["ce_loss"]),
         "final_val_accuracy": float(final_metrics["accuracy"]),
+        "final_val_macro_f1": float(final_metrics.get("macro_f1", 0)),
+        "final_val_macro_precision": float(final_metrics.get("macro_precision", 0)),
+        "final_val_macro_recall": float(final_metrics.get("macro_recall", 0)),
+        "final_val_prediction_entropy": float(final_metrics.get("prediction_entropy", 0)),
         "final_val_confusion_matrix": cast(np.ndarray, final_metrics["confusion_matrix"]).tolist(),
         "final_val_per_class_stats": cast(list[dict], final_metrics["per_class_stats"]),
         "best_val_loss": best_val_loss,
@@ -1312,17 +1474,35 @@ def train(
         "num_val_samples": len(val_features),
         "validation_regret": regret_metrics,
     }
-    metadata_path = output_dir / "learned_reorder_metadata.json"
+    metadata_path = output_dir / f"{domain}_learned_reorder_metadata.json"
     with open(metadata_path, "w") as f:
         json.dump(metadata, f, indent=2)
     print(f"Metadata saved to {metadata_path}")
+
+    bin_dir = Path("weights/bin")
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    prefix = f"{domain}_reorder"
+    for key, arr in weights.items():
+        bin_path = bin_dir / f"{prefix}_{key}.bin"
+        arr.astype(np.float32).tofile(bin_path)
+    print(f"Binary weights exported to {bin_dir}/{prefix}_*.bin")
 
     # Finish W&B run
     if use_wandb:
         wandb.finish()
 
 
-def evaluate_model(model: nn.Module, test_chunks: list[bytes], device: torch.device) -> dict:
+def evaluate_model(
+    model: nn.Module,
+    test_chunks: list[bytes],
+    device: torch.device,
+    valid_chains: list[list[str]] | None = None,
+    chain_names: list[str] | None = None,
+) -> dict:
+    if valid_chains is None:
+        valid_chains = VALID_CHAINS
+    if chain_names is None:
+        chain_names = CHAIN_NAMES
     model.eval()
     correct_predictions = 0
     total_identity_cost = 0.0
@@ -1349,11 +1529,11 @@ def evaluate_model(model: nn.Module, test_chunks: list[bytes], device: torch.dev
 
             logits = model(feature_vec)
             predicted_index = int(logits.argmax(dim=1).item())
-            predicted_actions = VALID_CHAINS[predicted_index]
-            oracle_index = optimal_chain_index_for_block_empirical(chunk)
-            oracle_actions = VALID_CHAINS[oracle_index]
+            predicted_actions = valid_chains[predicted_index]
+            oracle_index = optimal_chain_index_for_block_empirical(chunk, valid_chains=valid_chains)
+            oracle_actions = valid_chains[oracle_index]
 
-            identity_cost = evaluate_transform_chain(chunk, VALID_CHAINS[0])
+            identity_cost = evaluate_transform_chain(chunk, valid_chains[0])
 
             try:
                 predicted_cost = evaluate_transform_chain(chunk, predicted_actions)
