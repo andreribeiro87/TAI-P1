@@ -51,6 +51,8 @@ struct ReorderMlpWeights {
 }
 
 static REORDER_MLP: OnceLock<Option<ReorderMlpWeights>> = OnceLock::new();
+static TEXT_MLP: OnceLock<Option<ReorderMlpWeights>> = OnceLock::new();
+static IMAGE_MLP: OnceLock<Option<ReorderMlpWeights>> = OnceLock::new();
 
 fn load_f32_bin(path: &str) -> Vec<f32> {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("Cannot read {path}: {e}"));
@@ -63,11 +65,14 @@ fn load_f32_bin(path: &str) -> Vec<f32> {
 fn init_reorder_mlp() -> Option<ReorderMlpWeights> {
     let dir = std::env::var("REORDER_WEIGHTS_DIR").unwrap_or_else(|_| "weights/bin".to_string());
     let base = format!("{dir}/learned_reorder_layer");
-    // Try loading; if files don't exist, fall back to heuristic
     let l1w_path = format!("{base}1_weight.bin");
     if !std::path::Path::new(&l1w_path).exists() {
         return None;
     }
+    load_mlp_weights(&base, reorder_chain_recipes().len())
+}
+
+fn load_mlp_weights(base: &str, num_chains: usize) -> Option<ReorderMlpWeights> {
     let input_w = load_f32_bin(&format!("{base}1_weight.bin"));
     let input_b = load_f32_bin(&format!("{base}1_bias.bin"));
     let gate_w = load_f32_bin(&format!("{base}2_weight.bin"));
@@ -90,8 +95,6 @@ fn init_reorder_mlp() -> Option<ReorderMlpWeights> {
         output_b,
     };
 
-    let num_chains = reorder_chain_recipes().len();
-
     if weights.input_w.len() != weights.hidden_dim * REORDER_INPUT_DIM
         || weights.gate_w.len() != weights.hidden_dim * REORDER_INPUT_DIM
         || weights.gate_b.len() != weights.hidden_dim
@@ -106,8 +109,26 @@ fn init_reorder_mlp() -> Option<ReorderMlpWeights> {
     Some(weights)
 }
 
+fn init_domain_mlp(domain: &str, num_chains: usize) -> Option<ReorderMlpWeights> {
+    let dir = std::env::var("REORDER_WEIGHTS_DIR").unwrap_or_else(|_| "weights/bin".to_string());
+    let base = format!("{dir}/{domain}_reorder_layer");
+    let l1w_path = format!("{base}1_weight.bin");
+    if !std::path::Path::new(&l1w_path).exists() {
+        return None;
+    }
+    load_mlp_weights(&base, num_chains)
+}
+
 fn get_reorder_mlp() -> &'static Option<ReorderMlpWeights> {
     REORDER_MLP.get_or_init(init_reorder_mlp)
+}
+
+fn get_text_mlp() -> &'static Option<ReorderMlpWeights> {
+    TEXT_MLP.get_or_init(|| init_domain_mlp("text", text_chain_recipes().len()))
+}
+
+fn get_image_mlp() -> &'static Option<ReorderMlpWeights> {
+    IMAGE_MLP.get_or_init(|| init_domain_mlp("image", image_chain_recipes().len()))
 }
 
 /// Compute 32-dimensional feature vector for the trained MLP.
@@ -536,6 +557,25 @@ const CHAIN_ROW_PREDICTOR_BWT_MTF: &[TransformAction] = &[
     TransformAction::Bwt,
     TransformAction::Mtf,
 ];
+const CHAIN_ROW_PREDICTOR_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::RowPredictor,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_ROW_PREDICTOR_BP_BWT_MTF: &[TransformAction] = &[
+    TransformAction::RowPredictor,
+    TransformAction::BytePlane,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
+const CHAIN_ROW_PREDICTOR_BP_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::RowPredictor,
+    TransformAction::BytePlane,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
 const CHAIN_COLOR: &[TransformAction] = &[TransformAction::ColorYCoCg];
 const CHAIN_COLOR_ROW: &[TransformAction] =
     &[TransformAction::ColorYCoCg, TransformAction::RowPredictor];
@@ -557,15 +597,213 @@ const CHAIN_COLOR_ROW_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Mtf,
     TransformAction::Rle,
 ];
+const CHAIN_COLOR_ROW_BP_BWT_MTF: &[TransformAction] = &[
+    TransformAction::ColorYCoCg,
+    TransformAction::RowPredictor,
+    TransformAction::BytePlane,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
+const CHAIN_COLOR_ROW_BP_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::ColorYCoCg,
+    TransformAction::RowPredictor,
+    TransformAction::BytePlane,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
 const CHAIN_BYTE_PLANE: &[TransformAction] = &[TransformAction::BytePlane];
+const CHAIN_BP_BWT_MTF: &[TransformAction] = &[
+    TransformAction::BytePlane,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
+const CHAIN_BP_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::BytePlane,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
 const CHAIN_WAVELET: &[TransformAction] = &[TransformAction::Wavelet53];
 const CHAIN_WAVELET_BYTE_PLANE: &[TransformAction] =
     &[TransformAction::Wavelet53, TransformAction::BytePlane];
+const CHAIN_WAVELET_BWT_MTF: &[TransformAction] = &[
+    TransformAction::Wavelet53,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
+const CHAIN_WAVELET_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Wavelet53,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_WAVELET_BP_BWT_MTF: &[TransformAction] = &[
+    TransformAction::Wavelet53,
+    TransformAction::BytePlane,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
+const CHAIN_WAVELET_BP_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Wavelet53,
+    TransformAction::BytePlane,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_COLOR_WAVELET_BP: &[TransformAction] = &[
+    TransformAction::ColorYCoCg,
+    TransformAction::Wavelet53,
+    TransformAction::BytePlane,
+];
+const CHAIN_COLOR_WAVELET_BWT_MTF: &[TransformAction] = &[
+    TransformAction::ColorYCoCg,
+    TransformAction::Wavelet53,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
+const CHAIN_COLOR_WAVELET_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::ColorYCoCg,
+    TransformAction::Wavelet53,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_COLOR_WAVELET_BP_BWT_MTF: &[TransformAction] = &[
+    TransformAction::ColorYCoCg,
+    TransformAction::Wavelet53,
+    TransformAction::BytePlane,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
+const CHAIN_COLOR_WAVELET_BP_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::ColorYCoCg,
+    TransformAction::Wavelet53,
+    TransformAction::BytePlane,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
 const CHAIN_DELTA_FIRST: &[TransformAction] = &[TransformAction::DeltaFirstOrder];
 const CHAIN_DELTA_FIRST_BYTE_PLANE: &[TransformAction] =
     &[TransformAction::DeltaFirstOrder, TransformAction::BytePlane];
+const CHAIN_DELTA_FIRST_BWT_MTF: &[TransformAction] = &[
+    TransformAction::DeltaFirstOrder,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
+const CHAIN_DELTA_FIRST_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::DeltaFirstOrder,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_DELTA_FIRST_BP_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::DeltaFirstOrder,
+    TransformAction::BytePlane,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
 const CHAIN_DELTA_SECOND: &[TransformAction] = &[TransformAction::DeltaSecondOrder];
+const CHAIN_DELTA_SECOND_BWT_MTF: &[TransformAction] = &[
+    TransformAction::DeltaSecondOrder,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
+const CHAIN_DELTA_SECOND_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::DeltaSecondOrder,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
 const CHAIN_DELTA_XOR: &[TransformAction] = &[TransformAction::DeltaXor];
+const CHAIN_DELTA_XOR_BWT_MTF: &[TransformAction] = &[
+    TransformAction::DeltaXor,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
+const CHAIN_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::DeltaXor,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_REPAIR: &[TransformAction] = &[TransformAction::Repair];
+const CHAIN_REPAIR_BWT_MTF: &[TransformAction] = &[
+    TransformAction::Repair,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
+const CHAIN_REPAIR_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Repair,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_BPE: &[TransformAction] = &[TransformAction::Bpe];
+const CHAIN_BPE_BWT_MTF: &[TransformAction] = &[
+    TransformAction::Bpe,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
+const CHAIN_BPE_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Bpe,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_REPAIR_DELTA_FIRST_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Repair,
+    TransformAction::DeltaFirstOrder,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Bpe,
+    TransformAction::DeltaFirstOrder,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_REPAIR_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Repair,
+    TransformAction::DeltaXor,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_BPE_REPAIR_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Bpe,
+    TransformAction::Repair,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_BPE_REPAIR_DELTA_FIRST_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Bpe,
+    TransformAction::Repair,
+    TransformAction::DeltaFirstOrder,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_BPE_REPAIR_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Bpe,
+    TransformAction::Repair,
+    TransformAction::DeltaXor,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_BWT: &[TransformAction] = &[TransformAction::Bwt];
+const CHAIN_BWT_MTF: &[TransformAction] = &[TransformAction::Bwt, TransformAction::Mtf];
+const CHAIN_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
 const CHAIN_STEREO: &[TransformAction] = &[TransformAction::StereoMidSide];
 const CHAIN_STEREO_DELTA_FIRST: &[TransformAction] = &[
     TransformAction::StereoMidSide,
@@ -583,26 +821,85 @@ const CHAIN_STEREO_WAVELET_BYTE_PLANE: &[TransformAction] = &[
     TransformAction::Wavelet53,
     TransformAction::BytePlane,
 ];
-const CHAIN_REPAIR: &[TransformAction] = &[TransformAction::Repair];
-const CHAIN_BPE: &[TransformAction] = &[TransformAction::Bpe];
-const CHAIN_BWT: &[TransformAction] = &[TransformAction::Bwt];
-const CHAIN_BWT_MTF: &[TransformAction] = &[TransformAction::Bwt, TransformAction::Mtf];
-const CHAIN_BWT_MTF_RLE: &[TransformAction] = &[
+const CHAIN_COLOR_ROW_DELTA_FIRST_BP_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::ColorYCoCg,
+    TransformAction::RowPredictor,
+    TransformAction::DeltaFirstOrder,
+    TransformAction::BytePlane,
     TransformAction::Bwt,
     TransformAction::Mtf,
     TransformAction::Rle,
 ];
 
-fn reorder_chain_recipes() -> &'static [&'static [TransformAction]] {
+fn text_chain_recipes() -> &'static [&'static [TransformAction]] {
     &[
-        CHAIN_IDENTITY,              // 0: identity
-        CHAIN_BWT_MTF,               // 1: bwt → mtf
-        CHAIN_BWT_MTF_RLE,           // 2: bwt → mtf → rle
-        CHAIN_DELTA_FIRST,           // 3: delta first-order
-        CHAIN_DELTA_XOR,             // 4: delta XOR
-        CHAIN_REPAIR,                // 5: re-pair grammar
-        CHAIN_ROW_PREDICTOR_BWT_MTF, // 6: row predictor → bwt → mtf
+        CHAIN_IDENTITY,                           // 0: identity
+        CHAIN_BWT_MTF,                            // 1: bwt → mtf
+        CHAIN_BWT_MTF_RLE,                        // 2: bwt → mtf → rle
+        CHAIN_DELTA_FIRST,                        // 3: delta 1st
+        CHAIN_DELTA_FIRST_BWT_MTF,                // 4: delta 1st → bwt → mtf
+        CHAIN_DELTA_FIRST_BWT_MTF_RLE,            // 5: delta 1st → bwt → mtf → rle
+        CHAIN_DELTA_XOR,                          // 6: delta XOR
+        CHAIN_DELTA_XOR_BWT_MTF,                  // 7: delta XOR → bwt → mtf
+        CHAIN_DELTA_XOR_BWT_MTF_RLE,              // 8: delta XOR → bwt → mtf → rle
+        CHAIN_DELTA_SECOND,                       // 9: delta 2nd
+        CHAIN_DELTA_SECOND_BWT_MTF,               // 10: delta 2nd → bwt → mtf
+        CHAIN_DELTA_SECOND_BWT_MTF_RLE,           // 11: delta 2nd → bwt → mtf → rle
+        CHAIN_REPAIR,                             // 12: repair
+        CHAIN_REPAIR_BWT_MTF,                     // 13: repair → bwt → mtf
+        CHAIN_REPAIR_BWT_MTF_RLE,                 // 14: repair → bwt → mtf → rle
+        CHAIN_BPE,                                // 15: bpe
+        CHAIN_BPE_BWT_MTF,                        // 16: bpe → bwt → mtf
+        CHAIN_BPE_BWT_MTF_RLE,                    // 17: bpe → bwt → mtf → rle
+        CHAIN_REPAIR_DELTA_FIRST_BWT_MTF_RLE,     // 18: repair → delta → bwt chain (5)
+        CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE,        // 19: bpe → delta → bwt chain (5)
+        CHAIN_REPAIR_DELTA_XOR_BWT_MTF_RLE,       // 20: repair → delta XOR → bwt chain (5)
+        CHAIN_BPE_REPAIR_BWT_MTF_RLE,             // 21: bpe → repair → bwt chain (5)
+        CHAIN_BPE_REPAIR_DELTA_FIRST_BWT_MTF_RLE, // 22: bpe → repair → delta → bwt (6)
+        CHAIN_BPE_REPAIR_DELTA_XOR_BWT_MTF_RLE,   // 23: bpe → repair → delta XOR → bwt (6)
     ]
+}
+
+fn image_chain_recipes() -> &'static [&'static [TransformAction]] {
+    &[
+        CHAIN_IDENTITY,                             // 0: identity
+        CHAIN_ROW_PREDICTOR,                        // 1: row_predictor
+        CHAIN_ROW_PREDICTOR_BYTE_PLANE,             // 2: row → byte_plane
+        CHAIN_ROW_PREDICTOR_BWT_MTF,                // 3: row → bwt → mtf
+        CHAIN_ROW_PREDICTOR_BWT_MTF_RLE,            // 4: row → bwt → mtf → rle
+        CHAIN_ROW_PREDICTOR_BP_BWT_MTF,             // 5: row → bp → bwt → mtf
+        CHAIN_ROW_PREDICTOR_BP_BWT_MTF_RLE,         // 6: row → bp → bwt → mtf → rle
+        CHAIN_COLOR_ROW,                            // 7: color → row
+        CHAIN_COLOR_ROW_BYTE_PLANE,                 // 8: color → row → bp
+        CHAIN_COLOR_ROW_BWT_MTF,                    // 9: color → row → bwt → mtf
+        CHAIN_COLOR_ROW_BWT_MTF_RLE,                // 10: color → row → bwt → mtf → rle
+        CHAIN_COLOR_ROW_BP_BWT_MTF,                 // 11: color → row → bp → bwt → mtf
+        CHAIN_COLOR_ROW_BP_BWT_MTF_RLE,             // 12: color → row → bp → bwt → mtf → rle
+        CHAIN_BYTE_PLANE,                           // 13: byte_plane
+        CHAIN_BP_BWT_MTF,                           // 14: bp → bwt → mtf
+        CHAIN_BP_BWT_MTF_RLE,                       // 15: bp → bwt → mtf → rle
+        CHAIN_WAVELET,                              // 16: wavelet
+        CHAIN_WAVELET_BYTE_PLANE,                   // 17: wavelet → bp
+        CHAIN_WAVELET_BWT_MTF,                      // 18: wavelet → bwt → mtf
+        CHAIN_WAVELET_BWT_MTF_RLE,                  // 19: wavelet → bwt → mtf → rle
+        CHAIN_WAVELET_BP_BWT_MTF,                   // 20: wavelet → bp → bwt → mtf
+        CHAIN_WAVELET_BP_BWT_MTF_RLE,               // 21: wavelet → bp → bwt → mtf → rle
+        CHAIN_COLOR_WAVELET_BP,                     // 22: color → wavelet → bp
+        CHAIN_COLOR_WAVELET_BWT_MTF,                // 23: color → wavelet → bwt → mtf
+        CHAIN_COLOR_WAVELET_BWT_MTF_RLE,            // 24: color → wavelet → bwt → mtf → rle
+        CHAIN_COLOR_WAVELET_BP_BWT_MTF,             // 25: color → wavelet → bp → bwt → mtf
+        CHAIN_COLOR_WAVELET_BP_BWT_MTF_RLE,         // 26: color → wavelet → bp → bwt → mtf → rle
+        CHAIN_DELTA_FIRST,                          // 27: delta
+        CHAIN_DELTA_FIRST_BYTE_PLANE,               // 28: delta → bp
+        CHAIN_DELTA_FIRST_BWT_MTF,                  // 29: delta → bwt → mtf
+        CHAIN_DELTA_FIRST_BWT_MTF_RLE,              // 30: delta → bwt → mtf → rle
+        CHAIN_DELTA_FIRST_BP_BWT_MTF_RLE,           // 31: delta → bp → bwt → mtf → rle
+        CHAIN_COLOR_ROW_DELTA_FIRST_BP_BWT_MTF_RLE, // 32: full pipeline (7)
+    ]
+}
+
+fn reorder_chain_recipes() -> &'static [&'static [TransformAction]] {
+    text_chain_recipes()
 }
 
 #[derive(Debug, Clone)]
@@ -673,6 +970,44 @@ impl TransformPolicy {
     /// This is the primary selection method when trained weights are available.
     /// Falls back to heuristic if MLP weights are not loaded.
     pub fn select_from_data(data: &[u8], features: &BlockFeatures) -> Self {
+        let is_image = ColorTransform::should_apply(data)
+            || RowPredictorTransformation::should_apply(data)
+            || Wavelet53Transformation::should_apply(data);
+
+        if is_image {
+            if let Some(mlp) = get_image_mlp() {
+                let mlp_feats = compute_mlp_features(data);
+                let logits = mlp_predict(&mlp_feats, mlp);
+                let recipes = image_chain_recipes();
+                let mut best_index = 0usize;
+                let mut best_logit = f32::NEG_INFINITY;
+                for (chain_index, &logit) in logits.iter().enumerate() {
+                    if logit > best_logit {
+                        best_logit = logit;
+                        best_index = chain_index;
+                    }
+                }
+                return Self {
+                    actions: recipes[best_index].to_vec(),
+                };
+            }
+        } else if let Some(mlp) = get_text_mlp() {
+            let mlp_feats = compute_mlp_features(data);
+            let logits = mlp_predict(&mlp_feats, mlp);
+            let recipes = text_chain_recipes();
+            let mut best_index = 0usize;
+            let mut best_logit = f32::NEG_INFINITY;
+            for (chain_index, &logit) in logits.iter().enumerate() {
+                if logit > best_logit {
+                    best_logit = logit;
+                    best_index = chain_index;
+                }
+            }
+            return Self {
+                actions: recipes[best_index].to_vec(),
+            };
+        }
+
         if let Some(mlp) = get_reorder_mlp() {
             let mlp_feats = compute_mlp_features(data);
             let logits = mlp_predict(&mlp_feats, mlp);
@@ -684,7 +1019,6 @@ impl TransformPolicy {
                     best_index = chain_index;
                 }
             }
-
             Self {
                 actions: reorder_chain_recipes()[best_index].to_vec(),
             }
