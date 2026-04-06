@@ -44,9 +44,10 @@ class CacheMetadata(TypedDict):
     block_size: int
     use_empirical: bool
     corpus_dir: str
+    domain: str
 
 
-CACHE_VERSION = 4
+CACHE_VERSION = 5
 
 
 def compute_corpus_hash(
@@ -54,16 +55,21 @@ def compute_corpus_hash(
     block_size: int,
     use_empirical: bool,
     skip_suffixes: frozenset[str],
+    domain: str = "text",
 ) -> str:
     """Compute a hash representing the corpus configuration.
 
     This hash is used to invalidate the cache when the corpus changes.
+    The domain parameter ensures text and image caches never share a key,
+    and that chain-recipe changes (which are domain-specific) invalidate
+    the corresponding cache.
     """
     hasher = hashlib.sha256()
     hasher.update(str(corpus_dir.resolve()).encode())
     hasher.update(str(block_size).encode())
     hasher.update(str(use_empirical).encode())
     hasher.update(str(sorted(skip_suffixes)).encode())
+    hasher.update(domain.encode())
 
     # Include file mtimes and sizes for actual files
     if corpus_dir.exists():
@@ -87,10 +93,11 @@ def get_cache_path(
     block_size: int,
     use_empirical: bool,
     skip_suffixes: frozenset[str],
+    domain: str = "text",
 ) -> Path:
     """Get the cache file path for a given configuration."""
-    corpus_hash = compute_corpus_hash(corpus_dir, block_size, use_empirical, skip_suffixes)
-    cache_filename = f"chunks_{corpus_hash}_{block_size}_{use_empirical}.pkl"
+    corpus_hash = compute_corpus_hash(corpus_dir, block_size, use_empirical, skip_suffixes, domain)
+    cache_filename = f"chunks_{domain}_{corpus_hash}_{block_size}_{use_empirical}.pkl"
     return cache_dir / cache_filename
 
 
@@ -129,9 +136,12 @@ class ChunkCache:
         block_size: int,
         use_empirical: bool,
         skip_suffixes: frozenset[str],
+        domain: str = "text",
     ) -> Path:
         """Compute the cache file path for this configuration."""
-        return get_cache_path(self.cache_dir, corpus_dir, block_size, use_empirical, skip_suffixes)
+        return get_cache_path(
+            self.cache_dir, corpus_dir, block_size, use_empirical, skip_suffixes, domain
+        )
 
     def exists(
         self,
@@ -139,9 +149,12 @@ class ChunkCache:
         block_size: int,
         use_empirical: bool,
         skip_suffixes: frozenset[str],
+        domain: str = "text",
     ) -> bool:
         """Check if a valid cache exists for this configuration."""
-        cache_path = self.compute_cache_key(corpus_dir, block_size, use_empirical, skip_suffixes)
+        cache_path = self.compute_cache_key(
+            corpus_dir, block_size, use_empirical, skip_suffixes, domain
+        )
         return cache_path.exists()
 
     def load(
@@ -150,12 +163,15 @@ class ChunkCache:
         block_size: int,
         use_empirical: bool,
         skip_suffixes: frozenset[str],
+        domain: str = "text",
     ) -> bool:
         """Load cached chunks from disk.
 
         Returns True if cache was loaded successfully, False otherwise.
         """
-        cache_path = self.compute_cache_key(corpus_dir, block_size, use_empirical, skip_suffixes)
+        cache_path = self.compute_cache_key(
+            corpus_dir, block_size, use_empirical, skip_suffixes, domain
+        )
         self._cache_path = cache_path
 
         if not cache_path.exists():
@@ -174,7 +190,7 @@ class ChunkCache:
 
             # Validate metadata
             expected_hash = compute_corpus_hash(
-                corpus_dir, block_size, use_empirical, skip_suffixes
+                corpus_dir, block_size, use_empirical, skip_suffixes, domain
             )
             if self._metadata["corpus_hash"] != expected_hash:
                 print("Cache hash mismatch, regenerating...")
@@ -182,6 +198,10 @@ class ChunkCache:
 
             if self._metadata["version"] != CACHE_VERSION:
                 print("Cache version mismatch, regenerating...")
+                return False
+
+            if self._metadata.get("domain", "text") != domain:
+                print("Cache domain mismatch, regenerating...")
                 return False
 
             return True
@@ -220,9 +240,12 @@ class ChunkCache:
         labels: NDArray[np.float32],
         groups: NDArray[np.int32] | None = None,
         group_names: list[str] | None = None,
+        domain: str = "text",
     ) -> None:
         """Initialize cache with computed data and save to disk."""
-        corpus_hash = compute_corpus_hash(corpus_dir, block_size, use_empirical, skip_suffixes)
+        corpus_hash = compute_corpus_hash(
+            corpus_dir, block_size, use_empirical, skip_suffixes, domain
+        )
         self._metadata = {
             "version": CACHE_VERSION,
             "created_at": time.time(),
@@ -231,6 +254,7 @@ class ChunkCache:
             "block_size": block_size,
             "use_empirical": use_empirical,
             "corpus_dir": str(corpus_dir),
+            "domain": domain,
         }
         self._chunks = chunks
         self._features = features
@@ -238,7 +262,7 @@ class ChunkCache:
         self._groups = groups
         self._group_names = [] if group_names is None else list(group_names)
         self._cache_path = self.compute_cache_key(
-            corpus_dir, block_size, use_empirical, skip_suffixes
+            corpus_dir, block_size, use_empirical, skip_suffixes, domain
         )
 
         self.save()
@@ -273,6 +297,7 @@ class ChunkCache:
             "block_size": self._metadata["block_size"],
             "use_empirical": self._metadata["use_empirical"],
             "corpus_hash": self._metadata["corpus_hash"],
+            "domain": self._metadata.get("domain", "text"),
         }
 
 

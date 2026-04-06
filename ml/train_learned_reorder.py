@@ -84,66 +84,113 @@ EMPIRICAL_REFERENCE_MODELS = (
 )
 
 TEXT_CHAIN_RECIPES: list[tuple[str, ...]] = [
-    (),                                                                    # 0: identity
-    ("bwt", "mtf"),                                                        # 1: BWT → MTF
-    ("bwt", "mtf", "rle"),                                                 # 2: BWT → MTF → RLE
-    ("delta_first_order",),                                                # 3: delta 1st
-    ("delta_first_order", "bwt", "mtf"),                                   # 4: delta 1st → BWT → MTF
-    ("delta_first_order", "bwt", "mtf", "rle"),                            # 5: delta 1st → BWT → MTF → RLE
-    ("delta_xor",),                                                        # 6: delta XOR
-    ("delta_xor", "bwt", "mtf"),                                           # 7: delta XOR → BWT → MTF
-    ("delta_xor", "bwt", "mtf", "rle"),                                    # 8: delta XOR → BWT → MTF → RLE
-    ("delta_second_order",),                                               # 9: delta 2nd
-    ("delta_second_order", "bwt", "mtf"),                                  # 10: delta 2nd → BWT → MTF
-    ("delta_second_order", "bwt", "mtf", "rle"),                           # 11: delta 2nd → BWT → MTF → RLE
-    ("repair",),                                                           # 12: Re-Pair
-    ("repair", "bwt", "mtf"),                                              # 13: Re-Pair → BWT → MTF
-    ("repair", "bwt", "mtf", "rle"),                                       # 14: Re-Pair → BWT → MTF → RLE
-    ("bpe",),                                                              # 15: BPE
-    ("bpe", "bwt", "mtf"),                                                 # 16: BPE → BWT → MTF
-    ("bpe", "bwt", "mtf", "rle"),                                          # 17: BPE → BWT → MTF → RLE
-    ("repair", "delta_first_order", "bwt", "mtf", "rle"),                  # 18: repair → delta → BWT (5)
-    ("bpe", "delta_first_order", "bwt", "mtf", "rle"),                     # 19: BPE → delta → BWT (5)
-    ("repair", "delta_xor", "bwt", "mtf", "rle"),                          # 20: repair → delta XOR → BWT (5)
-    ("bpe", "repair", "bwt", "mtf", "rle"),                                # 21: BPE → repair → BWT (5)
-    ("bpe", "repair", "delta_first_order", "bwt", "mtf", "rle"),           # 22: BPE → repair → delta → BWT (6)
-    ("bpe", "repair", "delta_xor", "bwt", "mtf", "rle"),                   # 23: BPE → repair → delta XOR → BWT (6)
+    (),  # 0: identity
+    ("bwt", "mtf"),  # 1: BWT → MTF
+    ("bwt", "mtf", "rle"),  # 2: BWT → MTF → RLE
+    ("delta_first_order",),  # 3: delta 1st
+    ("delta_first_order", "bwt", "mtf"),  # 4: delta 1st → BWT → MTF
+    ("delta_first_order", "bwt", "mtf", "rle"),  # 5: delta 1st → BWT → MTF → RLE
+    ("delta_xor",),  # 6: delta XOR
+    ("delta_xor", "bwt", "mtf"),  # 7: delta XOR → BWT → MTF
+    ("delta_xor", "bwt", "mtf", "rle"),  # 8: delta XOR → BWT → MTF → RLE
+    ("delta_second_order",),  # 9: delta 2nd
+    ("delta_second_order", "bwt", "mtf"),  # 10: delta 2nd → BWT → MTF
+    ("delta_second_order", "bwt", "mtf", "rle"),  # 11: delta 2nd → BWT → MTF → RLE
+    ("repair",),  # 12: Re-Pair
+    ("repair", "bwt", "mtf"),  # 13: Re-Pair → BWT → MTF
+    ("repair", "bwt", "mtf", "rle"),  # 14: Re-Pair → BWT → MTF → RLE
+    ("bpe",),  # 15: BPE
+    ("bpe", "bwt", "mtf"),  # 16: BPE → BWT → MTF
+    ("bpe", "bwt", "mtf", "rle"),  # 17: BPE → BWT → MTF → RLE
+    ("repair", "delta_first_order", "bwt", "mtf", "rle"),  # 18: repair → delta → BWT (5)
+    ("bpe", "delta_first_order", "bwt", "mtf", "rle"),  # 19: BPE → delta → BWT (5)
+    ("repair", "delta_xor", "bwt", "mtf", "rle"),  # 20: repair → delta XOR → BWT (5)
+    ("bpe", "repair", "bwt", "mtf", "rle"),  # 21: BPE → repair → BWT (5)
+    (
+        "bpe",
+        "repair",
+        "delta_first_order",
+        "bwt",
+        "mtf",
+        "rle",
+    ),  # 22: BPE → repair → delta → BWT (6)
+    ("bpe", "repair", "delta_xor", "bwt", "mtf", "rle"),  # 23: BPE → repair → delta XOR → BWT (6)
 ]
 
 IMAGE_CHAIN_RECIPES: list[tuple[str, ...]] = [
-    (),                                                                                    # 0: identity
-    ("row_predictor",),                                                                    # 1: row predictor
-    ("row_predictor", "byte_plane"),                                                       # 2: row → byte_plane
-    ("row_predictor", "bwt", "mtf"),                                                       # 3: row → BWT → MTF
-    ("row_predictor", "bwt", "mtf", "rle"),                                                # 4: row → BWT → MTF → RLE
-    ("row_predictor", "byte_plane", "bwt", "mtf"),                                         # 5: row → bp → BWT → MTF
-    ("row_predictor", "byte_plane", "bwt", "mtf", "rle"),                                  # 6: row → bp → BWT → MTF → RLE (5)
-    ("color_ycocg", "row_predictor"),                                                      # 7: color → row
-    ("color_ycocg", "row_predictor", "byte_plane"),                                        # 8: color → row → byte_plane
-    ("color_ycocg", "row_predictor", "bwt", "mtf"),                                        # 9: color → row → BWT → MTF
-    ("color_ycocg", "row_predictor", "bwt", "mtf", "rle"),                                 # 10: color → row → BWT → MTF → RLE (5)
-    ("color_ycocg", "row_predictor", "byte_plane", "bwt", "mtf"),                          # 11: color → row → bp → BWT → MTF (5)
-    ("color_ycocg", "row_predictor", "byte_plane", "bwt", "mtf", "rle"),                   # 12: color → row → bp → BWT → MTF → RLE (6)
-    ("byte_plane",),                                                                       # 13: byte_plane
-    ("byte_plane", "bwt", "mtf"),                                                          # 14: bp → BWT → MTF
-    ("byte_plane", "bwt", "mtf", "rle"),                                                   # 15: bp → BWT → MTF → RLE
-    ("wavelet53",),                                                                        # 16: wavelet
-    ("wavelet53", "byte_plane"),                                                           # 17: wavelet → byte_plane
-    ("wavelet53", "bwt", "mtf"),                                                           # 18: wavelet → BWT → MTF
-    ("wavelet53", "bwt", "mtf", "rle"),                                                    # 19: wavelet → BWT → MTF → RLE
-    ("wavelet53", "byte_plane", "bwt", "mtf"),                                             # 20: wavelet → bp → BWT → MTF
-    ("wavelet53", "byte_plane", "bwt", "mtf", "rle"),                                      # 21: wavelet → bp → BWT → MTF → RLE (5)
-    ("color_ycocg", "wavelet53", "byte_plane"),                                            # 22: color → wavelet → byte_plane
-    ("color_ycocg", "wavelet53", "bwt", "mtf"),                                            # 23: color → wavelet → BWT → MTF
-    ("color_ycocg", "wavelet53", "bwt", "mtf", "rle"),                                     # 24: color → wavelet → BWT → MTF → RLE (5)
-    ("color_ycocg", "wavelet53", "byte_plane", "bwt", "mtf"),                              # 25: color → wavelet → bp → BWT → MTF (5)
-    ("color_ycocg", "wavelet53", "byte_plane", "bwt", "mtf", "rle"),                       # 26: color → wavelet → bp → BWT → MTF → RLE (6)
-    ("delta_first_order",),                                                                # 27: delta
-    ("delta_first_order", "byte_plane"),                                                   # 28: delta → byte_plane
-    ("delta_first_order", "bwt", "mtf"),                                                   # 29: delta → BWT → MTF
-    ("delta_first_order", "bwt", "mtf", "rle"),                                            # 30: delta → BWT → MTF → RLE
-    ("delta_first_order", "byte_plane", "bwt", "mtf", "rle"),                              # 31: delta → bp → BWT → MTF → RLE (5)
-    ("color_ycocg", "row_predictor", "delta_first_order", "byte_plane", "bwt", "mtf", "rle"),  # 32: full pipeline (7)
+    (),  # 0: identity
+    ("row_predictor",),  # 1: row predictor
+    ("row_predictor", "byte_plane"),  # 2: row → byte_plane
+    ("row_predictor", "bwt", "mtf"),  # 3: row → BWT → MTF
+    ("row_predictor", "bwt", "mtf", "rle"),  # 4: row → BWT → MTF → RLE
+    ("row_predictor", "byte_plane", "bwt", "mtf"),  # 5: row → bp → BWT → MTF
+    ("row_predictor", "byte_plane", "bwt", "mtf", "rle"),  # 6: row → bp → BWT → MTF → RLE (5)
+    ("color_ycocg", "row_predictor"),  # 7: color → row
+    ("color_ycocg", "row_predictor", "byte_plane"),  # 8: color → row → byte_plane
+    ("color_ycocg", "row_predictor", "bwt", "mtf"),  # 9: color → row → BWT → MTF
+    ("color_ycocg", "row_predictor", "bwt", "mtf", "rle"),  # 10: color → row → BWT → MTF → RLE (5)
+    (
+        "color_ycocg",
+        "row_predictor",
+        "byte_plane",
+        "bwt",
+        "mtf",
+    ),  # 11: color → row → bp → BWT → MTF (5)
+    (
+        "color_ycocg",
+        "row_predictor",
+        "byte_plane",
+        "bwt",
+        "mtf",
+        "rle",
+    ),  # 12: color → row → bp → BWT → MTF → RLE (6)
+    ("byte_plane",),  # 13: byte_plane
+    ("byte_plane", "bwt", "mtf"),  # 14: bp → BWT → MTF
+    ("byte_plane", "bwt", "mtf", "rle"),  # 15: bp → BWT → MTF → RLE
+    ("wavelet53",),  # 16: wavelet
+    ("wavelet53", "byte_plane"),  # 17: wavelet → byte_plane
+    ("wavelet53", "bwt", "mtf"),  # 18: wavelet → BWT → MTF
+    ("wavelet53", "bwt", "mtf", "rle"),  # 19: wavelet → BWT → MTF → RLE
+    ("wavelet53", "byte_plane", "bwt", "mtf"),  # 20: wavelet → bp → BWT → MTF
+    ("wavelet53", "byte_plane", "bwt", "mtf", "rle"),  # 21: wavelet → bp → BWT → MTF → RLE (5)
+    ("color_ycocg", "wavelet53", "byte_plane"),  # 22: color → wavelet → byte_plane
+    ("color_ycocg", "wavelet53", "bwt", "mtf"),  # 23: color → wavelet → BWT → MTF
+    ("color_ycocg", "wavelet53", "bwt", "mtf", "rle"),  # 24: color → wavelet → BWT → MTF → RLE (5)
+    (
+        "color_ycocg",
+        "wavelet53",
+        "byte_plane",
+        "bwt",
+        "mtf",
+    ),  # 25: color → wavelet → bp → BWT → MTF (5)
+    (
+        "color_ycocg",
+        "wavelet53",
+        "byte_plane",
+        "bwt",
+        "mtf",
+        "rle",
+    ),  # 26: color → wavelet → bp → BWT → MTF → RLE (6)
+    ("delta_first_order",),  # 27: delta
+    ("delta_first_order", "byte_plane"),  # 28: delta → byte_plane
+    ("delta_first_order", "bwt", "mtf"),  # 29: delta → BWT → MTF
+    ("delta_first_order", "bwt", "mtf", "rle"),  # 30: delta → BWT → MTF → RLE
+    (
+        "delta_first_order",
+        "byte_plane",
+        "bwt",
+        "mtf",
+        "rle",
+    ),  # 31: delta → bp → BWT → MTF → RLE (5)
+    (
+        "color_ycocg",
+        "row_predictor",
+        "delta_first_order",
+        "byte_plane",
+        "bwt",
+        "mtf",
+        "rle",
+    ),  # 32: full pipeline (7)
 ]
 
 CHAIN_RECIPES = TEXT_CHAIN_RECIPES
@@ -433,7 +480,11 @@ class TransformPolicyDataset(Dataset):
             "empirical_labels=True"
         )
         feats, labs = _parallel_map_policy_rows(
-            data_chunks, nw, parallel_mode, desc=desc, valid_chains=valid_chains,
+            data_chunks,
+            nw,
+            parallel_mode,
+            desc=desc,
+            valid_chains=valid_chains,
         )
         self.features = torch.tensor(feats, dtype=torch.float32)
         self.labels = torch.tensor(labs, dtype=torch.long)
@@ -961,7 +1012,7 @@ def train(
             "saving a subset under the full-corpus cache key would poison future training runs"
         )
     cache_exists = cache_enabled and cache.exists(
-        corpus_dir, 4096, True, SKIP_TRAINING_ARTIFACT_SUFFIXES
+        corpus_dir, 4096, True, SKIP_TRAINING_ARTIFACT_SUFFIXES, domain
     )
 
     train_features: np.ndarray | None = None
@@ -1000,7 +1051,7 @@ def train(
     # Try to load from cache first
     if cache_exists:
         print("\nLoading cached dataset...")
-        loaded = cache.load(corpus_dir, 4096, True, SKIP_TRAINING_ARTIFACT_SUFFIXES)
+        loaded = cache.load(corpus_dir, 4096, True, SKIP_TRAINING_ARTIFACT_SUFFIXES, domain)
         if loaded:
             chunks, all_features, all_labels, all_group_ids = cache.get_data()
             print(f"  Loaded {len(chunks)} chunks from cache")
@@ -1126,6 +1177,7 @@ def train(
                 labels=all_labels,
                 groups=all_group_ids,
                 group_names=group_names,
+                domain=domain,
             )
             print(f"  Cache saved to: {cache._cache_path}")
         else:
@@ -1320,8 +1372,14 @@ def train(
 
         # Validation
         val_metrics = evaluate_model_on_data(
-            model, val_dataset.tensors[0], val_dataset.tensors[1], dev, criterion, batch_size * 2,
-            num_classes=num_chains, chain_names=active_chain_names,
+            model,
+            val_dataset.tensors[0],
+            val_dataset.tensors[1],
+            dev,
+            criterion,
+            batch_size * 2,
+            num_classes=num_chains,
+            chain_names=active_chain_names,
         )
         val_loss = float(val_metrics["weighted_loss"])
         val_ce_loss = float(val_metrics["ce_loss"])
@@ -1400,8 +1458,14 @@ def train(
 
     # Final evaluation on validation set
     final_metrics = evaluate_model_on_data(
-        model, val_dataset.tensors[0], val_dataset.tensors[1], dev, criterion, batch_size,
-        num_classes=num_chains, chain_names=active_chain_names,
+        model,
+        val_dataset.tensors[0],
+        val_dataset.tensors[1],
+        dev,
+        criterion,
+        batch_size,
+        num_classes=num_chains,
+        chain_names=active_chain_names,
     )
     print("\nFinal validation metrics:")
     print(f"  Weighted loss: {float(final_metrics['weighted_loss']):.4f}")
@@ -1422,7 +1486,9 @@ def train(
     print("\nConfusion matrix (rows=true, cols=pred):")
     print(np.array2string(cast(np.ndarray, final_metrics["confusion_matrix"]), max_line_width=200))
 
-    regret_metrics = evaluate_model(model, val_chunks, dev, valid_chains=active_valid_chains, chain_names=active_chain_names)
+    regret_metrics = evaluate_model(
+        model, val_chunks, dev, valid_chains=active_valid_chains, chain_names=active_chain_names
+    )
     print("\nValidation compression regret:")
     print(f"  Avg identity cost: {regret_metrics['avg_identity_cost']:.4f}")
     print(f"  Avg predicted cost: {regret_metrics['avg_predicted_cost']:.4f}")
@@ -1430,8 +1496,7 @@ def train(
     print(f"  Avg predicted regret vs oracle: {regret_metrics['avg_predicted_regret']:.4f}")
     print(f"  Avg identity regret vs oracle: {regret_metrics['avg_identity_regret']:.4f}")
     print(
-        f"  Predicted improves over identity: "
-        f"{regret_metrics['predicted_beats_identity_rate']:.4f}"
+        f"  Predicted improves over identity: {regret_metrics['predicted_beats_identity_rate']:.4f}"
     )
     print(f"  Oracle exact-match accuracy: {regret_metrics['exact_match_accuracy']:.4f}")
 
