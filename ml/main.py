@@ -97,7 +97,7 @@ def train_reorder(
         help="Validation set ratio (0-1)",
     ),
     wandb_project: str | None = typer.Option(
-        None,
+        "nexus-compress",
         "--wandb-project",
         help="Weights & Biases project name (None to disable logging)",
     ),

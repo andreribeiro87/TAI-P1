@@ -46,7 +46,7 @@ class CacheMetadata(TypedDict):
     corpus_dir: str
 
 
-CACHE_VERSION = 3
+CACHE_VERSION = 4
 
 
 def compute_corpus_hash(

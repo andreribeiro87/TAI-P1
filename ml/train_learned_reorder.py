@@ -589,21 +589,24 @@ def split_train_val(
     val_ratio: float = 0.1,
     seed: int = 42,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Split data into train/validation sets while preserving source coverage."""
+    """Split data into train/validation sets while preserving source and label coverage."""
     rng = np.random.RandomState(seed)
     train_parts: list[np.ndarray] = []
     val_parts: list[np.ndarray] = []
 
     for group_id in np.unique(group_ids):
-        indices = np.flatnonzero(group_ids == group_id)
-        shuffled = rng.permutation(indices)
-        if len(shuffled) <= 1 or val_ratio <= 0.0:
-            train_parts.append(shuffled)
-            continue
-        n_val = int(round(len(shuffled) * val_ratio))
-        n_val = max(1, min(len(shuffled) - 1, n_val))
-        val_parts.append(shuffled[:n_val])
-        train_parts.append(shuffled[n_val:])
+        group_indices = np.flatnonzero(group_ids == group_id)
+        group_labels = labels[group_indices]
+        for label in np.unique(group_labels):
+            label_indices = group_indices[group_labels == label]
+            shuffled = rng.permutation(label_indices)
+            if len(shuffled) <= 1 or val_ratio <= 0.0:
+                train_parts.append(shuffled)
+                continue
+            n_val = int(round(len(shuffled) * val_ratio))
+            n_val = max(1, min(len(shuffled) - 1, n_val))
+            val_parts.append(shuffled[:n_val])
+            train_parts.append(shuffled[n_val:])
 
     train_idx = np.concatenate(train_parts) if train_parts else np.zeros((0,), dtype=np.int64)
     val_idx = np.concatenate(val_parts) if val_parts else np.zeros((0,), dtype=np.int64)
@@ -643,6 +646,22 @@ def sample_balanced_indices(
     sampled_idx = np.concatenate(sampled_parts)
     rng.shuffle(sampled_idx)
     return sampled_idx
+
+
+def _label_distribution(labels: np.ndarray) -> dict[str, int]:
+    counts = np.bincount(labels, minlength=len(CHAIN_NAMES))
+    return {CHAIN_NAMES[idx]: int(counts[idx]) for idx in np.flatnonzero(counts)}
+
+
+def _present_class_weights(labels: np.ndarray) -> tuple[np.ndarray, int]:
+    counts = np.bincount(labels, minlength=len(CHAIN_NAMES)).astype(np.float32)
+    present = counts > 0
+    weights = np.zeros(len(CHAIN_NAMES), dtype=np.float32)
+    if present.any():
+        present_weights = counts[present].sum() / np.maximum(counts[present], 1.0)
+        present_weights /= present_weights.mean()
+        weights[present] = present_weights
+    return weights, int(present.sum())
 
 
 def evaluate_model_on_data(
@@ -692,7 +711,7 @@ def train(
     corpus_dir: Path,
     output_dir: Path,
     epochs: int = 100,
-    batch_size: int = 64,
+    batch_size: int = 512,
     learning_rate: float = 1e-3,
     hidden_dim: int = 96,
     sampler_seed: int | None = None,
@@ -787,7 +806,15 @@ def train(
 
     # Initialize cache
     cache = ChunkCache(cache_dir=cache_dir)
-    cache_exists = cache.exists(effective_corpus_dir, 4096, True, SKIP_TRAINING_ARTIFACT_SUFFIXES)
+    cache_enabled = max_docs is None and max_chunks is None
+    if not cache_enabled:
+        print(
+            "Cache disabled for this run because max_docs/max_chunks are set; "
+            "saving a subset under the full-corpus cache key would poison future training runs"
+        )
+    cache_exists = cache_enabled and cache.exists(
+        effective_corpus_dir, 4096, True, SKIP_TRAINING_ARTIFACT_SUFFIXES
+    )
 
     train_features: np.ndarray | None = None
     train_labels: np.ndarray | None = None
@@ -907,19 +934,22 @@ def train(
         print(f"  Train: {len(train_features)}, Val: {len(val_features)}")
 
         # Save to cache
-        print("\nSaving to cache...")
-        cache.initialize(
-            corpus_dir=effective_corpus_dir,
-            block_size=4096,
-            use_empirical=True,
-            skip_suffixes=SKIP_TRAINING_ARTIFACT_SUFFIXES,
-            chunks=chunks,
-            features=all_features,
-            labels=all_labels,
-            groups=all_group_ids,
-            group_names=group_names,
-        )
-        print(f"  Cache saved to: {cache._cache_path}")
+        if cache_enabled:
+            print("\nSaving to cache...")
+            cache.initialize(
+                corpus_dir=effective_corpus_dir,
+                block_size=4096,
+                use_empirical=True,
+                skip_suffixes=SKIP_TRAINING_ARTIFACT_SUFFIXES,
+                chunks=chunks,
+                features=all_features,
+                labels=all_labels,
+                groups=all_group_ids,
+                group_names=group_names,
+            )
+            print(f"  Cache saved to: {cache._cache_path}")
+        else:
+            print("\nSkipping cache save for this limited diagnostic run")
 
     assert train_features is not None
     assert train_labels is not None
@@ -927,6 +957,32 @@ def train(
     assert val_labels is not None
     assert train_group_ids is not None
     assert val_group_ids is not None
+
+    all_seen_labels = np.concatenate([train_labels, val_labels])
+    train_label_distribution = _label_distribution(train_labels)
+    val_label_distribution = _label_distribution(val_labels)
+    all_label_distribution = _label_distribution(all_seen_labels)
+    train_label_set = set(np.unique(train_labels).tolist())
+    val_label_set = set(np.unique(val_labels).tolist())
+    unseen_val_labels = sorted(val_label_set - train_label_set)
+
+    print(f"Train label support: {len(train_label_distribution)}/{len(CHAIN_NAMES)} classes")
+    print(f"  Train labels: {train_label_distribution}")
+    print(f"  Val labels: {val_label_distribution}")
+    if unseen_val_labels:
+        unseen_names = [CHAIN_NAMES[idx] for idx in unseen_val_labels]
+        print(f"Warning: validation contains labels unseen in train: {unseen_names}")
+
+    if len(all_label_distribution) < 2:
+        only_label = next(iter(all_label_distribution), "unknown")
+        raise RuntimeError(
+            "Degenerate empirical label distribution: only "
+            f"{only_label!r} was selected across {len(all_seen_labels)} chunks. "
+            "This usually means the corpus contains compressed image container bytes "
+            "(for example PNG files) instead of raw raster data, so the image transform "
+            "chains never beat identity. Decode images to raw pixel blocks or train on "
+            "uncompressed BMP/TIFF/raw image data."
+        )
 
     # Create tensor datasets
     train_dataset = TensorDataset(
@@ -961,12 +1017,18 @@ def train(
         num_classes=len(CHAIN_NAMES),
     )
     model.to(dev)
-    class_counts = np.bincount(train_labels, minlength=len(CHAIN_NAMES)).astype(np.float32)
-    class_weights = class_counts.sum() / np.maximum(class_counts, 1.0)
-    class_weights /= class_weights.mean()
+    class_weights, num_train_classes = _present_class_weights(train_labels)
+    effective_label_smoothing = label_smoothing if num_train_classes > 1 else 0.0
+    present_weights = class_weights[class_weights > 0]
+    print(
+        f"Train-time class weighting: {num_train_classes}/{len(CHAIN_NAMES)} classes | "
+        f"weight range {present_weights.min():.3f}..{present_weights.max():.3f}"
+    )
+    if effective_label_smoothing != label_smoothing:
+        print("Disabling label smoothing because the training split contains only one class")
     criterion = nn.CrossEntropyLoss(
         weight=torch.tensor(class_weights, dtype=torch.float32, device=dev),
-        label_smoothing=label_smoothing,
+        label_smoothing=effective_label_smoothing,
     )
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
 
@@ -979,7 +1041,7 @@ def train(
         f"Model: LearnedReorderMLP ({sum(p.numel() for p in model.parameters())} params, "
         f"chains={len(CHAIN_NAMES)})"
     )
-    print(f"Loss: cross_entropy (label_smoothing={label_smoothing})")
+    print(f"Loss: cross_entropy (label_smoothing={effective_label_smoothing})")
     print(f"Train batches: {len(train_loader)}, Val batches: {len(val_loader)}")
 
     best_val_loss = float("inf")
@@ -1014,7 +1076,7 @@ def train(
 
         epoch_dataset = TensorDataset(
             torch.tensor(epoch_features, dtype=torch.float32),
-            torch.tensor(epoch_labels, dtype=torch.float32),
+            torch.tensor(epoch_labels, dtype=torch.long),
         )
         epoch_loader = DataLoader(
             epoch_dataset,
