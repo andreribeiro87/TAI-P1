@@ -1094,7 +1094,7 @@ def train(
     # Try to load from cache first
     if cache_exists:
         print("\nLoading cached dataset...")
-        loaded = cache.load(corpus_dir, 4096, True, SKIP_TRAINING_ARTIFACT_SUFFIXES, domain)
+        loaded = cache.load(corpus_dir, 8192, True, SKIP_TRAINING_ARTIFACT_SUFFIXES, domain)
         if loaded:
             chunks, all_features, all_labels, all_group_ids = cache.get_data()
             print(f"  Loaded {len(chunks)} chunks from cache")
@@ -1142,7 +1142,7 @@ def train(
 
         def _read_file(item: tuple[int, Path]) -> tuple[list[bytes], list[int]]:
             idx, path = item
-            file_chunks = _file_to_chunks(path, 4096)
+            file_chunks = _file_to_chunks(path, 8192)
             return file_chunks, [idx] * len(file_chunks)
 
         chunks: list[bytes] = []
