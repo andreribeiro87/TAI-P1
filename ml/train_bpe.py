@@ -12,10 +12,8 @@ from collections import Counter
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import numpy as np
-
 if TYPE_CHECKING:
-    from numpy.typing import NDArray
+    pass
 
 
 def get_pairs(word: tuple[int, ...]) -> Counter:
@@ -225,54 +223,3 @@ def compute_compression_ratio(data: bytes, merges: list[tuple[int, int]]) -> flo
     """
     tokens = apply_merges(data, merges)
     return len(data) / len(tokens) if tokens else 1.0
-
-
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description="Train BPE merge tables")
-    parser.add_argument(
-        "--corpus-dir",
-        type=Path,
-        required=True,
-        help="Path to corpus directory",
-    )
-    parser.add_argument(
-        "--output-file",
-        type=Path,
-        default=Path("./weights/bpe_merges.bin"),
-        help="Output file path",
-    )
-    parser.add_argument(
-        "--num-merges",
-        type=int,
-        default=256,
-        help="Maximum number of merge operations",
-    )
-    parser.add_argument(
-        "--min-freq",
-        type=int,
-        default=3,
-        help="Minimum frequency for a pair to be merged",
-    )
-
-    args = parser.parse_args()
-
-    corpus_files = list(args.corpus_dir.glob("**/*"))
-    corpus_files = [p for p in corpus_files if p.is_file() and not p.name.startswith(".")]
-
-    if not corpus_files:
-        print(f"No corpus files found in {args.corpus_dir}")
-        print("Using default merges for common English patterns")
-        merges = default_merges()
-        args.output_file.parent.mkdir(parents=True, exist_ok=True)
-        serialized = serialize_merges(merges)
-        args.output_file.write_bytes(serialized)
-        print(f"Saved {len(merges)} default merges to {args.output_file}")
-    else:
-        train_and_save(
-            corpus_files,
-            args.output_file,
-            args.num_merges,
-            args.min_freq,
-        )

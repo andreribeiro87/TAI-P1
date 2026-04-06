@@ -26,12 +26,11 @@ import torch
 import typer
 from tqdm import tqdm
 
-from ml.features import extract_features, features_to_vector
+from ml.features import extract_features, extract_reorder_feature_vector
 from ml.maml import MAMLConfig, train_maml_for_compression
 from ml.models import LearnedReorderMLP
 from ml.sampler import (
     SKIP_TRAINING_ARTIFACT_SUFFIXES,
-    DocumentScope,
     corpus_file_is_candidate,
 )
 from ml.train_learned_reorder import train as train_reorder_model
@@ -46,7 +45,7 @@ from ml.train_rwkv_maml import train_rwkv_maml as _train_rwkv_maml
 from ml.train_xgboost import train_xgboost_meta_selector
 
 if TYPE_CHECKING:
-    from numpy.typing import NDArray
+    pass
 
 app = typer.Typer(help="NEXUS-COMPRESS ML Training Infrastructure")
 
@@ -59,39 +58,12 @@ def train_reorder(
     ),
     epochs: int = typer.Option(100, "--epochs", "-e", help="Training epochs"),
     batch_size: int = typer.Option(64, "--batch-size", "-b", help="Batch size"),
-    hidden_dim: int = typer.Option(64, "--hidden-dim", help="Hidden layer dimension"),
+    hidden_dim: int = typer.Option(96, "--hidden-dim", help="Hidden layer dimension"),
     learning_rate: float = typer.Option(0.001, "--lr", help="Learning rate"),
-    max_files: int = typer.Option(
-        100, "--max-files", "-m", help="Maximum files when not using epoch sampler"
-    ),
-    heuristic: bool = typer.Option(
-        False, "--heuristic", help="Use heuristic labels instead of empirical"
-    ),
-    no_epoch_sampler: bool = typer.Option(
-        False,
-        "--no-epoch-sampler",
-        help="Disable CorpusEpochSampler; scan corpus flat with --max-files cap",
-    ),
-    min_per_type: int = typer.Option(
-        2,
-        "--min-per-type",
-        help="Minimum documents per BlockType each epoch (CorpusEpochSampler)",
-    ),
-    epoch_sample_size: int | None = typer.Option(
-        None,
-        "--epoch-sample-size",
-        help="Cap documents per epoch after min-per-type picks (default: all remaining)",
-    ),
     sampler_seed: int | None = typer.Option(
         None,
         "--sampler-seed",
-        help="RNG seed base for CorpusEpochSampler (epoch offsets added)",
-    ),
-    document_scope: DocumentScope = typer.Option(
-        DocumentScope.TOP_LEVEL,
-        "--document-scope",
-        case_sensitive=False,
-        help="top_level: one entry per corpus child; all_files: every file under root",
+        help="RNG seed base for balanced image-source sampling",
     ),
     device: str = typer.Option(
         "auto",
@@ -153,27 +125,12 @@ def train_reorder(
     epoch_sample_ratio: float = typer.Option(
         0.7,
         "--epoch-sample-ratio",
-        help="Fraction of cached training data to sample each epoch (0-1). Default 0.7.",
+        help="Fraction of cached training chunks to sample each epoch (0-1).",
     ),
-    loss: str = typer.Option(
-        "focal",
-        "--loss",
-        help="Loss function: bce, focal (default), asl, weighted_bce, dr, soft_focal",
-    ),
-    loss_gamma: float = typer.Option(
-        2.0,
-        "--loss-gamma",
-        help="Gamma parameter for Focal/ASL losses. Default 2.0.",
-    ),
-    loss_alpha: float = typer.Option(
-        0.25,
-        "--loss-alpha",
-        help="Alpha parameter for Focal loss. Default 0.25.",
-    ),
-    loss_clip: float = typer.Option(
+    label_smoothing: float = typer.Option(
         0.05,
-        "--loss-clip",
-        help="Clip threshold for ASL negative samples. Default 0.05.",
+        "--label-smoothing",
+        help="Label smoothing for cross-entropy training",
     ),
     patience: int = typer.Option(
         0,
@@ -186,7 +143,7 @@ def train_reorder(
         help="Minimum EMA improvement for early stopping",
     ),
 ) -> None:
-    """Train the transform policy MLP on corpus data using empirical evaluation."""
+    """Train the image transform-chain MLP using empirical evaluation."""
     train_reorder_model(
         corpus_dir=corpus_dir,
         output_dir=output_dir,
@@ -194,13 +151,7 @@ def train_reorder(
         batch_size=batch_size,
         learning_rate=learning_rate,
         hidden_dim=hidden_dim,
-        use_empirical=not heuristic,
-        max_files=max_files,
-        use_corpus_epoch_sampler=not no_epoch_sampler,
-        min_per_type=min_per_type,
-        epoch_sample_size=epoch_sample_size,
         sampler_seed=sampler_seed,
-        document_scope=document_scope,
         device=device,
         dataset_workers=dataset_workers,
         dataset_parallel=dataset_parallel,
@@ -213,10 +164,7 @@ def train_reorder(
         max_docs=max_docs,
         max_chunks=max_chunks,
         epoch_sample_ratio=epoch_sample_ratio,
-        loss=loss,
-        loss_gamma=loss_gamma,
-        loss_alpha=loss_alpha,
-        loss_clip=loss_clip,
+        label_smoothing=label_smoothing,
         patience=patience,
         min_delta=min_delta,
     )
@@ -232,7 +180,6 @@ def train_bpe(
     min_freq: int = typer.Option(3, "--min-freq", "-m", help="Minimum frequency for merge"),
 ) -> None:
     """Train BPE merge tables on corpus."""
-    from collections import Counter
 
     corpus_files = sorted(corpus_dir.rglob("*"))
     corpus_files = [
@@ -401,7 +348,6 @@ def inference(
     chunk_size: int = typer.Option(4096, "--chunk-size", "-c", help="Chunk size for processing"),
 ) -> None:
     """Run inference on files and output predictions with confidences."""
-    import torch.nn.functional as F
 
     if not model_path.exists():
         typer.echo(f"Error: Model not found at {model_path}", err=True)
@@ -411,20 +357,20 @@ def inference(
     typer.echo(f"Loading model from {model_path}...")
     checkpoint = torch.load(model_path, map_location="cpu")
 
-    model = LearnedReorderMLP(input_dim=32, hidden_dim=256, num_actions=8)
+    hidden_dim = int(checkpoint["layer1.weight"].shape[0])
+    num_chains = int(checkpoint["output.weight"].shape[0])
+    model = LearnedReorderMLP(input_dim=32, hidden_dim=hidden_dim, num_classes=num_chains)
     model.load_state_dict(checkpoint)
     model.eval()
 
-    action_names = [
-        "BWT",
-        "MTF",
-        "RLE",
-        "Delta1",
-        "Delta2",
-        "DeltaXOR",
-        "Repair",
-        "BPE",
-    ]
+    metadata_path = model_path.parent / "learned_reorder_metadata.json"
+    chain_names = [f"chain_{idx}" for idx in range(num_chains)]
+    chain_recipes: list[list[str]] = [[] for _ in range(num_chains)]
+    if metadata_path.exists():
+        with metadata_path.open() as handle:
+            metadata = json.load(handle)
+        chain_names = metadata.get("chain_names", chain_names)[:num_chains]
+        chain_recipes = metadata.get("chain_recipes", chain_recipes)[:num_chains]
 
     typer.echo("\n" + "=" * 70)
     typer.echo("INFERENCE RESULTS")
@@ -466,12 +412,12 @@ def inference(
 
             # Extract features and predict
             feat = extract_features(chunk)
-            vec = features_to_vector(feat)
+            vec = extract_reorder_feature_vector(chunk)
             features_tensor = torch.tensor(vec, dtype=torch.float32).unsqueeze(0)
 
             with torch.no_grad():
-                predictions = model(features_tensor)
-                probs = predictions.squeeze(0).numpy()
+                probabilities = model.predict_probabilities(features_tensor)
+                probs = probabilities.squeeze(0).numpy()
 
             chunk_results.append(
                 {
@@ -493,19 +439,16 @@ def inference(
 
         # Header
         header = (
-            f"{'Chunk':>6} | {'Entropy':>8} | {'Text%':>6} | {'Type':>12} | Transform Predictions"
+            f"{'Chunk':>6} | {'Entropy':>8} | {'Text%':>6} | {'Type':>12} | Top chain predictions"
         )
         typer.echo(header)
         typer.echo("─" * len(header))
 
         for result in chunk_results:  # Show first 5 chunks
             probs = result["predictions"]
+            top_indices = np.argsort(probs)[::-1][:3]
             pred_str = " ".join(
-                [
-                    f"{action_names[j]}:{probs[j]:.2f}"
-                    for j in range(8)
-                    if probs[j] > 0.3  # Only show significant predictions
-                ]
+                [f"{chain_names[j]}:{probs[j]:.2f}" for j in top_indices if probs[j] > 0.05]
             )
 
             typer.echo(
@@ -529,28 +472,28 @@ def inference(
         # Sort by confidence
         sorted_indices = np.argsort(mean_probs)[::-1]
 
-        typer.echo(f"\n{'Transform':<15} {'Mean':>8} {'Max':>8} {'Std':>8} {'Status'}")
+        typer.echo(f"\n{'Chain':<32} {'Mean':>8} {'Max':>8} {'Std':>8} {'Recipe'}")
         typer.echo("─" * 55)
 
-        for idx in sorted_indices:
-            status = "✓ SELECTED" if mean_probs[idx] > 0.5 else ""
+        for idx in sorted_indices[: min(10, num_chains)]:
+            recipe = " -> ".join(chain_recipes[idx]) if chain_recipes[idx] else "identity"
             typer.echo(
-                f"{action_names[idx]:<15} "
+                f"{chain_names[idx]:<32} "
                 f"{mean_probs[idx]:>8.3f} "
                 f"{max_probs[idx]:>8.3f} "
                 f"{std_probs[idx]:>8.3f} "
-                f"{status}"
+                f"{recipe}"
             )
 
-        # Overall file classification
-        selected_transforms = [action_names[i] for i in range(8) if mean_probs[i] > 0.5]
-        typer.echo(
-            f"\n📊 RECOMMENDED TRANSFORMS: {', '.join(selected_transforms) if selected_transforms else 'None'}"
+        best_idx = int(sorted_indices[0])
+        recommended_recipe = (
+            " -> ".join(chain_recipes[best_idx]) if chain_recipes[best_idx] else "identity"
         )
+        typer.echo(f"\nRecommended chain: {chain_names[best_idx]} ({recommended_recipe})")
 
         # Confidence statistics
         avg_confidence = np.mean(mean_probs)
-        typer.echo(f"📊 AVERAGE CONFIDENCE: {avg_confidence:.3f}")
+        typer.echo(f"Average confidence: {avg_confidence:.3f}")
 
         typer.echo("\n" + "=" * 70)
     typer.echo("INFERENCE COMPLETE")
@@ -567,9 +510,44 @@ def train_xgb(
     max_depth: int = typer.Option(6, "--max-depth", help="Maximum tree depth"),
     learning_rate: float = typer.Option(0.1, "--lr", help="Learning rate"),
     sample_rate: float = typer.Option(
-        0.1, "--sample-rate", help="Sampling rate for training examples"
+        0.1, "--sample-rate", help="Sampling rate for legacy simulated training examples"
     ),
     max_files: int = typer.Option(100, "--max-files", help="Maximum number of corpus files"),
+    mode: str = typer.Option(
+        "empirical-models",
+        "--mode",
+        help="empirical-models or legacy-simulated-bytes",
+    ),
+    block_size: int = typer.Option(
+        65_536,
+        "--block-size",
+        help="Chunk size for empirical model training",
+    ),
+    max_docs: int | None = typer.Option(
+        None,
+        "--max-docs",
+        help="Maximum number of source documents to load",
+    ),
+    max_chunks: int | None = typer.Option(
+        None,
+        "--max-chunks",
+        help="Maximum number of chunks to evaluate empirically",
+    ),
+    objective: str = typer.Option(
+        "balanced",
+        "--objective",
+        help="Empirical candidate scoring objective: balanced, ratio, or speed",
+    ),
+    validation_ratio: float = typer.Option(
+        0.2,
+        "--validation-ratio",
+        help="Validation split ratio for empirical training",
+    ),
+    top_k: int = typer.Option(
+        3,
+        "--top-k",
+        help="Top-k hit-rate to report on validation data",
+    ),
     io_workers: int | None = typer.Option(None, "--io-workers", help="Parallel workers for I/O"),
     parallel_mode: str = typer.Option("auto", "--parallel-mode", help="auto, thread, or process"),
     cache_dir: Path = typer.Option(Path("./cache"), "--cache-dir", help="Directory for caching"),
@@ -585,6 +563,13 @@ def train_xgb(
         learning_rate=learning_rate,
         sample_rate=sample_rate,
         max_files=max_files,
+        mode=mode,
+        block_size=block_size,
+        max_docs=max_docs,
+        max_chunks=max_chunks,
+        objective=objective,
+        validation_ratio=validation_ratio,
+        top_k=top_k,
         io_workers=io_workers,
         parallel_mode=parallel_mode,
         cache_dir=cache_dir,
@@ -866,7 +851,7 @@ def eda(
     try:
         df = run_eda(corpus_dir, output_dir)
         typer.echo(f"\n✅ Analysis complete! Generated files in {output_dir.resolve()}")
-        typer.echo(f"\n📊 Summary:")
+        typer.echo("\n📊 Summary:")
         typer.echo(f"   Total files: {len(df)}")
         typer.echo(f"   Total size: {df['file_size_mb'].sum():.2f} MB")
         typer.echo(f"   Mean entropy: {df['entropy'].mean():.4f} bits")

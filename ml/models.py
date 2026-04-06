@@ -22,40 +22,46 @@ if TYPE_CHECKING:
 
 
 class LearnedReorderMLP(nn.Module):
-    """Shallow MLP for transform policy selection.
+    """Gated residual MLP for transform-chain selection.
 
     Architecture:
     - Input: 32-dimensional feature vector
-    - Hidden: 64 units with ReLU activation
-    - Output: 8 action probabilities (one per transform)
+    - Hidden: context-gated hidden state
+    - Residual: one hidden-to-hidden refinement layer
+    - Output: logits over valid transform chains
 
-    The output is a multi-label classification where multiple transforms
-    can be selected simultaneously.
+    The output is a single chain classification, which allows the model to
+    learn transform co-occurrence and ordering directly instead of relying on
+    hand-written action post-processing rules.
     """
 
     def __init__(
         self,
         input_dim: int = 32,
-        hidden_dim: int = 128,
-        num_actions: int = 8,
+        hidden_dim: int = 96,
+        num_classes: int = 23,
     ) -> None:
         super().__init__()
 
         self.input_dim = input_dim
         self.hidden_dim = hidden_dim
-        self.num_actions = num_actions
+        self.num_classes = num_classes
 
         self.layer1 = nn.Linear(input_dim, hidden_dim)
-        self.relu = nn.ReLU()
-        self.layer2 = nn.Linear(hidden_dim, num_actions)
-        self.sigmoid = nn.Sigmoid()
+        self.gate = nn.Linear(input_dim, hidden_dim)
+        self.layer2 = nn.Linear(hidden_dim, hidden_dim)
+        self.output = nn.Linear(hidden_dim, num_classes)
+        self.silu = nn.SiLU()
 
     def forward(self, x: Tensor) -> Tensor:
-        x = self.layer1(x)
-        x = self.relu(x)
-        x = self.layer2(x)
-        x = self.sigmoid(x)
-        return x
+        hidden = self.silu(self.layer1(x))
+        gate = torch.sigmoid(self.gate(x))
+        hidden = hidden * gate
+        hidden = hidden + self.silu(self.layer2(hidden))
+        return self.output(hidden)
+
+    def predict_probabilities(self, x: Tensor) -> Tensor:
+        return F.softmax(self.forward(x), dim=-1)
 
 
 class GatedMLPMixer(nn.Module):

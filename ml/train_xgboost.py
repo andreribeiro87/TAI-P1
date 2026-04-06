@@ -23,13 +23,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import numpy as np
-
-from ml.chunk_cache import ChunkCache
-from ml.sampler import (
-    SKIP_TRAINING_ARTIFACT_SUFFIXES,
-    corpus_file_is_candidate,
-)
 from tqdm import tqdm
+
+from ml.sampler import corpus_file_is_candidate
+from ml.xgboost_empirical import train_empirical_xgboost_selector
 
 try:
     import wandb
@@ -457,6 +454,13 @@ def train_xgboost_meta_selector(
     learning_rate: float = 0.1,
     sample_rate: float = 0.1,
     max_files: int = 100,
+    mode: str = "empirical-models",
+    block_size: int = 65_536,
+    max_docs: int | None = None,
+    max_chunks: int | None = None,
+    objective: str = "balanced",
+    validation_ratio: float = 0.2,
+    top_k: int = 3,
     io_workers: int | None = None,
     parallel_mode: str = "auto",
     cache_dir: Path = Path("./cache"),
@@ -468,6 +472,27 @@ def train_xgboost_meta_selector(
     Trains separate regressors for each model to predict its
     cross-entropy error, then combines them into confidence weights.
     """
+    if mode != "legacy-simulated-bytes":
+        return train_empirical_xgboost_selector(
+            corpus_dir=corpus_dir,
+            output_dir=output_dir,
+            n_estimators=n_estimators,
+            max_depth=max_depth,
+            learning_rate=learning_rate,
+            max_files=max_files,
+            block_size=block_size,
+            max_docs=max_docs,
+            max_chunks=max_chunks,
+            objective=objective,
+            validation_ratio=validation_ratio,
+            top_k=top_k,
+            io_workers=io_workers,
+            parallel_mode=parallel_mode,
+            cache_dir=cache_dir,
+            wandb_project=wandb_project,
+            wandb_run_name=wandb_run_name,
+        )
+
     if xgb is None:
         raise ImportError("xgboost is required. Install with: pip install xgboost")
 
@@ -497,12 +522,10 @@ def train_xgboost_meta_selector(
     elif wandb_project is not None and not WANDB_AVAILABLE:
         print("Warning: wandb requested but not installed. Skipping W&B logging.")
 
-    cache = ChunkCache(cache_dir=cache_dir)
-    cache_key = f"xgb_{max_files}_{max_size(1024 * 1024)}"
     cache_exists = (cache_dir / f"xgb_cache_{hash(str(corpus_dir)) % 100000}.pkl").exists()
 
     if cache_exists:
-        print(f"Loading cached training data...")
+        print("Loading cached training data...")
         try:
             import pickle
 
@@ -539,7 +562,7 @@ def train_xgboost_meta_selector(
             parallel_mode=parallel_mode,
         )
 
-        print(f"\nSaving to cache...")
+        print("\nSaving to cache...")
         try:
             import pickle
 
@@ -582,7 +605,7 @@ def train_xgboost_meta_selector(
         model_paths[model_name] = model_path
 
         if use_wandb:
-            wandb.log({f"model_trained": model_name, "step": i})
+            wandb.log({"model_trained": model_name, "step": i})
 
     metadata = {
         "num_models": NUM_MODELS,
@@ -609,6 +632,17 @@ def train_xgboost_meta_selector(
     return model_paths
 
 
+def _load_selector_metadata(model_dir: Path) -> dict[str, object]:
+    metadata_files = sorted(model_dir.glob("*_metadata.json"))
+    if not metadata_files:
+        return {}
+
+    try:
+        return json.loads(metadata_files[-1].read_text())
+    except Exception:
+        return {}
+
+
 class XGBoostMetaSelector:
     """XGBoost-based meta-selector for model confidence weighting.
 
@@ -621,8 +655,12 @@ class XGBoostMetaSelector:
             raise ImportError("xgboost is required")
 
         self.models: dict[str, xgb.Booster] = {}
+        self.metadata = _load_selector_metadata(model_dir)
+        self.model_names = list(
+            self.metadata.get("candidate_names") or self.metadata.get("model_names") or MODEL_NAMES
+        )
 
-        for model_name in MODEL_NAMES:
+        for model_name in self.model_names:
             model_path = model_dir / f"xgb_{model_name}.json"
             if model_path.exists():
                 booster = xgb.Booster()
@@ -651,9 +689,9 @@ class XGBoostMetaSelector:
             single = False
 
         dmatrix = xgb.DMatrix(features)
-        predicted_errors = np.zeros((len(features), NUM_MODELS), dtype=np.float32)
+        predicted_errors = np.zeros((len(features), len(self.model_names)), dtype=np.float32)
 
-        for i, model_name in enumerate(MODEL_NAMES):
+        for i, model_name in enumerate(self.model_names):
             if model_name in self.models:
                 predicted_errors[:, i] = self.models[model_name].predict(dmatrix)
 
@@ -680,98 +718,4 @@ class XGBoostMetaSelector:
 
         top_indices = np.argsort(weights)[-k:][::-1]
 
-        return [(MODEL_NAMES[i], float(weights[i])) for i in top_indices]
-
-
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description="Train XGBoost meta-selector")
-    parser.add_argument(
-        "--corpus-dir",
-        type=Path,
-        required=True,
-        help="Path to corpus directory",
-    )
-    parser.add_argument(
-        "--output-dir",
-        type=Path,
-        default=Path("./weights"),
-        help="Output directory for trained models",
-    )
-    parser.add_argument(
-        "--n-estimators",
-        type=int,
-        default=200,
-        help="Number of boosting rounds",
-    )
-    parser.add_argument(
-        "--max-depth",
-        type=int,
-        default=6,
-        help="Maximum tree depth",
-    )
-    parser.add_argument(
-        "--learning-rate",
-        type=float,
-        default=0.1,
-        help="Learning rate",
-    )
-    parser.add_argument(
-        "--sample-rate",
-        type=float,
-        default=0.1,
-        help="Sampling rate for training examples",
-    )
-    parser.add_argument(
-        "--max-files",
-        type=int,
-        default=100,
-        help="Maximum number of corpus files to use",
-    )
-    parser.add_argument(
-        "--io-workers",
-        type=int,
-        default=None,
-        help="Parallel workers for I/O (default: min(64, CPUs))",
-    )
-    parser.add_argument(
-        "--parallel-mode",
-        default="auto",
-        help="auto, thread, or process",
-    )
-    parser.add_argument(
-        "--cache-dir",
-        type=Path,
-        default=Path("./cache"),
-        help="Directory for caching",
-    )
-    parser.add_argument(
-        "--wandb-project",
-        type=str,
-        default=None,
-        help="Weights & Biases project name",
-    )
-    parser.add_argument(
-        "--wandb-run-name",
-        type=str,
-        default=None,
-        help="Weights & Biases run name",
-    )
-
-    args = parser.parse_args()
-
-    train_xgboost_meta_selector(
-        corpus_dir=args.corpus_dir,
-        output_dir=args.output_dir,
-        n_estimators=args.n_estimators,
-        max_depth=args.max_depth,
-        learning_rate=args.learning_rate,
-        sample_rate=args.sample_rate,
-        max_files=args.max_files,
-        io_workers=args.io_workers,
-        parallel_mode=args.parallel_mode,
-        cache_dir=args.cache_dir,
-        wandb_project=args.wandb_project,
-        wandb_run_name=args.wandb_run_name,
-    )
+        return [(self.model_names[i], float(weights[i])) for i in top_indices]

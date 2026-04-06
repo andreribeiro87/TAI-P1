@@ -44,6 +44,12 @@ class DocumentScope(Enum):
     ALL_FILES = "all_files"
 
 
+@dataclass(frozen=True)
+class GroupedDocumentPath:
+    group: str
+    path: Path
+
+
 def corpus_file_is_candidate(path: Path, skip_suffixes: frozenset[str]) -> bool:
     if not path.is_file() or path.name.startswith("."):
         return False
@@ -141,9 +147,7 @@ class CorpusEpochSampler:
     _indexed: bool = field(default=False, repr=False, init=False)
 
     def index(self) -> None:
-        self._paths = discover_document_paths(
-            self.corpus_root, self.scope, self.skip_suffixes
-        )
+        self._paths = discover_document_paths(self.corpus_root, self.scope, self.skip_suffixes)
         if not self._paths:
             raise ValueError(f"No documents under {self.corpus_root}")
 
@@ -223,3 +227,89 @@ class CorpusEpochSampler:
     def by_block_type(self) -> dict[BlockType, list[Path]]:
         self.ensure_indexed()
         return {t: list(v) for t, v in self._by_type.items()}
+
+
+@dataclass
+class BalancedGroupSampler:
+    corpus_root: Path
+    sample_size: int | None = None
+    seed: int | None = None
+    allow_repeats: bool = True
+    skip_suffixes: frozenset[str] = field(default_factory=lambda: _DEFAULT_SKIP_SUFFIXES)
+    _by_group: dict[str, list[Path]] = field(default_factory=dict, repr=False, init=False)
+    _indexed: bool = field(default=False, repr=False, init=False)
+
+    def index(self) -> None:
+        root = self.corpus_root.resolve()
+        if not root.is_dir():
+            raise NotADirectoryError(self.corpus_root)
+
+        by_group: dict[str, list[Path]] = {}
+        for path in sorted(root.rglob("*")):
+            if _should_skip_file(path, self.skip_suffixes):
+                continue
+            rel = path.relative_to(root)
+            group = rel.parts[0] if len(rel.parts) > 1 else "__root__"
+            by_group.setdefault(group, []).append(path)
+
+        self._by_group = {group: paths for group, paths in by_group.items() if paths}
+        if not self._by_group:
+            raise ValueError(f"No documents under {self.corpus_root}")
+        self._indexed = True
+
+    def ensure_indexed(self) -> None:
+        if not self._indexed:
+            self.index()
+
+    def sample_epoch(self, epoch: int) -> list[GroupedDocumentPath]:
+        self.ensure_indexed()
+
+        rng = random.Random()
+        if self.seed is not None:
+            rng.seed(self.seed + epoch * 1_000_003)
+
+        groups = sorted(self._by_group.keys())
+        counts = self._target_counts(groups)
+
+        chosen: list[GroupedDocumentPath] = []
+        for group_idx, group in enumerate(groups):
+            pool = self._by_group[group]
+            count = counts[group_idx]
+            if count == 0:
+                continue
+            if count <= len(pool):
+                picks = rng.sample(pool, count)
+            elif self.allow_repeats:
+                picks = [rng.choice(pool) for _ in range(count)]
+            else:
+                raise ValueError(
+                    f"Requested {count} documents from group {group}, but only {len(pool)} are available"
+                )
+            chosen.extend(GroupedDocumentPath(group=group, path=path) for path in picks)
+
+        rng.shuffle(chosen)
+        return chosen
+
+    def _target_counts(self, groups: list[str]) -> list[int]:
+        num_groups = len(groups)
+        if self.sample_size is None:
+            per_group = min(len(self._by_group[group]) for group in groups)
+            return [per_group] * num_groups
+
+        if self.sample_size < num_groups:
+            raise ValueError(
+                f"sample_size={self.sample_size} is smaller than number of groups {num_groups}"
+            )
+
+        base, remainder = divmod(self.sample_size, num_groups)
+        return [base + (1 if idx < remainder else 0) for idx in range(num_groups)]
+
+    @property
+    def by_group(self) -> dict[str, list[Path]]:
+        self.ensure_indexed()
+        return {group: list(paths) for group, paths in self._by_group.items()}
+
+    @property
+    def group_names(self) -> list[str]:
+        self.ensure_indexed()
+        return sorted(self._by_group.keys())

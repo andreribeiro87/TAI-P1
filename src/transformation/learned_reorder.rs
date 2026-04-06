@@ -1,8 +1,7 @@
 //! Learned Reorder transformation policy.
 //!
-//! This module selects which transforms to apply, in what order, and with what
-//! parameters for each block. It uses a combination of heuristic analysis and
-//! (optionally) a trained MLP classifier.
+//! This module selects transform chains for each block. It uses a combination
+//! of heuristic analysis and an optional trained MLP classifier.
 //!
 //! # Features
 //!
@@ -15,34 +14,40 @@
 //!
 //! # Architecture
 //!
-//! The trained model is a shallow MLP:
+//! The trained model is a gated residual MLP classifier:
 //! - Input: 32-dimensional feature vector
-//! - Hidden: 64 units with ReLU activation
-//! - Output: discrete action sequence
+//! - Hidden: context-gated hidden state
+//! - Residual refinement: one hidden-to-hidden SiLU block
+//! - Output: logits over valid transform chains
 //!
 //! # Rust Inference
 //!
-//! Weights are baked in as `f32` arrays; inference is a pure forward pass
-//! with no heap allocation.
+//! Weights are baked in as `f32` arrays; inference is a small forward pass
+//! over the extracted feature vector.
 
 use std::sync::OnceLock;
 
 use crate::transformation::{
-    Transformation, bpe::BpeTransformation, bwt::BwtM03Transformation, delta::DeltaTransformation,
-    mtf::MtfTransformation, repair::RepairTransformation, rle::RleTransformation,
+    Transformation, bpe::BpeTransformation, bwt::BwtM03Transformation,
+    byte_plane::BytePlaneTransform, color::ColorTransform, delta::DeltaTransformation,
+    mtf::MtfTransformation, predictor::RowPredictorTransformation, repair::RepairTransformation,
+    rle::RleTransformation, stereo::StereoMidSideTransform, wavelet::Wavelet53Transformation,
 };
 
 // ── Trained MLP weights ──────────────────────────────────────────────────────
 
-const REORDER_INPUT_DIM: usize = 32;
-const REORDER_HIDDEN_DIM: usize = 64;
-const REORDER_NUM_ACTIONS: usize = 8;
+pub const REORDER_INPUT_DIM: usize = 32;
 
 struct ReorderMlpWeights {
-    l1w: Vec<f32>, // [64, 32] row-major
-    l1b: Vec<f32>, // [64]
-    l2w: Vec<f32>, // [8, 64] row-major
-    l2b: Vec<f32>, // [8]
+    hidden_dim: usize,
+    input_w: Vec<f32>,
+    input_b: Vec<f32>,
+    gate_w: Vec<f32>,
+    gate_b: Vec<f32>,
+    hidden_w: Vec<f32>,
+    hidden_b: Vec<f32>,
+    output_w: Vec<f32>,
+    output_b: Vec<f32>,
 }
 
 static REORDER_MLP: OnceLock<Option<ReorderMlpWeights>> = OnceLock::new();
@@ -63,12 +68,42 @@ fn init_reorder_mlp() -> Option<ReorderMlpWeights> {
     if !std::path::Path::new(&l1w_path).exists() {
         return None;
     }
-    Some(ReorderMlpWeights {
-        l1w: load_f32_bin(&format!("{base}1_weight.bin")),
-        l1b: load_f32_bin(&format!("{base}1_bias.bin")),
-        l2w: load_f32_bin(&format!("{base}2_weight.bin")),
-        l2b: load_f32_bin(&format!("{base}2_bias.bin")),
-    })
+    let input_w = load_f32_bin(&format!("{base}1_weight.bin"));
+    let input_b = load_f32_bin(&format!("{base}1_bias.bin"));
+    let gate_w = load_f32_bin(&format!("{base}2_weight.bin"));
+    let gate_b = load_f32_bin(&format!("{base}2_bias.bin"));
+    let hidden_w = load_f32_bin(&format!("{base}3_weight.bin"));
+    let hidden_b = load_f32_bin(&format!("{base}3_bias.bin"));
+    let output_w = load_f32_bin(&format!("{base}4_weight.bin"));
+    let output_b = load_f32_bin(&format!("{base}4_bias.bin"));
+
+    let hidden_dim = input_b.len();
+    let weights = ReorderMlpWeights {
+        hidden_dim,
+        input_w,
+        input_b,
+        gate_w,
+        gate_b,
+        hidden_w,
+        hidden_b,
+        output_w,
+        output_b,
+    };
+
+    let num_chains = reorder_chain_recipes().len();
+
+    if weights.input_w.len() != weights.hidden_dim * REORDER_INPUT_DIM
+        || weights.gate_w.len() != weights.hidden_dim * REORDER_INPUT_DIM
+        || weights.gate_b.len() != weights.hidden_dim
+        || weights.hidden_w.len() != weights.hidden_dim * weights.hidden_dim
+        || weights.hidden_b.len() != weights.hidden_dim
+        || weights.output_w.len() != num_chains * weights.hidden_dim
+        || weights.output_b.len() != num_chains
+    {
+        return None;
+    }
+
+    Some(weights)
 }
 
 fn get_reorder_mlp() -> &'static Option<ReorderMlpWeights> {
@@ -245,36 +280,57 @@ fn compute_mlp_features(data: &[u8]) -> [f32; REORDER_INPUT_DIM] {
     feat
 }
 
-/// Run the trained MLP forward pass using matrixmultiply's AVX2-optimized sgemm.
-///
-/// Layer 1: h = ReLU(W1 @ x + b1)   [64 = W1[64,32] @ x[32] + b1[64]]
-/// Layer 2: out = sigmoid(W2 @ h + b2)  [8 = W2[8,64] @ h[64] + b2[8]]
-fn mlp_predict(
-    features: &[f32; REORDER_INPUT_DIM],
-    mlp: &ReorderMlpWeights,
-) -> [f32; REORDER_NUM_ACTIONS] {
-    // Layer 1: h = ReLU(W1 @ features + b1)
-    let mut h = [0.0f32; REORDER_HIDDEN_DIM];
-    for r in 0..REORDER_HIDDEN_DIM {
-        let mut acc = mlp.l1b[r];
-        let row = &mlp.l1w[r * REORDER_INPUT_DIM..(r + 1) * REORDER_INPUT_DIM];
-        for j in 0..REORDER_INPUT_DIM {
-            acc += row[j] * features[j];
+pub fn extract_mlp_features(data: &[u8]) -> [f32; REORDER_INPUT_DIM] {
+    compute_mlp_features(data)
+}
+
+fn silu(x: f32) -> f32 {
+    x / (1.0 + (-x).exp())
+}
+
+fn sigmoid(x: f32) -> f32 {
+    1.0 / (1.0 + (-x).exp())
+}
+
+fn mlp_predict(features: &[f32; REORDER_INPUT_DIM], mlp: &ReorderMlpWeights) -> Vec<f32> {
+    let mut hidden = vec![0.0f32; mlp.hidden_dim];
+    let mut gated = vec![0.0f32; mlp.hidden_dim];
+
+    for row_idx in 0..mlp.hidden_dim {
+        let mut input_acc = mlp.input_b[row_idx];
+        let mut gate_acc = mlp.gate_b[row_idx];
+        let input_row =
+            &mlp.input_w[row_idx * REORDER_INPUT_DIM..(row_idx + 1) * REORDER_INPUT_DIM];
+        let gate_row = &mlp.gate_w[row_idx * REORDER_INPUT_DIM..(row_idx + 1) * REORDER_INPUT_DIM];
+        for col_idx in 0..REORDER_INPUT_DIM {
+            input_acc += input_row[col_idx] * features[col_idx];
+            gate_acc += gate_row[col_idx] * features[col_idx];
         }
-        h[r] = acc.max(0.0); // ReLU
+        hidden[row_idx] = silu(input_acc);
+        gated[row_idx] = hidden[row_idx] * sigmoid(gate_acc);
     }
 
-    // Layer 2: out = sigmoid(W2 @ h + b2)
-    let mut out = [0.0f32; REORDER_NUM_ACTIONS];
-    for r in 0..REORDER_NUM_ACTIONS {
-        let mut acc = mlp.l2b[r];
-        let row = &mlp.l2w[r * REORDER_HIDDEN_DIM..(r + 1) * REORDER_HIDDEN_DIM];
-        for j in 0..REORDER_HIDDEN_DIM {
-            acc += row[j] * h[j];
+    for row_idx in 0..mlp.hidden_dim {
+        let mut residual_acc = mlp.hidden_b[row_idx];
+        let row = &mlp.hidden_w[row_idx * mlp.hidden_dim..(row_idx + 1) * mlp.hidden_dim];
+        for col_idx in 0..mlp.hidden_dim {
+            residual_acc += row[col_idx] * gated[col_idx];
         }
-        out[r] = 1.0 / (1.0 + (-acc).exp()); // Sigmoid
+        gated[row_idx] += silu(residual_acc);
     }
-    out
+
+    let num_chains = mlp.output_b.len();
+    let mut logits = vec![0.0f32; num_chains];
+    for row_idx in 0..num_chains {
+        let mut acc = mlp.output_b[row_idx];
+        let row = &mlp.output_w[row_idx * mlp.hidden_dim..(row_idx + 1) * mlp.hidden_dim];
+        for col_idx in 0..mlp.hidden_dim {
+            acc += row[col_idx] * gated[col_idx];
+        }
+        logits[row_idx] = acc;
+    }
+
+    logits
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -464,6 +520,98 @@ pub enum TransformAction {
     DeltaXor,
     Repair,
     Bpe,
+    ColorYCoCg,
+    RowPredictor,
+    BytePlane,
+    StereoMidSide,
+    Wavelet53,
+}
+
+const CHAIN_IDENTITY: &[TransformAction] = &[];
+const CHAIN_ROW_PREDICTOR: &[TransformAction] = &[TransformAction::RowPredictor];
+const CHAIN_ROW_PREDICTOR_BYTE_PLANE: &[TransformAction] =
+    &[TransformAction::RowPredictor, TransformAction::BytePlane];
+const CHAIN_ROW_PREDICTOR_BWT_MTF: &[TransformAction] = &[
+    TransformAction::RowPredictor,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
+const CHAIN_COLOR: &[TransformAction] = &[TransformAction::ColorYCoCg];
+const CHAIN_COLOR_ROW: &[TransformAction] =
+    &[TransformAction::ColorYCoCg, TransformAction::RowPredictor];
+const CHAIN_COLOR_ROW_BYTE_PLANE: &[TransformAction] = &[
+    TransformAction::ColorYCoCg,
+    TransformAction::RowPredictor,
+    TransformAction::BytePlane,
+];
+const CHAIN_COLOR_ROW_BWT_MTF: &[TransformAction] = &[
+    TransformAction::ColorYCoCg,
+    TransformAction::RowPredictor,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
+const CHAIN_COLOR_ROW_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::ColorYCoCg,
+    TransformAction::RowPredictor,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_BYTE_PLANE: &[TransformAction] = &[TransformAction::BytePlane];
+const CHAIN_WAVELET: &[TransformAction] = &[TransformAction::Wavelet53];
+const CHAIN_WAVELET_BYTE_PLANE: &[TransformAction] =
+    &[TransformAction::Wavelet53, TransformAction::BytePlane];
+const CHAIN_DELTA_FIRST: &[TransformAction] = &[TransformAction::DeltaFirstOrder];
+const CHAIN_DELTA_FIRST_BYTE_PLANE: &[TransformAction] =
+    &[TransformAction::DeltaFirstOrder, TransformAction::BytePlane];
+const CHAIN_DELTA_SECOND: &[TransformAction] = &[TransformAction::DeltaSecondOrder];
+const CHAIN_DELTA_XOR: &[TransformAction] = &[TransformAction::DeltaXor];
+const CHAIN_STEREO: &[TransformAction] = &[TransformAction::StereoMidSide];
+const CHAIN_STEREO_DELTA_FIRST: &[TransformAction] = &[
+    TransformAction::StereoMidSide,
+    TransformAction::DeltaFirstOrder,
+];
+const CHAIN_STEREO_DELTA_FIRST_BYTE_PLANE: &[TransformAction] = &[
+    TransformAction::StereoMidSide,
+    TransformAction::DeltaFirstOrder,
+    TransformAction::BytePlane,
+];
+const CHAIN_STEREO_WAVELET: &[TransformAction] =
+    &[TransformAction::StereoMidSide, TransformAction::Wavelet53];
+const CHAIN_STEREO_WAVELET_BYTE_PLANE: &[TransformAction] = &[
+    TransformAction::StereoMidSide,
+    TransformAction::Wavelet53,
+    TransformAction::BytePlane,
+];
+const CHAIN_REPAIR: &[TransformAction] = &[TransformAction::Repair];
+const CHAIN_BPE: &[TransformAction] = &[TransformAction::Bpe];
+
+fn reorder_chain_recipes() -> &'static [&'static [TransformAction]] {
+    &[
+        CHAIN_IDENTITY,
+        CHAIN_ROW_PREDICTOR,
+        CHAIN_ROW_PREDICTOR_BYTE_PLANE,
+        CHAIN_ROW_PREDICTOR_BWT_MTF,
+        CHAIN_COLOR,
+        CHAIN_COLOR_ROW,
+        CHAIN_COLOR_ROW_BYTE_PLANE,
+        CHAIN_COLOR_ROW_BWT_MTF,
+        CHAIN_COLOR_ROW_BWT_MTF_RLE,
+        CHAIN_BYTE_PLANE,
+        CHAIN_WAVELET,
+        CHAIN_WAVELET_BYTE_PLANE,
+        CHAIN_DELTA_FIRST,
+        CHAIN_DELTA_FIRST_BYTE_PLANE,
+        CHAIN_DELTA_SECOND,
+        CHAIN_DELTA_XOR,
+        CHAIN_STEREO,
+        CHAIN_STEREO_DELTA_FIRST,
+        CHAIN_STEREO_DELTA_FIRST_BYTE_PLANE,
+        CHAIN_STEREO_WAVELET,
+        CHAIN_STEREO_WAVELET_BYTE_PLANE,
+        CHAIN_REPAIR,
+        CHAIN_BPE,
+    ]
 }
 
 #[derive(Debug, Clone)]
@@ -482,6 +630,53 @@ impl TransformPolicy {
         Self::select_heuristic(features)
     }
 
+    fn select_heuristic_from_data(data: &[u8], features: &BlockFeatures) -> Self {
+        let mut actions = Vec::new();
+
+        if ColorTransform::should_apply(data) {
+            actions.push(TransformAction::ColorYCoCg);
+            if RowPredictorTransformation::should_apply(data) {
+                actions.push(TransformAction::RowPredictor);
+            }
+            if BytePlaneTransform::should_apply(data) {
+                actions.push(TransformAction::BytePlane);
+            }
+            return Self { actions };
+        }
+
+        if StereoMidSideTransform::should_apply(data) {
+            actions.push(TransformAction::StereoMidSide);
+            if DeltaTransformation::should_apply_first_order(data) {
+                actions.push(TransformAction::DeltaFirstOrder);
+            }
+            if Wavelet53Transformation::should_apply(data) {
+                actions.push(TransformAction::Wavelet53);
+            }
+            if BytePlaneTransform::should_apply(data) {
+                actions.push(TransformAction::BytePlane);
+            }
+            return Self { actions };
+        }
+
+        if RowPredictorTransformation::should_apply(data) {
+            actions.push(TransformAction::RowPredictor);
+            if BytePlaneTransform::should_apply(data) {
+                actions.push(TransformAction::BytePlane);
+            }
+            return Self { actions };
+        }
+
+        if Wavelet53Transformation::should_apply(data) {
+            actions.push(TransformAction::Wavelet53);
+            if BytePlaneTransform::should_apply(data) {
+                actions.push(TransformAction::BytePlane);
+            }
+            return Self { actions };
+        }
+
+        Self::select_heuristic(features)
+    }
+
     /// Select transforms using the trained MLP from raw block data.
     ///
     /// This is the primary selection method when trained weights are available.
@@ -489,52 +684,21 @@ impl TransformPolicy {
     pub fn select_from_data(data: &[u8], features: &BlockFeatures) -> Self {
         if let Some(mlp) = get_reorder_mlp() {
             let mlp_feats = compute_mlp_features(data);
-            let probs = mlp_predict(&mlp_feats, mlp);
-
-            let mut actions = Vec::new();
-            let selected: Vec<bool> = probs.iter().map(|&p| p > 0.5).collect();
-
-            // BWT must come before MTF and RLE
-            if selected[0] {
-                actions.push(TransformAction::Bwt);
-            }
-            if selected[1] && selected[0] {
-                actions.push(TransformAction::Mtf);
-            }
-            if selected[2] && (selected[0] || selected[1]) {
-                actions.push(TransformAction::Rle);
-            }
-
-            // Delta (independent)
-            if selected[3] {
-                actions.push(TransformAction::DeltaFirstOrder);
-            }
-            if selected[4] {
-                actions.push(TransformAction::DeltaSecondOrder);
-            }
-            if selected[5] {
-                actions.push(TransformAction::DeltaXor);
-            }
-
-            // Repair and BPE (independent)
-            if selected[6] {
-                actions.push(TransformAction::Repair);
-            }
-            if selected[7] {
-                actions.push(TransformAction::Bpe);
-            }
-
-            // Default fallback if nothing selected
-            if actions.is_empty() {
-                if features.text_ratio > 0.5 {
-                    actions.push(TransformAction::Bwt);
-                    actions.push(TransformAction::Mtf);
+            let logits = mlp_predict(&mlp_feats, mlp);
+            let mut best_index = 0usize;
+            let mut best_logit = f32::NEG_INFINITY;
+            for (chain_index, &logit) in logits.iter().enumerate() {
+                if logit > best_logit {
+                    best_logit = logit;
+                    best_index = chain_index;
                 }
             }
 
-            Self { actions }
+            Self {
+                actions: reorder_chain_recipes()[best_index].to_vec(),
+            }
         } else {
-            Self::select_heuristic(features)
+            Self::select_heuristic_from_data(data, features)
         }
     }
 
@@ -615,6 +779,21 @@ impl TransformPolicy {
                 }
                 TransformAction::Bpe => {
                     Box::new(BpeTransformation::new()) as Box<dyn Transformation>
+                }
+                TransformAction::ColorYCoCg => {
+                    Box::new(ColorTransform {}) as Box<dyn Transformation>
+                }
+                TransformAction::RowPredictor => {
+                    Box::new(RowPredictorTransformation {}) as Box<dyn Transformation>
+                }
+                TransformAction::BytePlane => {
+                    Box::new(BytePlaneTransform {}) as Box<dyn Transformation>
+                }
+                TransformAction::StereoMidSide => {
+                    Box::new(StereoMidSideTransform {}) as Box<dyn Transformation>
+                }
+                TransformAction::Wavelet53 => {
+                    Box::new(Wavelet53Transformation {}) as Box<dyn Transformation>
                 }
             })
             .collect()
@@ -697,5 +876,17 @@ mod tests {
 
         let transforms = policy.to_transformations();
         assert_eq!(transforms.len(), 3);
+    }
+
+    #[test]
+    fn test_policy_selection_image_like() {
+        let image_like: Vec<u8> = (0u8..128)
+            .flat_map(|value| [value, value.wrapping_mul(2), 255u8.wrapping_sub(value)])
+            .collect();
+        let actions = select_transformations(&image_like);
+        assert!(
+            actions.contains(&TransformAction::ColorYCoCg)
+                || actions.contains(&TransformAction::RowPredictor)
+        );
     }
 }

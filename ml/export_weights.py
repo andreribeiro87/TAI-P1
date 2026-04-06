@@ -130,7 +130,11 @@ if __name__ == "__main__":
 
     from models import LearnedReorderMLP
 
-    model = LearnedReorderMLP()
+    hidden_dim = int(model_state["layer1.weight"].shape[0])
+    output_key = "output.weight" if "output.weight" in model_state else "layer2.weight"
+    num_classes = int(model_state[output_key].shape[0])
+
+    model = LearnedReorderMLP(hidden_dim=hidden_dim, num_classes=num_classes)
     model.load_state_dict(model_state)
 
     export_mlp_weights(model, args.output_dir, prefix="learned_reorder")

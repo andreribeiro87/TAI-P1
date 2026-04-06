@@ -14,6 +14,11 @@
 //! | [`delta::DeltaTransformation`] | Delta Encoding - differencing for numerical data |
 //! | [`repair::RepairTransformation`] | Re-Pair - grammar-based compression |
 //! | [`bpe::BpeTransformation`] | Byte-Pair Encoding - frequent pattern merging |
+//! | [`color::ColorTransform`] | Reversible YCoCg-R decorrelation for RGB/RGBA-like data |
+//! | [`predictor::RowPredictorTransformation`] | PNG-style row prediction for image-like blocks |
+//! | [`byte_plane::BytePlaneTransform`] | Byte-plane reordering for multi-byte sample streams |
+//! | [`stereo::StereoMidSideTransform`] | Mid/side decorrelation for stereo 16-bit data |
+//! | [`wavelet::Wavelet53Transformation`] | Reversible 5/3 lifting for 16-bit sample streams |
 //!
 //! # Transform Chain
 //!
@@ -31,11 +36,16 @@
 
 pub mod bpe;
 pub mod bwt;
+pub mod byte_plane;
+pub mod color;
 pub mod delta;
 pub mod learned_reorder;
 pub mod mtf;
+pub mod predictor;
 pub mod repair;
 pub mod rle;
+pub mod stereo;
+pub mod wavelet;
 
 use std::{borrow::Cow, io};
 
@@ -114,6 +124,39 @@ pub fn inverse_by_kind(
         }
         TransformationKind::Repair => Ok(repair::RepairTransformation {}.inverse(data, metadata)),
         TransformationKind::Bpe => Ok(bpe::BpeTransformation::new().inverse(data, metadata)),
+        TransformationKind::ColorYCoCg => {
+            if metadata.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "ColorYCoCg transformation metadata must be at least 1 byte",
+                ));
+            }
+            Ok(color::ColorTransform {}.inverse(data, metadata))
+        }
+        TransformationKind::RowPredictor => {
+            if metadata.len() < 4 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "RowPredictor transformation metadata must be at least 4 bytes",
+                ));
+            }
+            Ok(predictor::RowPredictorTransformation {}.inverse(data, metadata))
+        }
+        TransformationKind::BytePlane => {
+            if metadata.is_empty() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "BytePlane transformation metadata must be at least 1 byte",
+                ));
+            }
+            Ok(byte_plane::BytePlaneTransform {}.inverse(data, metadata))
+        }
+        TransformationKind::StereoMidSide => {
+            Ok(stereo::StereoMidSideTransform {}.inverse(data, metadata))
+        }
+        TransformationKind::Wavelet53 => {
+            Ok(wavelet::Wavelet53Transformation {}.inverse(data, metadata))
+        }
     }
 }
 
@@ -153,4 +196,9 @@ define_transformation_kind! {
     DeltaXor = 5,
     Repair = 6,
     Bpe = 7,
+    ColorYCoCg = 8,
+    RowPredictor = 9,
+    BytePlane = 10,
+    StereoMidSide = 11,
+    Wavelet53 = 12,
 }

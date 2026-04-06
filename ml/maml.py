@@ -36,7 +36,6 @@ from torch.optim import Adam
 from tqdm import tqdm
 
 from ml.sampler import (
-    SKIP_TRAINING_ARTIFACT_SUFFIXES,
     corpus_file_is_candidate,
 )
 
@@ -478,7 +477,7 @@ class MAMLCheckpoint:
         print(f"  Total floats: {len(all_weights)}")
 
     @classmethod
-    def load(cls, path: Path) -> "MAMLCheckpoint":
+    def load(cls, path: Path) -> MAMLCheckpoint:
         """Load checkpoint from file."""
         checkpoint = cls()
 
@@ -491,7 +490,7 @@ class MAMLCheckpoint:
             weights_data = np.fromfile(f, dtype=np.float32, count=total_floats)
 
         metadata_path = path.with_suffix(".json")
-        with open(metadata_path, "r") as f:
+        with open(metadata_path) as f:
             metadata = json.load(f)
 
         for i, key in enumerate(metadata["keys"]):
@@ -758,110 +757,3 @@ def train_maml_for_compression(
         wandb.finish()
 
     return checkpoint
-
-
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(description="MAML training for compression models")
-    parser.add_argument(
-        "--corpus-dir",
-        type=Path,
-        required=True,
-        help="Path to corpus directory",
-    )
-    parser.add_argument(
-        "--output-dir",
-        type=Path,
-        default=Path("./weights"),
-        help="Output directory for checkpoint",
-    )
-    parser.add_argument(
-        "--inner-lr",
-        type=float,
-        default=1e-3,
-        help="Inner loop learning rate",
-    )
-    parser.add_argument(
-        "--outer-lr",
-        type=float,
-        default=1e-4,
-        help="Outer loop learning rate",
-    )
-    parser.add_argument(
-        "--inner-steps",
-        type=int,
-        default=5,
-        help="Number of inner loop steps",
-    )
-    parser.add_argument(
-        "--meta-batch-size",
-        type=int,
-        default=4,
-        help="Meta batch size",
-    )
-    parser.add_argument(
-        "--num-epochs",
-        type=int,
-        default=100,
-        help="Number of meta-training epochs",
-    )
-    parser.add_argument(
-        "--io-workers",
-        type=int,
-        default=None,
-        help="Parallel workers for I/O (default: min(64, CPUs))",
-    )
-    parser.add_argument(
-        "--parallel-mode",
-        default="auto",
-        help="auto, thread, or process",
-    )
-    parser.add_argument(
-        "--log-interval",
-        type=int,
-        default=10,
-        help="Log every N epochs",
-    )
-    parser.add_argument(
-        "--wandb-project",
-        type=str,
-        default=None,
-        help="Weights & Biases project name",
-    )
-    parser.add_argument(
-        "--wandb-run-name",
-        type=str,
-        default=None,
-        help="Weights & Biases run name",
-    )
-
-    args = parser.parse_args()
-
-    from ml.models import GatedMLPMixer, NeuralAPM, RWKVTiny
-
-    models = {
-        "gated_mixer": GatedMLPMixer(num_models=14, hidden_dim=64),
-        "neural_apm": NeuralAPM(input_dim=8, hidden_dim=16),
-        "rwkv": RWKVTiny(vocab_size=256, d_model=128, num_layers=2),
-    }
-
-    config = MAMLConfig(
-        inner_lr=args.inner_lr,
-        outer_lr=args.outer_lr,
-        inner_steps=args.inner_steps,
-        meta_batch_size=args.meta_batch_size,
-        num_epochs=args.num_epochs,
-    )
-
-    train_maml_for_compression(
-        models=models,
-        corpus_dir=args.corpus_dir,
-        output_dir=args.output_dir,
-        maml_config=config,
-        io_workers=args.io_workers,
-        parallel_mode=args.parallel_mode,
-        wandb_project=args.wandb_project,
-        wandb_run_name=args.wandb_run_name,
-        log_interval=args.log_interval,
-    )

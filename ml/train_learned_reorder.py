@@ -19,9 +19,8 @@ import sys
 import time
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-from itertools import combinations
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
 import torch
@@ -31,15 +30,17 @@ from torch.utils.data import DataLoader, Dataset, TensorDataset
 from tqdm import tqdm
 
 from ml.chunk_cache import ChunkCache
-from ml.features import extract_features, features_to_vector
-from ml.losses import get_loss
+from ml.features import extract_reorder_feature_vector
 from ml.models import LearnedReorderMLP
 from ml.sampler import (
     SKIP_TRAINING_ARTIFACT_SUFFIXES,
-    CorpusEpochSampler,
-    DocumentScope,
+    BalancedGroupSampler,
+    GroupedDocumentPath,
     corpus_file_is_candidate,
 )
+
+if TYPE_CHECKING:
+    from tai_p1_py import ModelEvaluationResult, PyModelKind, PyTransformKind
 
 try:
     import wandb
@@ -66,9 +67,47 @@ TRANSFORM_ACTIONS = {
     "delta_xor": 5,
     "repair": 6,
     "bpe": 7,
+    "color_ycocg": 8,
+    "row_predictor": 9,
+    "byte_plane": 10,
+    "stereo_mid_side": 11,
+    "wavelet53": 12,
 }
 
 ACTION_NAMES = list(TRANSFORM_ACTIONS.keys())
+
+EMPIRICAL_REFERENCE_MODELS = (
+    "Order0Adaptive",
+    "Order1",
+    "FenwickOrder1",
+    "PpmLite",
+)
+
+IMAGE_CHAIN_RECIPES: list[tuple[str, ...]] = [
+    (),
+    ("row_predictor",),
+    ("row_predictor", "byte_plane"),
+    ("row_predictor", "bwt", "mtf"),
+    ("color_ycocg",),
+    ("color_ycocg", "row_predictor"),
+    ("color_ycocg", "row_predictor", "byte_plane"),
+    ("color_ycocg", "row_predictor", "bwt", "mtf"),
+    ("color_ycocg", "row_predictor", "bwt", "mtf", "rle"),
+    ("byte_plane",),
+    ("wavelet53",),
+    ("wavelet53", "byte_plane"),
+    ("delta_first_order",),
+    ("delta_first_order", "byte_plane"),
+    ("delta_second_order",),
+    ("delta_xor",),
+    ("stereo_mid_side",),
+    ("stereo_mid_side", "delta_first_order"),
+    ("stereo_mid_side", "delta_first_order", "byte_plane"),
+    ("stereo_mid_side", "wavelet53"),
+    ("stereo_mid_side", "wavelet53", "byte_plane"),
+    ("repair",),
+    ("bpe",),
+]
 
 DEPENDENCY_ORDER = {
     "mtf": ["bwt"],
@@ -86,41 +125,28 @@ def _is_valid_chain(actions: list[int]) -> bool:
     return True
 
 
-def _generate_valid_chains(max_length: int = 4) -> list[tuple[int, ...]]:
-    all_actions = list(range(len(TRANSFORM_ACTIONS)))
-    valid_chains: list[tuple[int, ...]] = [()]
+VALID_CHAINS = [
+    tuple(TRANSFORM_ACTIONS[name] for name in recipe)
+    for recipe in IMAGE_CHAIN_RECIPES
+    if _is_valid_chain([TRANSFORM_ACTIONS[name] for name in recipe])
+]
 
-    for length in range(1, max_length + 1):
-        for combo in combinations(all_actions, length):
-            if _is_valid_chain(list(combo)):
-                valid_chains.append(combo)
-
-    return valid_chains
-
-
-VALID_CHAINS = _generate_valid_chains(max_length=6)
+CHAIN_NAMES = ["identity" if not recipe else " -> ".join(recipe) for recipe in IMAGE_CHAIN_RECIPES]
 
 
 def generate_model_name(
-    loss: str,
     hidden_dim: int,
     learning_rate: float,
     epoch_sample_ratio: float,
-    loss_gamma: float,
-    loss_alpha: float,
-    loss_clip: float,
-    use_empirical: bool,
 ) -> str:
     parts = [
         "reorder",
-        f"loss-{loss}",
+        "domain-images",
+        "arch-gated_residual",
         f"hdim-{hidden_dim}",
         f"lr-{learning_rate:g}".replace(".", "p"),
         f"esr-{epoch_sample_ratio}".replace(".", "p"),
-        f"gamma-{loss_gamma}".replace(".", "p"),
-        f"alpha-{loss_alpha}".replace(".", "p"),
-        f"clip-{loss_clip}".replace(".", "p"),
-        "empirical" if use_empirical else "heuristic",
+        "chaincls",
     ]
     return "_".join(parts)
 
@@ -136,27 +162,66 @@ def compute_entropy(data: bytes) -> float:
     return tai_p1_py.compute_entropy(data)
 
 
-def evaluate_transform_chain(data: bytes, actions: tuple[int, ...]) -> float:
-    if not actions:
-        return compute_entropy(data)
-
-    if not RUST_BINDINGS_AVAILABLE:
-        raise RuntimeError("Rust bindings not available")
-
-    kind_map = {
-        0: tai_p1_py.PyTransformKind.BwtM03,
-        1: tai_p1_py.PyTransformKind.Mtf,
-        2: tai_p1_py.PyTransformKind.Rle,
-        3: tai_p1_py.PyTransformKind.DeltaFirstOrder,
-        4: tai_p1_py.PyTransformKind.DeltaSecondOrder,
-        5: tai_p1_py.PyTransformKind.DeltaXor,
-        6: tai_p1_py.PyTransformKind.Repair,
-        7: tai_p1_py.PyTransformKind.Bpe,
+def _transform_kind_map() -> dict[int, "PyTransformKind"]:
+    return {
+        TRANSFORM_ACTIONS["bwt"]: cast("PyTransformKind", tai_p1_py.PyTransformKind.BwtM03),
+        TRANSFORM_ACTIONS["mtf"]: cast("PyTransformKind", tai_p1_py.PyTransformKind.Mtf),
+        TRANSFORM_ACTIONS["rle"]: cast("PyTransformKind", tai_p1_py.PyTransformKind.Rle),
+        TRANSFORM_ACTIONS["delta_first_order"]: cast(
+            "PyTransformKind", tai_p1_py.PyTransformKind.DeltaFirstOrder
+        ),
+        TRANSFORM_ACTIONS["delta_second_order"]: cast(
+            "PyTransformKind", tai_p1_py.PyTransformKind.DeltaSecondOrder
+        ),
+        TRANSFORM_ACTIONS["delta_xor"]: cast("PyTransformKind", tai_p1_py.PyTransformKind.DeltaXor),
+        TRANSFORM_ACTIONS["repair"]: cast("PyTransformKind", tai_p1_py.PyTransformKind.Repair),
+        TRANSFORM_ACTIONS["bpe"]: cast("PyTransformKind", tai_p1_py.PyTransformKind.Bpe),
+        TRANSFORM_ACTIONS["color_ycocg"]: cast(
+            "PyTransformKind", tai_p1_py.PyTransformKind.ColorYCoCg
+        ),
+        TRANSFORM_ACTIONS["row_predictor"]: cast(
+            "PyTransformKind", tai_p1_py.PyTransformKind.RowPredictor
+        ),
+        TRANSFORM_ACTIONS["byte_plane"]: cast(
+            "PyTransformKind", tai_p1_py.PyTransformKind.BytePlane
+        ),
+        TRANSFORM_ACTIONS["stereo_mid_side"]: cast(
+            "PyTransformKind", tai_p1_py.PyTransformKind.StereoMidSide
+        ),
+        TRANSFORM_ACTIONS["wavelet53"]: cast(
+            "PyTransformKind", tai_p1_py.PyTransformKind.Wavelet53
+        ),
     }
 
+
+def _reference_model_kinds() -> list["PyModelKind"]:
+    return [
+        cast("PyModelKind", getattr(tai_p1_py.PyModelKind, name))
+        for name in EMPIRICAL_REFERENCE_MODELS
+    ]
+
+
+def _chain_cost(results: list["ModelEvaluationResult"]) -> float:
+    valid_scores = [
+        float(result.bits_per_byte)
+        for result in results
+        if result.lossless and result.error is None
+    ]
+    if not valid_scores:
+        return float("inf")
+    return min(valid_scores)
+
+
+def evaluate_transform_chain(data: bytes, actions: tuple[int, ...]) -> float:
+    if not RUST_BINDINGS_AVAILABLE:
+        if not actions:
+            return compute_entropy(data)
+        raise RuntimeError("Rust bindings not available")
+
+    kind_map = _transform_kind_map()
     kinds = [kind_map[a] for a in actions]
-    result = tai_p1_py.apply_transforms(data, kinds)
-    return compute_entropy(bytes(result.data))
+    results = tai_p1_py.evaluate_models(data, _reference_model_kinds(), kinds, True)
+    return _chain_cost(results)
 
 
 def optimal_transforms_for_block_empirical(data: bytes) -> list[int]:
@@ -164,12 +229,9 @@ def optimal_transforms_for_block_empirical(data: bytes) -> list[int]:
         raise RuntimeError("Rust bindings not available. Install tai_p1_py first.")
 
     best_actions: list[int] = []
-    best_score = compute_entropy(data)
+    best_score = evaluate_transform_chain(data, ())
 
     for chain in VALID_CHAINS:
-        if not chain:
-            continue
-
         try:
             score = evaluate_transform_chain(data, chain)
             if score < best_score:
@@ -181,11 +243,46 @@ def optimal_transforms_for_block_empirical(data: bytes) -> list[int]:
     return best_actions
 
 
+def optimal_chain_index_for_block_empirical(data: bytes) -> int:
+    if not RUST_BINDINGS_AVAILABLE:
+        raise RuntimeError("Rust bindings not available. Install tai_p1_py first.")
+
+    best_index = 0
+    best_score = evaluate_transform_chain(data, VALID_CHAINS[0])
+
+    for chain_index, chain in enumerate(VALID_CHAINS[1:], start=1):
+        try:
+            score = evaluate_transform_chain(data, chain)
+            if score < best_score:
+                best_score = score
+                best_index = chain_index
+        except Exception:
+            continue
+
+    return best_index
+
+
 def heuristic_transforms_for_block(data: bytes) -> list[int]:
-    from ml.features import BlockType
+    from ml.features import BlockType, extract_features
 
     features = extract_features(data)
     actions = []
+
+    if features["block_type"] == BlockType.BINARY and features["text_ratio"] < 0.15:
+        if len(data) % 3 == 0 and features["entropy"] < 7.6:
+            actions.append(TRANSFORM_ACTIONS["color_ycocg"])
+            actions.append(TRANSFORM_ACTIONS["row_predictor"])
+            if len(data) % 2 == 0:
+                actions.append(TRANSFORM_ACTIONS["byte_plane"])
+            return actions
+
+        if len(data) % 4 == 0 and features["entropy"] < 7.4:
+            actions.append(TRANSFORM_ACTIONS["stereo_mid_side"])
+            if features["run_density"] > 0.2:
+                actions.append(TRANSFORM_ACTIONS["delta_first_order"])
+            if len(data) % 2 == 0:
+                actions.append(TRANSFORM_ACTIONS["byte_plane"])
+            return actions
 
     if features["block_type"] == BlockType.TEXT:
         actions.append(TRANSFORM_ACTIONS["bwt"])
@@ -270,45 +367,34 @@ def _default_parallel_workers(num_tasks: int) -> int:
     return max(1, min(64, c, max(1, num_tasks)))
 
 
-def _policy_dataset_chunk_task(
-    pair: tuple[bytes, bool],
-) -> tuple[np.ndarray, np.ndarray]:
-    chunk, do_empirical = pair
-    vec = np.asarray(features_to_vector(extract_features(chunk)), dtype=np.float32)
-    if do_empirical:
-        actions = optimal_transforms_for_block_empirical(chunk)
-    else:
-        actions = heuristic_transforms_for_block(chunk)
-    label = np.zeros(len(TRANSFORM_ACTIONS), dtype=np.float32)
-    for a in actions:
-        label[a] = 1.0
-    return vec, label
+def _policy_dataset_chunk_task(chunk: bytes) -> tuple[np.ndarray, np.int64]:
+    vec = np.asarray(extract_reorder_feature_vector(chunk), dtype=np.float32)
+    chain_index = optimal_chain_index_for_block_empirical(chunk)
+    return vec, np.int64(chain_index)
 
 
 def _parallel_map_policy_rows(
     data_chunks: list[bytes],
-    do_empirical: bool,
     num_workers: int,
     parallel_mode: str,
     desc: str = "Computing labels",
 ) -> tuple[np.ndarray, np.ndarray]:
-    pairs = [(c, do_empirical) for c in data_chunks]
-    if len(pairs) == 0:
-        return np.zeros((0, 32), dtype=np.float32), np.zeros((0, 8), dtype=np.float32)
-    nw = max(1, min(num_workers, len(pairs)))
+    if len(data_chunks) == 0:
+        return np.zeros((0, 32), dtype=np.float32), np.zeros((0,), dtype=np.int64)
+    nw = max(1, min(num_workers, len(data_chunks)))
     if nw <= 1:
         rows = []
-        for p in tqdm(pairs, desc=desc, unit="chunk"):
-            rows.append(_policy_dataset_chunk_task(p))
+        for chunk in tqdm(data_chunks, desc=desc, unit="chunk"):
+            rows.append(_policy_dataset_chunk_task(chunk))
     else:
-        chunksize = max(1, len(pairs) // (nw * 8))
+        chunksize = max(1, len(data_chunks) // (nw * 8))
         backend = _effective_dataset_parallel_mode(parallel_mode)
         if backend == "thread":
             with ThreadPoolExecutor(max_workers=nw) as ex:
                 rows = list(
                     tqdm(
-                        ex.map(_policy_dataset_chunk_task, pairs, chunksize=chunksize),
-                        total=len(pairs),
+                        ex.map(_policy_dataset_chunk_task, data_chunks, chunksize=chunksize),
+                        total=len(data_chunks),
                         desc=desc,
                         unit="chunk",
                     )
@@ -317,14 +403,14 @@ def _parallel_map_policy_rows(
             with ProcessPoolExecutor(max_workers=nw) as ex:
                 rows = list(
                     tqdm(
-                        ex.map(_policy_dataset_chunk_task, pairs, chunksize=chunksize),
-                        total=len(pairs),
+                        ex.map(_policy_dataset_chunk_task, data_chunks, chunksize=chunksize),
+                        total=len(data_chunks),
                         desc=desc,
                         unit="chunk",
                     )
                 )
     feats = np.stack([r[0] for r in rows], axis=0)
-    labs = np.stack([r[1] for r in rows], axis=0)
+    labs = np.asarray([r[1] for r in rows], dtype=np.int64)
     return feats, labs
 
 
@@ -332,30 +418,72 @@ class TransformPolicyDataset(Dataset):
     def __init__(
         self,
         data_chunks: list[bytes],
-        use_empirical: bool = True,
         num_workers: int | None = None,
         parallel_mode: str = "auto",
         desc: str = "Building dataset",
     ):
-        do_empirical = bool(use_empirical and RUST_BINDINGS_AVAILABLE)
         nw = num_workers if num_workers is not None else _default_parallel_workers(len(data_chunks))
         print(
             f"  Building policy dataset: {len(data_chunks)} chunks, "
             f"workers={max(1, min(nw, len(data_chunks)))}, "
             f"backend={_effective_dataset_parallel_mode(parallel_mode)}, "
-            f"empirical_labels={do_empirical}"
+            "empirical_labels=True"
         )
-        feats, labs = _parallel_map_policy_rows(
-            data_chunks, do_empirical, nw, parallel_mode, desc=desc
-        )
+        feats, labs = _parallel_map_policy_rows(data_chunks, nw, parallel_mode, desc=desc)
         self.features = torch.tensor(feats, dtype=torch.float32)
-        self.labels = torch.tensor(labs, dtype=torch.float32)
+        self.labels = torch.tensor(labs, dtype=torch.long)
 
     def __len__(self) -> int:
         return len(self.features)
 
     def __getitem__(self, idx: int) -> tuple[torch.Tensor, torch.Tensor]:  # ty:ignore[invalid-method-override]
         return self.features[idx], self.labels[idx]
+
+
+def resolve_image_corpus_dir(corpus_dir: Path) -> Path:
+    image_root = corpus_dir / "images"
+    return image_root if image_root.is_dir() else corpus_dir
+
+
+def load_grouped_chunks_from_paths(
+    document_paths: list[GroupedDocumentPath],
+    block_size: int = 4096,
+    io_workers: int | None = None,
+    desc: str = "Loading files",
+) -> tuple[list[bytes], np.ndarray, list[str]]:
+    if not document_paths:
+        return [], np.zeros((0,), dtype=np.int32), []
+
+    group_names = sorted({doc.group for doc in document_paths})
+    group_to_index = {name: idx for idx, name in enumerate(group_names)}
+    files = [(doc.path, group_to_index[doc.group]) for doc in document_paths]
+
+    if io_workers is not None:
+        iw = max(1, min(io_workers, len(files)))
+    else:
+        iw = max(1, min(8, len(files), os.cpu_count() or 4))
+
+    def read_one(item: tuple[Path, int]) -> tuple[list[bytes], list[int]]:
+        path, group_index = item
+        chunks = _file_to_chunks(path, block_size)
+        return chunks, [group_index] * len(chunks)
+
+    chunks: list[bytes] = []
+    group_ids: list[int] = []
+    if iw <= 1:
+        for item in tqdm(files, desc=desc, unit="file"):
+            file_chunks, file_group_ids = read_one(item)
+            chunks.extend(file_chunks)
+            group_ids.extend(file_group_ids)
+    else:
+        with ThreadPoolExecutor(max_workers=iw) as ex:
+            for file_chunks, file_group_ids in tqdm(
+                ex.map(read_one, files), total=len(files), desc=desc, unit="file"
+            ):
+                chunks.extend(file_chunks)
+                group_ids.extend(file_group_ids)
+
+    return chunks, np.asarray(group_ids, dtype=np.int32), group_names
 
 
 def _iter_candidate_files_under_document(
@@ -457,26 +585,64 @@ def load_corpus_files(
 def split_train_val(
     features: np.ndarray,
     labels: np.ndarray,
+    group_ids: np.ndarray,
     val_ratio: float = 0.1,
     seed: int = 42,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Split data into train/validation sets."""
-    n = len(features)
-    n_val = int(n * val_ratio)
-    n_train = n - n_val
-
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Split data into train/validation sets while preserving source coverage."""
     rng = np.random.RandomState(seed)
-    indices = rng.permutation(n)
+    train_parts: list[np.ndarray] = []
+    val_parts: list[np.ndarray] = []
 
-    train_idx = indices[:n_train]
-    val_idx = indices[n_train:]
+    for group_id in np.unique(group_ids):
+        indices = np.flatnonzero(group_ids == group_id)
+        shuffled = rng.permutation(indices)
+        if len(shuffled) <= 1 or val_ratio <= 0.0:
+            train_parts.append(shuffled)
+            continue
+        n_val = int(round(len(shuffled) * val_ratio))
+        n_val = max(1, min(len(shuffled) - 1, n_val))
+        val_parts.append(shuffled[:n_val])
+        train_parts.append(shuffled[n_val:])
+
+    train_idx = np.concatenate(train_parts) if train_parts else np.zeros((0,), dtype=np.int64)
+    val_idx = np.concatenate(val_parts) if val_parts else np.zeros((0,), dtype=np.int64)
+    rng.shuffle(train_idx)
+    rng.shuffle(val_idx)
 
     return (
         features[train_idx],
         labels[train_idx],
+        group_ids[train_idx],
         features[val_idx],
         labels[val_idx],
+        group_ids[val_idx],
     )
+
+
+def sample_balanced_indices(
+    group_ids: np.ndarray,
+    sample_size: int,
+    rng: np.random.RandomState,
+) -> np.ndarray:
+    unique_groups = np.unique(group_ids)
+    if sample_size < len(unique_groups):
+        raise ValueError(
+            f"sample_size={sample_size} is smaller than number of groups {len(unique_groups)}"
+        )
+
+    base, remainder = divmod(sample_size, len(unique_groups))
+    sampled_parts: list[np.ndarray] = []
+    for group_offset, group_id in enumerate(unique_groups):
+        group_pool = np.flatnonzero(group_ids == group_id)
+        group_count = base + (1 if group_offset < remainder else 0)
+        replace = group_count > len(group_pool)
+        picked = rng.choice(group_pool, size=group_count, replace=replace)
+        sampled_parts.append(np.asarray(picked, dtype=np.int64))
+
+    sampled_idx = np.concatenate(sampled_parts)
+    rng.shuffle(sampled_idx)
+    return sampled_idx
 
 
 def evaluate_model_on_data(
@@ -507,9 +673,8 @@ def evaluate_model_on_data(
             loss = criterion(outputs, batch_labels)
             total_loss += loss.item() * (end - start)
 
-            # Binary accuracy (threshold 0.5)
-            preds = (outputs > 0.5).float()
-            correct = ((preds == batch_labels).all(dim=1)).sum().item()
+            preds = outputs.argmax(dim=1)
+            correct = (preds == batch_labels).sum().item()
             total_correct += correct
             total_samples += end - start
 
@@ -529,14 +694,8 @@ def train(
     epochs: int = 100,
     batch_size: int = 64,
     learning_rate: float = 1e-3,
-    hidden_dim: int = 64,
-    use_empirical: bool = True,
-    max_files: int = 100,
-    use_corpus_epoch_sampler: bool = True,
-    min_per_type: int = 2,
-    epoch_sample_size: int | None = None,
+    hidden_dim: int = 96,
     sampler_seed: int | None = None,
-    document_scope: DocumentScope = DocumentScope.TOP_LEVEL,
     device: str = "auto",
     dataset_workers: int | None = None,
     dataset_parallel: str = "auto",
@@ -549,14 +708,11 @@ def train(
     max_docs: int | None = None,
     max_chunks: int | None = None,
     epoch_sample_ratio: float = 0.7,
-    loss: str = "focal",
-    loss_gamma: float = 2.0,
-    loss_alpha: float = 0.25,
-    loss_clip: float = 0.05,
+    label_smoothing: float = 0.05,
     patience: int = 0,
     min_delta: float = 1e-4,
 ) -> None:
-    """Train the transform policy MLP with caching and logging.
+    """Train the image transform policy MLP with empirical chain labels.
 
     Args:
         corpus_dir: Directory containing training corpus
@@ -565,13 +721,7 @@ def train(
         batch_size: Training batch size
         learning_rate: Learning rate for optimizer
         hidden_dim: Hidden layer dimension
-        use_empirical: Use empirical transform evaluation (requires Rust bindings)
-        max_files: Max files when not using epoch sampler
-        use_corpus_epoch_sampler: Use per-epoch corpus sampling
-        min_per_type: Minimum documents per BlockType each epoch
-        epoch_sample_size: Max documents per epoch after min-per-type
         sampler_seed: RNG seed for sampling
-        document_scope: Document discovery scope
         device: PyTorch device (auto/cuda/mps/cpu)
         dataset_workers: Workers for chunk labeling
         dataset_parallel: Parallel backend (auto/thread/process)
@@ -584,16 +734,13 @@ def train(
         max_docs: Maximum number of documents to use (None = all). Applied after sampling.
         max_chunks: Maximum number of chunks to use for training (None = all). Applied after loading.
         epoch_sample_ratio: Fraction of cached training data to sample each epoch (0-1). Default 0.7.
-        loss: Loss function to use. Options: 'bce', 'focal', 'asl', 'weighted_bce', 'dr', 'soft_focal'. Default 'focal'.
-        loss_gamma: Gamma parameter for Focal/ASL losses (focusing strength). Default 2.0.
-        loss_alpha: Alpha parameter for Focal loss (positive/negative balance). Default 0.25.
-        loss_clip: Clip threshold for ASL negative samples. Default 0.05.
+        label_smoothing: Label smoothing for cross-entropy training.
         patience: Early stopping patience in steps (0 = disabled). Default 0.
         min_delta: Minimum EMA improvement for early stopping. Default 1e-4.
     """
     output_dir = output_dir / "reorder"
     output_dir.mkdir(parents=True, exist_ok=True)
-    if use_empirical and not RUST_BINDINGS_AVAILABLE:
+    if not RUST_BINDINGS_AVAILABLE:
         print("Error: Empirical training requires tai_p1_py. Install it first:")
         print("  cd tai-p1-py && PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 maturin develop --release")
         return
@@ -610,15 +757,13 @@ def train(
         f"Python GIL: {gil_note} (dataset parallel default: {_effective_dataset_parallel_mode(dataset_parallel)})"
     )
 
+    effective_corpus_dir = resolve_image_corpus_dir(corpus_dir)
+    print(f"Training corpus root: {effective_corpus_dir}")
+
     model_base_name = generate_model_name(
-        loss,
         hidden_dim,
         learning_rate,
         epoch_sample_ratio,
-        loss_gamma,
-        loss_alpha,
-        loss_clip,
-        use_empirical,
     )
 
     # Initialize W&B if requested
@@ -632,9 +777,9 @@ def train(
                 "batch_size": batch_size,
                 "learning_rate": learning_rate,
                 "hidden_dim": hidden_dim,
-                "use_empirical": use_empirical,
-                "corpus_dir": str(corpus_dir),
+                "corpus_dir": str(effective_corpus_dir),
                 "val_ratio": val_ratio,
+                "label_smoothing": label_smoothing,
             },
         )
     elif wandb_project is not None and not WANDB_AVAILABLE:
@@ -642,59 +787,69 @@ def train(
 
     # Initialize cache
     cache = ChunkCache(cache_dir=cache_dir)
-    cache_exists = cache.exists(corpus_dir, 4096, use_empirical, SKIP_TRAINING_ARTIFACT_SUFFIXES)
+    cache_exists = cache.exists(effective_corpus_dir, 4096, True, SKIP_TRAINING_ARTIFACT_SUFFIXES)
 
     train_features: np.ndarray | None = None
     train_labels: np.ndarray | None = None
     val_features: np.ndarray | None = None
     val_labels: np.ndarray | None = None
+    train_group_ids: np.ndarray | None = None
+    val_group_ids: np.ndarray | None = None
 
-    epoch_sampler: CorpusEpochSampler | None = None
-    trained_with_epoch_sampler = False
-
-    if use_corpus_epoch_sampler:
-        try:
-            epoch_sampler = CorpusEpochSampler(
-                corpus_root=corpus_dir,
-                min_per_type=min_per_type,
-                sample_size=epoch_sample_size,
-                seed=sampler_seed,
-                scope=document_scope,
-                skip_suffixes=SKIP_TRAINING_ARTIFACT_SUFFIXES,
-            )
-            print("Indexing corpus for epoch sampling...")
-            epoch_sampler.index()
-            trained_with_epoch_sampler = True
-            print(
-                f"CorpusEpochSampler: {len(epoch_sampler.document_paths)} documents, "
-                f"min_per_type={min_per_type}, scope={document_scope.value}"
-            )
-        except ValueError as err:
-            print(f"Warning: CorpusEpochSampler not used ({err})")
-            print(f"Falling back to flat scan (max {max_files} files).")
-            epoch_sampler = None
+    image_sampler = BalancedGroupSampler(
+        corpus_root=effective_corpus_dir,
+        sample_size=max_docs,
+        seed=sampler_seed,
+        allow_repeats=True,
+        skip_suffixes=SKIP_TRAINING_ARTIFACT_SUFFIXES,
+    )
+    print("Indexing image corpus by source...")
+    image_sampler.index()
+    print(
+        f"BalancedGroupSampler: {sum(len(paths) for paths in image_sampler.by_group.values())} files across "
+        f"{len(image_sampler.group_names)} sources"
+    )
+    for group_name in image_sampler.group_names:
+        print(f"  - {group_name}: {len(image_sampler.by_group[group_name])} files")
 
     # Try to load from cache first
     if cache_exists:
-        print(f"\nLoading cached dataset...")
-        loaded = cache.load(corpus_dir, 4096, use_empirical, SKIP_TRAINING_ARTIFACT_SUFFIXES)
+        print("\nLoading cached dataset...")
+        loaded = cache.load(effective_corpus_dir, 4096, True, SKIP_TRAINING_ARTIFACT_SUFFIXES)
         if loaded:
-            chunks, all_features, all_labels = cache.get_data()
+            chunks, all_features, all_labels, all_group_ids = cache.get_data()
             print(f"  Loaded {len(chunks)} chunks from cache")
 
-            # Apply max_chunks limit if specified (for cache, we subsample the loaded data)
-            if max_chunks is not None and len(chunks) > max_chunks:
-                print(f"  Limiting to {max_chunks} chunks (from {len(chunks)})")
-                indices = np.random.RandomState(42).permutation(len(chunks))[:max_chunks]
-                chunks = [chunks[i] for i in indices]
-                all_features = all_features[indices]
-                all_labels = all_labels[indices]
+            if all_group_ids is None:
+                print("  Cache missing source groups, regenerating...")
+            else:
+                # Apply max_chunks limit if specified (for cache, use balanced sampling by source)
+                if max_chunks is not None and len(chunks) > max_chunks:
+                    print(f"  Limiting to {max_chunks} chunks (from {len(chunks)})")
+                    indices = sample_balanced_indices(
+                        all_group_ids,
+                        max_chunks,
+                        np.random.RandomState(42),
+                    )
+                    chunks = [chunks[i] for i in indices]
+                    all_features = all_features[indices]
+                    all_labels = all_labels[indices]
+                    all_group_ids = all_group_ids[indices]
 
-            # Split into train/val
-            train_features, train_labels, val_features, val_labels = split_train_val(
-                all_features, all_labels, val_ratio=val_ratio
-            )
-            print(f"  Train: {len(train_features)}, Val: {len(val_features)}")
+                (
+                    train_features,
+                    train_labels,
+                    train_group_ids,
+                    val_features,
+                    val_labels,
+                    val_group_ids,
+                ) = split_train_val(
+                    all_features,
+                    all_labels,
+                    all_group_ids,
+                    val_ratio=val_ratio,
+                )
+                print(f"  Train: {len(train_features)}, Val: {len(val_features)}")
 
     # Build dataset from scratch if not cached
     if train_features is None:
@@ -702,25 +857,13 @@ def train(
         print("BUILDING DATASET (this will be cached for future epochs)")
         print(f"{'=' * 70}")
 
-        if epoch_sampler is not None:
-            # Sample first epoch to build cache
-            paths = epoch_sampler.sample_epoch(0)
-            # Apply max_docs limit if specified
-            if max_docs is not None and len(paths) > max_docs:
-                paths = paths[:max_docs]
-                print(f"\nSampling epoch 0: {len(paths)} documents (limited to {max_docs})")
-            else:
-                print(f"\nSampling epoch 0: {len(paths)} documents")
-            chunks = load_chunks_from_paths(
-                paths, io_workers=io_workers, desc="Loading chunks (epoch 0)"
-            )
-        else:
-            print(f"Loading corpus from {corpus_dir} (flat scan)...")
-            # For flat scan, max_docs controls how many files to process
-            effective_max_files = max_docs if max_docs is not None else max_files
-            chunks = load_corpus_files(
-                corpus_dir, max_files=effective_max_files, io_workers=io_workers
-            )
+        documents = image_sampler.sample_epoch(0)
+        print(f"\nSampling image epoch 0: {len(documents)} documents")
+        chunks, all_group_ids, group_names = load_grouped_chunks_from_paths(
+            documents,
+            io_workers=io_workers,
+            desc="Loading image chunks (epoch 0)",
+        )
 
         if not chunks:
             print("Error: No chunks loaded. Check corpus directory.")
@@ -729,17 +872,20 @@ def train(
         # Apply max_chunks limit if specified (before expensive label computation)
         if max_chunks is not None and len(chunks) > max_chunks:
             print(f"\nLimiting to {max_chunks} chunks (from {len(chunks)})")
-            rng = np.random.RandomState(42)
-            selected_indices = rng.permutation(len(chunks))[:max_chunks]
+            selected_indices = sample_balanced_indices(
+                all_group_ids,
+                max_chunks,
+                np.random.RandomState(42),
+            )
             chunks = [chunks[i] for i in selected_indices]
+            all_group_ids = all_group_ids[selected_indices]
 
         print(f"\nTotal chunks: {len(chunks)}")
-        print(f"Creating dataset with empirical={use_empirical}...")
+        print("Creating empirical chain-classification dataset...")
 
         # Build dataset with progress bar
         dataset = TransformPolicyDataset(
             chunks,
-            use_empirical=use_empirical,
             num_workers=dataset_workers,
             parallel_mode=dataset_parallel,
             desc="Computing empirical labels",
@@ -750,32 +896,46 @@ def train(
         all_labels = dataset.labels.numpy()
 
         # Split train/val
-        train_features, train_labels, val_features, val_labels = split_train_val(
-            all_features, all_labels, val_ratio=val_ratio
+        train_features, train_labels, train_group_ids, val_features, val_labels, val_group_ids = (
+            split_train_val(
+                all_features,
+                all_labels,
+                all_group_ids,
+                val_ratio=val_ratio,
+            )
         )
         print(f"  Train: {len(train_features)}, Val: {len(val_features)}")
 
         # Save to cache
-        print(f"\nSaving to cache...")
+        print("\nSaving to cache...")
         cache.initialize(
-            corpus_dir=corpus_dir,
+            corpus_dir=effective_corpus_dir,
             block_size=4096,
-            use_empirical=use_empirical,
+            use_empirical=True,
             skip_suffixes=SKIP_TRAINING_ARTIFACT_SUFFIXES,
             chunks=chunks,
             features=all_features,
             labels=all_labels,
+            groups=all_group_ids,
+            group_names=group_names,
         )
         print(f"  Cache saved to: {cache._cache_path}")
+
+    assert train_features is not None
+    assert train_labels is not None
+    assert val_features is not None
+    assert val_labels is not None
+    assert train_group_ids is not None
+    assert val_group_ids is not None
 
     # Create tensor datasets
     train_dataset = TensorDataset(
         torch.tensor(train_features, dtype=torch.float32),
-        torch.tensor(train_labels, dtype=torch.float32),
+        torch.tensor(train_labels, dtype=torch.long),
     )
     val_dataset = TensorDataset(
         torch.tensor(val_features, dtype=torch.float32),
-        torch.tensor(val_labels, dtype=torch.float32),
+        torch.tensor(val_labels, dtype=torch.long),
     )
 
     # Create dataloaders
@@ -795,13 +955,18 @@ def train(
     )
 
     # Initialize model
-    model = LearnedReorderMLP(input_dim=32, hidden_dim=hidden_dim, num_actions=8)
+    model = LearnedReorderMLP(
+        input_dim=32,
+        hidden_dim=hidden_dim,
+        num_classes=len(CHAIN_NAMES),
+    )
     model.to(dev)
-    criterion = get_loss(
-        loss,
-        gamma=loss_gamma,
-        alpha=loss_alpha,
-        clip=loss_clip,
+    class_counts = np.bincount(train_labels, minlength=len(CHAIN_NAMES)).astype(np.float32)
+    class_weights = class_counts.sum() / np.maximum(class_counts, 1.0)
+    class_weights /= class_weights.mean()
+    criterion = nn.CrossEntropyLoss(
+        weight=torch.tensor(class_weights, dtype=torch.float32, device=dev),
+        label_smoothing=label_smoothing,
     )
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
 
@@ -810,8 +975,11 @@ def train(
     print(f"\n{'=' * 70}")
     print("STARTING TRAINING")
     print(f"{'=' * 70}")
-    print(f"Model: LearnedReorderMLP ({sum(p.numel() for p in model.parameters())} params)")
-    print(f"Loss: {loss} (gamma={loss_gamma}, alpha={loss_alpha}, clip={loss_clip})")
+    print(
+        f"Model: LearnedReorderMLP ({sum(p.numel() for p in model.parameters())} params, "
+        f"chains={len(CHAIN_NAMES)})"
+    )
+    print(f"Loss: cross_entropy (label_smoothing={label_smoothing})")
     print(f"Train batches: {len(train_loader)}, Val batches: {len(val_loader)}")
 
     best_val_loss = float("inf")
@@ -830,6 +998,7 @@ def train(
 
     epoch_rng = np.random.RandomState(sampler_seed if sampler_seed is not None else 42)
     n_train = len(train_features)
+    num_sources = len(np.unique(train_group_ids))
 
     # Training loop with per-epoch sampling
     for epoch in range(epochs):
@@ -837,10 +1006,9 @@ def train(
             break
         epoch_start = time.time()
 
-        # Sample a fresh subset of training data each epoch
-        perm = epoch_rng.permutation(n_train)
-        sample_size = max(1, int(n_train * epoch_sample_ratio))
-        sampled_idx = perm[:sample_size]
+        # Sample a fresh source-balanced subset of training data each epoch
+        sample_size = max(num_sources, int(n_train * epoch_sample_ratio))
+        sampled_idx = sample_balanced_indices(train_group_ids, sample_size, epoch_rng)
         epoch_features = train_features[sampled_idx]
         epoch_labels = train_labels[sampled_idx]
 
@@ -971,8 +1139,12 @@ def train(
     weights = {
         "layer1_weight": model.layer1.weight.detach().cpu().numpy(),
         "layer1_bias": model.layer1.bias.detach().cpu().numpy(),
-        "layer2_weight": model.layer2.weight.detach().cpu().numpy(),
-        "layer2_bias": model.layer2.bias.detach().cpu().numpy(),
+        "layer2_weight": model.gate.weight.detach().cpu().numpy(),
+        "layer2_bias": model.gate.bias.detach().cpu().numpy(),
+        "layer3_weight": model.layer2.weight.detach().cpu().numpy(),
+        "layer3_bias": model.layer2.bias.detach().cpu().numpy(),
+        "layer4_weight": model.output.weight.detach().cpu().numpy(),
+        "layer4_bias": model.output.bias.detach().cpu().numpy(),
     }
 
     weights_path = output_dir / f"{model_base_name}_weights.npz"
@@ -983,7 +1155,7 @@ def train(
     final_metrics = evaluate_model_on_data(
         model, val_dataset.tensors[0], val_dataset.tensors[1], dev, criterion, batch_size
     )
-    print(f"\nFinal validation metrics:")
+    print("\nFinal validation metrics:")
     print(f"  Loss: {final_metrics['loss']:.4f}")
     print(f"  Accuracy: {final_metrics['accuracy']:.4f}")
 
@@ -991,16 +1163,18 @@ def train(
     metadata = {
         "input_dim": 32,
         "hidden_dim": hidden_dim,
-        "num_actions": 8,
+        "num_chains": len(CHAIN_NAMES),
         "action_names": ACTION_NAMES,
+        "chain_names": CHAIN_NAMES,
+        "chain_recipes": [list(recipe) for recipe in IMAGE_CHAIN_RECIPES],
+        "empirical_reference_models": list(EMPIRICAL_REFERENCE_MODELS),
         "epochs": epochs,
-        "use_empirical": use_empirical,
-        "use_corpus_epoch_sampler": trained_with_epoch_sampler,
-        "min_per_type": min_per_type,
-        "epoch_sample_size": epoch_sample_size,
+        "use_empirical": True,
+        "sampling_strategy": "balanced_image_sources",
         "sampler_seed": sampler_seed,
-        "document_scope": document_scope.value,
-        "max_files_flat_fallback": max_files,
+        "num_sources": len(image_sampler.group_names),
+        "source_names": image_sampler.group_names,
+        "effective_corpus_dir": str(effective_corpus_dir),
         "pytorch_device": str(dev),
         "device_request": device,
         "dataset_parallel": dataset_parallel,
@@ -1008,6 +1182,7 @@ def train(
         "io_workers": io_workers,
         "gil_enabled": _gil_enabled(),
         "val_ratio": val_ratio,
+        "label_smoothing": label_smoothing,
         "final_val_loss": final_metrics["loss"],
         "final_val_accuracy": final_metrics["accuracy"],
         "best_val_loss": best_val_loss,
@@ -1026,7 +1201,7 @@ def train(
 
 
 def evaluate_model(model: nn.Module, test_chunks: list[bytes]) -> dict:
-    from ml.features import features_to_vector
+    from ml.features import extract_reorder_feature_vector
 
     model.eval()
     correct_predictions = 0
@@ -1036,10 +1211,9 @@ def evaluate_model(model: nn.Module, test_chunks: list[bytes]) -> dict:
 
     with torch.no_grad():
         for chunk in tqdm(test_chunks, desc="Evaluating", unit="chunk"):
-            features = extract_features(chunk)
-            feature_vec = torch.tensor(features_to_vector(features), dtype=torch.float32).unsqueeze(
-                0
-            )
+            feature_vec = torch.tensor(
+                extract_reorder_feature_vector(chunk), dtype=torch.float32
+            ).unsqueeze(0)
 
             probs = model(feature_vec).squeeze()
             predicted_actions = (probs > 0.5).nonzero(as_tuple=True)[0].tolist()
@@ -1074,205 +1248,3 @@ def evaluate_model(model: nn.Module, test_chunks: list[bytes]) -> dict:
         "avg_best_entropy": total_best_entropy / n,
         "exact_match_accuracy": correct_predictions / n,
     }
-
-
-if __name__ == "__main__":
-    import argparse
-
-    parser = argparse.ArgumentParser(
-        description="Train transform policy MLP with empirical evaluation"
-    )
-    parser.add_argument("--corpus-dir", type=Path, required=True, help="Path to corpus directory")
-    parser.add_argument(
-        "--output-dir", type=Path, default=Path("./weights"), help="Output directory"
-    )
-    parser.add_argument("--epochs", type=int, default=100, help="Number of training epochs")
-    parser.add_argument("--batch-size", type=int, default=64, help="Batch size")
-    parser.add_argument("--learning-rate", type=float, default=1e-3, help="Learning rate")
-    parser.add_argument("--hidden-dim", type=int, default=64, help="Hidden dimension")
-    parser.add_argument(
-        "--max-files",
-        type=int,
-        default=100,
-        help="Maximum files when --no-epoch-sampler",
-    )
-    parser.add_argument(
-        "--heuristic",
-        action="store_true",
-        help="Use heuristic labels instead of empirical",
-    )
-    parser.add_argument(
-        "--no-epoch-sampler",
-        action="store_true",
-        help="Disable CorpusEpochSampler; flat rglob with --max-files",
-    )
-    parser.add_argument(
-        "--min-per-type",
-        type=int,
-        default=2,
-        help="Minimum documents per BlockType per epoch (CorpusEpochSampler)",
-    )
-    parser.add_argument(
-        "--epoch-sample-size",
-        type=int,
-        default=None,
-        help="Max documents per epoch after min-per-type (default: all)",
-    )
-    parser.add_argument(
-        "--sampler-seed",
-        type=int,
-        default=None,
-        help="Base RNG seed for CorpusEpochSampler",
-    )
-    parser.add_argument(
-        "--document-scope",
-        choices=("top_level", "all_files"),
-        default="top_level",
-        help="Corpus discovery scope for CorpusEpochSampler",
-    )
-    parser.add_argument(
-        "--device",
-        default="auto",
-        help="PyTorch device: auto, cuda, mps, cpu",
-    )
-    parser.add_argument(
-        "--dataset-workers",
-        type=int,
-        default=None,
-        help="Workers for chunk labeling (default: min(32, CPUs); 1 = sequential)",
-    )
-    parser.add_argument(
-        "--dataset-parallel",
-        default="auto",
-        help="auto, thread (good for free-threaded Python), or process",
-    )
-    parser.add_argument(
-        "--io-workers",
-        type=int,
-        default=None,
-        help="Threads for reading files into chunks (default: min(8, CPUs))",
-    )
-    parser.add_argument(
-        "--cache-dir",
-        type=Path,
-        default=Path("./cache"),
-        help="Directory for caching preprocessed chunks",
-    )
-    parser.add_argument(
-        "--val-ratio",
-        type=float,
-        default=0.1,
-        help="Validation set ratio (0-1)",
-    )
-    parser.add_argument(
-        "--wandb-project",
-        type=str,
-        default=None,
-        help="Weights & Biases project name (None to disable)",
-    )
-    parser.add_argument(
-        "--wandb-run-name",
-        type=str,
-        default=None,
-        help="Weights & Biases run name",
-    )
-    parser.add_argument(
-        "--log-interval",
-        type=int,
-        default=1,
-        help="Log metrics every N epochs",
-    )
-    parser.add_argument(
-        "--max-docs",
-        type=int,
-        default=None,
-        help="Maximum number of documents to use (limits dataset size)",
-    )
-    parser.add_argument(
-        "--max-chunks",
-        type=int,
-        default=None,
-        help="Maximum number of chunks to use for training",
-    )
-    parser.add_argument(
-        "--epoch-sample-ratio",
-        type=float,
-        default=0.7,
-        help="Fraction of cached training data to sample each epoch (0-1). Default 0.7.",
-    )
-    parser.add_argument(
-        "--loss",
-        type=str,
-        default="focal",
-        choices=["bce", "focal", "asl", "weighted_bce", "dr", "soft_focal"],
-        help="Loss function: bce, focal (default), asl, weighted_bce, dr, soft_focal",
-    )
-    parser.add_argument(
-        "--loss-gamma",
-        type=float,
-        default=2.0,
-        help="Gamma parameter for Focal/ASL losses. Default 2.0.",
-    )
-    parser.add_argument(
-        "--loss-alpha",
-        type=float,
-        default=0.25,
-        help="Alpha parameter for Focal loss. Default 0.25.",
-    )
-    parser.add_argument(
-        "--loss-clip",
-        type=float,
-        default=0.05,
-        help="Clip threshold for ASL negative samples. Default 0.05.",
-    )
-    parser.add_argument(
-        "--patience",
-        type=int,
-        default=0,
-        help="Early stopping patience in steps (0 = disabled)",
-    )
-    parser.add_argument(
-        "--min-delta",
-        type=float,
-        default=1e-4,
-        help="Minimum EMA improvement for early stopping",
-    )
-
-    args = parser.parse_args()
-    scope = (
-        DocumentScope.ALL_FILES if args.document_scope == "all_files" else DocumentScope.TOP_LEVEL
-    )
-
-    train(
-        corpus_dir=args.corpus_dir,
-        output_dir=args.output_dir,
-        epochs=args.epochs,
-        batch_size=args.batch_size,
-        learning_rate=args.learning_rate,
-        hidden_dim=args.hidden_dim,
-        use_empirical=not args.heuristic,
-        max_files=args.max_files,
-        use_corpus_epoch_sampler=not args.no_epoch_sampler,
-        min_per_type=args.min_per_type,
-        epoch_sample_size=args.epoch_sample_size,
-        sampler_seed=args.sampler_seed,
-        document_scope=scope,
-        device=args.device,
-        dataset_workers=args.dataset_workers,
-        dataset_parallel=args.dataset_parallel,
-        io_workers=args.io_workers,
-        cache_dir=args.cache_dir,
-        val_ratio=args.val_ratio,
-        wandb_project=args.wandb_project,
-        wandb_run_name=args.wandb_run_name,
-        log_interval=args.log_interval,
-        max_docs=args.max_docs,
-        max_chunks=args.max_chunks,
-        epoch_sample_ratio=args.epoch_sample_ratio,
-        loss=args.loss,
-        loss_gamma=args.loss_gamma,
-        loss_alpha=args.loss_alpha,
-        loss_clip=args.loss_clip,
-        patience=args.patience,
-        min_delta=args.min_delta,
-    )

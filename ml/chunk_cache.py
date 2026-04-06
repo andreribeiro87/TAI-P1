@@ -12,14 +12,12 @@ ensuring cache invalidation when inputs change.
 from __future__ import annotations
 
 import hashlib
-import json
 import pickle
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, TypedDict
 
 import numpy as np
-from tqdm import tqdm
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
@@ -31,6 +29,7 @@ class ChunkCacheEntry(TypedDict):
     chunk_data: bytes
     feature_vec: NDArray[np.float32]
     label_vec: NDArray[np.float32]
+    group_id: int
     source_file: str
     chunk_index: int
 
@@ -47,7 +46,7 @@ class CacheMetadata(TypedDict):
     corpus_dir: str
 
 
-CACHE_VERSION = 1
+CACHE_VERSION = 3
 
 
 def compute_corpus_hash(
@@ -101,7 +100,7 @@ class ChunkCache:
     This cache stores:
     - Raw chunk data (bytes)
     - Precomputed feature vectors (32-dim)
-    - Precomputed empirical labels (8-dim binary)
+    - Precomputed empirical labels (multi-hot transform actions)
 
     The cache is saved to disk after the first epoch and reused for
     subsequent epochs, dramatically speeding up training.
@@ -119,6 +118,8 @@ class ChunkCache:
         self._chunks: list[bytes] = []
         self._features: NDArray[np.float32] | None = None
         self._labels: NDArray[np.float32] | None = None
+        self._groups: NDArray[np.int32] | None = None
+        self._group_names: list[str] = []
         self._metadata: CacheMetadata | None = None
         self._cache_path: Path | None = None
 
@@ -168,17 +169,19 @@ class ChunkCache:
             self._chunks = data["chunks"]
             self._features = data["features"]
             self._labels = data["labels"]
+            self._groups = data.get("groups")
+            self._group_names = data.get("group_names", [])
 
             # Validate metadata
             expected_hash = compute_corpus_hash(
                 corpus_dir, block_size, use_empirical, skip_suffixes
             )
             if self._metadata["corpus_hash"] != expected_hash:
-                print(f"Cache hash mismatch, regenerating...")
+                print("Cache hash mismatch, regenerating...")
                 return False
 
             if self._metadata["version"] != CACHE_VERSION:
-                print(f"Cache version mismatch, regenerating...")
+                print("Cache version mismatch, regenerating...")
                 return False
 
             return True
@@ -196,6 +199,8 @@ class ChunkCache:
             "chunks": self._chunks,
             "features": self._features,
             "labels": self._labels,
+            "groups": self._groups,
+            "group_names": self._group_names,
         }
 
         # Use a temp file and atomic rename to avoid corruption
@@ -213,6 +218,8 @@ class ChunkCache:
         chunks: list[bytes],
         features: NDArray[np.float32],
         labels: NDArray[np.float32],
+        groups: NDArray[np.int32] | None = None,
+        group_names: list[str] | None = None,
     ) -> None:
         """Initialize cache with computed data and save to disk."""
         corpus_hash = compute_corpus_hash(corpus_dir, block_size, use_empirical, skip_suffixes)
@@ -228,21 +235,29 @@ class ChunkCache:
         self._chunks = chunks
         self._features = features
         self._labels = labels
-        self._cache_path = self.compute_cache_key(corpus_dir, block_size, use_empirical, skip_suffixes)
+        self._groups = groups
+        self._group_names = [] if group_names is None else list(group_names)
+        self._cache_path = self.compute_cache_key(
+            corpus_dir, block_size, use_empirical, skip_suffixes
+        )
 
         self.save()
 
-    def get_data(self) -> tuple[list[bytes], NDArray[np.float32], NDArray[np.float32]]:
-        """Get cached data as (chunks, features, labels)."""
+    def get_data(
+        self,
+    ) -> tuple[list[bytes], NDArray[np.float32], NDArray[np.float32], NDArray[np.int32] | None]:
+        """Get cached data as (chunks, features, labels, groups)."""
         if self._features is None or self._labels is None:
             raise RuntimeError("Cache not loaded or initialized")
-        return self._chunks, self._features, self._labels
+        return self._chunks, self._features, self._labels, self._groups
 
     def clear(self) -> None:
         """Clear in-memory cache."""
         self._chunks = []
         self._features = None
         self._labels = None
+        self._groups = None
+        self._group_names = []
         self._metadata = None
 
     def get_cache_info(self) -> dict:

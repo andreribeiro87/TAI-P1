@@ -14,11 +14,16 @@ use tai_p1::{
         Transformation,
         bpe::BpeTransformation,
         bwt::BwtM03Transformation,
+        byte_plane::BytePlaneTransform,
+        color::ColorTransform,
         delta::DeltaTransformation,
         learned_reorder::{TransformAction, select_transformations},
         mtf::MtfTransformation,
+        predictor::RowPredictorTransformation,
         repair::RepairTransformation,
         rle::RleTransformation,
+        stereo::StereoMidSideTransform,
+        wavelet::Wavelet53Transformation,
     },
 };
 
@@ -45,6 +50,11 @@ enum CliTransform {
     DeltaXor,
     Repair,
     Bpe,
+    ColorYcocg,
+    RowPredictor,
+    BytePlane,
+    StereoMidSide,
+    Wavelet53,
 }
 
 fn action_to_boxed(a: &TransformAction) -> Box<dyn Transformation> {
@@ -57,6 +67,11 @@ fn action_to_boxed(a: &TransformAction) -> Box<dyn Transformation> {
         TransformAction::DeltaXor => Box::new(DeltaTransformation::xor()),
         TransformAction::Repair => Box::new(RepairTransformation {}),
         TransformAction::Bpe => Box::new(BpeTransformation::new()),
+        TransformAction::ColorYCoCg => Box::new(ColorTransform {}),
+        TransformAction::RowPredictor => Box::new(RowPredictorTransformation {}),
+        TransformAction::BytePlane => Box::new(BytePlaneTransform {}),
+        TransformAction::StereoMidSide => Box::new(StereoMidSideTransform {}),
+        TransformAction::Wavelet53 => Box::new(Wavelet53Transformation {}),
     }
 }
 
@@ -90,6 +105,21 @@ fn boxed_transform_pipeline(spec: &[CliTransform]) -> Vec<Box<dyn Transformation
             }
             CliTransform::Bpe => {
                 Some(Box::new(BpeTransformation::new()) as Box<dyn Transformation>)
+            }
+            CliTransform::ColorYcocg => {
+                Some(Box::new(ColorTransform {}) as Box<dyn Transformation>)
+            }
+            CliTransform::RowPredictor => {
+                Some(Box::new(RowPredictorTransformation {}) as Box<dyn Transformation>)
+            }
+            CliTransform::BytePlane => {
+                Some(Box::new(BytePlaneTransform {}) as Box<dyn Transformation>)
+            }
+            CliTransform::StereoMidSide => {
+                Some(Box::new(StereoMidSideTransform {}) as Box<dyn Transformation>)
+            }
+            CliTransform::Wavelet53 => {
+                Some(Box::new(Wavelet53Transformation {}) as Box<dyn Transformation>)
             }
         })
         .collect()

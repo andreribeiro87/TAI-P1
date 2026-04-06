@@ -12,6 +12,14 @@ from typing import TYPE_CHECKING, TypedDict
 
 import numpy as np
 
+try:
+    import tai_p1_py
+
+    RUST_BINDINGS_AVAILABLE = True
+except ImportError:
+    tai_p1_py = None
+    RUST_BINDINGS_AVAILABLE = False
+
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
@@ -116,6 +124,7 @@ def classify_block_type(
 
     return BlockType.MIXED
 
+
 class Features(TypedDict):
     entropy: float
     histogram_variance: float
@@ -125,6 +134,95 @@ class Features(TypedDict):
     text_ratio: float
     repetition_ratio: float
     block_type: BlockType
+
+
+def extract_reorder_feature_vector(data: bytes) -> "NDArray[np.float32]":
+    """Extract the exact 32-dimensional reorder-MLP feature vector.
+
+    This matches the Rust runtime feature layout used by
+    `transformation::learned_reorder::extract_mlp_features`.
+    """
+    if RUST_BINDINGS_AVAILABLE and hasattr(tai_p1_py, "compute_mlp_features"):
+        return np.asarray(tai_p1_py.compute_mlp_features(data), dtype=np.float32)
+
+    feat = np.zeros(32, dtype=np.float32)
+    if not data:
+        return feat
+
+    n = float(len(data))
+    hist = compute_histogram(data).astype(np.float64)
+    probs = hist[hist > 0] / n
+    entropy = float(-np.sum(probs * np.log2(probs))) if len(probs) else 0.0
+    feat[0] = entropy / 8.0
+
+    run_bytes = 0
+    longest_run = 0
+    num_runs = 0
+    index = 0
+    while index < len(data):
+        end = index + 1
+        while end < len(data) and data[end] == data[index]:
+            end += 1
+        run_length = end - index
+        if run_length >= 2:
+            run_bytes += run_length
+        longest_run = max(longest_run, run_length)
+        num_runs += 1
+        index = end
+
+    feat[1] = run_bytes / n
+
+    mean = len(data) / 256.0
+    variance = float(np.sum((hist - mean) ** 2) / 256.0)
+    feat[2] = min(np.sqrt(variance) / len(data), 1.0)
+
+    sample_step = max(len(data) // 1024, 1)
+    bigram_hist = np.zeros(256, dtype=np.float64)
+    for idx in range(0, max(len(data) - 1, 0), sample_step):
+        bigram_hist[data[idx]] += 1.0
+    bmean = float(np.sum(bigram_hist) / 256.0)
+    bvar = float(np.sum((bigram_hist - bmean) ** 2) / 256.0)
+    feat[3] = min(np.sqrt(bvar) / (len(data) / sample_step), 1.0)
+
+    ascii_ratio = compute_text_ratio(data)
+    feat[4] = ascii_ratio
+
+    unique = int(np.count_nonzero(hist))
+    max_entropy = np.log2(unique) if unique > 0 else 0.0
+    entropy_ratio = entropy / max_entropy if max_entropy > 0 else 1.0
+    feat[5] = feat[1] * (1.0 - entropy_ratio)
+
+    feat[6] = hist[0] / n
+    feat[7] = sum(1 for b in data if b >= 128) / n
+    feat[8] = unique / 256.0
+    feat[9] = 1.0 - feat[8]
+    feat[10] = data[0] / 255.0
+    feat[11] = data[-1] / 255.0
+
+    for bin_idx in range(4):
+        start = bin_idx * 64
+        end = (bin_idx + 1) * 64
+        feat[12 + bin_idx] = float(np.sum(hist[start:end]) / n)
+
+    for bin_idx in range(8):
+        start = bin_idx * 32
+        end = (bin_idx + 1) * 32
+        feat[16 + bin_idx] = float(np.sum(hist[start:end]) / n)
+
+    feat[24] = min(longest_run / n, 1.0)
+    feat[25] = unique / 256.0
+
+    byte_values = np.frombuffer(data, dtype=np.uint8).astype(np.float32)
+    byte_mean = float(np.mean(byte_values))
+    byte_std = float(np.std(byte_values))
+    feat[26] = byte_mean / 255.0
+    feat[27] = min(byte_std / 255.0, 1.0)
+    feat[28] = float(np.min(byte_values) / 255.0)
+    feat[29] = float(np.max(byte_values) / 255.0)
+    feat[30] = min(np.log2(n) / 25.0, 1.0)
+    feat[31] = num_runs / n
+
+    return feat
 
 
 def extract_features(data: bytes) -> Features:
@@ -175,20 +273,10 @@ def extract_features(data: bytes) -> Features:
 
 
 def features_to_vector(features: Features) -> "NDArray[np.float32]":
-    """Convert features dictionary to 32-dimensional feature vector.
+    """Convert coarse block-summary features to a legacy 32-dimensional vector.
 
-    The vector includes:
-    - entropy (normalized to 0-1)
-    - histogram_variance (normalized)
-    - run_density
-    - zero_density
-    - bwt_benefit_estimate
-    - text_ratio
-    - repetition_ratio
-    - block_type one-hot (5 dimensions)
-    - histogram bins (16 bins)
-    - histogram statistics (mean, std, min, max)
-    - top 5 frequent bytes normalized
+    The richer reorder-MLP feature vector should be obtained with
+    `extract_reorder_feature_vector(data)` because it matches the Rust runtime.
     """
     vec = np.zeros(32, dtype=np.float32)
 
@@ -217,9 +305,7 @@ def extract_features_batch(data_chunks: list[bytes]) -> "NDArray[np.float32]":
     """
     features_list = []
     for chunk in data_chunks:
-        features = extract_features(chunk)
-        vec = features_to_vector(features)
-        features_list.append(vec)
+        features_list.append(extract_reorder_feature_vector(chunk))
 
     return np.stack(features_list) if features_list else np.zeros((0, 32), dtype=np.float32)
 
@@ -372,7 +458,7 @@ class FeatureVectorBuilder:
         idx = 24
 
         if ppm_logits is not None:
-            for i, logit in enumerate(ppm_logits[:self.max_ppm_order]):
+            for i, logit in enumerate(ppm_logits[: self.max_ppm_order]):
                 features[idx + i] = logit
         idx = 32
 

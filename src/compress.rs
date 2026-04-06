@@ -13,9 +13,12 @@ use rayon::prelude::*;
 use crate::header::{Header, MAGIC_PARALLEL};
 
 use crate::model::{DynModel, ModelKind};
-use crate::transformation::{apply_forward_chain, Transformation};
+use crate::transformation::{Transformation, apply_forward_chain};
 
-fn make_progress(len: u64, label: &str) -> ProgressBar {
+fn make_progress(len: u64, label: &str, show_progress: bool) -> ProgressBar {
+    if !show_progress {
+        return ProgressBar::hidden();
+    }
     let pb = ProgressBar::new(len);
     pb.set_style(
         ProgressStyle::with_template(
@@ -28,7 +31,10 @@ fn make_progress(len: u64, label: &str) -> ProgressBar {
     pb
 }
 
-fn make_spinner(label: &str) -> ProgressBar {
+fn make_spinner(label: &str, show_progress: bool) -> ProgressBar {
+    if !show_progress {
+        return ProgressBar::hidden();
+    }
     let pb = ProgressBar::new_spinner();
     pb.set_style(
         ProgressStyle::with_template("  {prefix:.bold} {spinner:.cyan} {msg}")
@@ -39,15 +45,23 @@ fn make_spinner(label: &str) -> ProgressBar {
     pb
 }
 
-fn finish_info(pb: &ProgressBar, msg: impl Into<std::borrow::Cow<'static, str>>) {
+fn finish_info(
+    pb: &ProgressBar,
+    show_progress: bool,
+    msg: impl Into<std::borrow::Cow<'static, str>>,
+) {
+    if !show_progress {
+        return;
+    }
     pb.finish_with_message(msg);
     pb.println(format!("  {}", pb.message()));
 }
 
-pub fn compress(
+fn compress_impl(
     data: &[u8],
     model_kind: ModelKind,
     transformations: &[&dyn Transformation],
+    show_progress: bool,
 ) -> io::Result<Vec<u8>> {
     let original_size = u32::try_from(data.len()).map_err(|_| {
         io::Error::new(
@@ -56,23 +70,22 @@ pub fn compress(
         )
     })?;
 
-    // ── Transforms ────────────────────────────────────────────────────────
-    let sp = make_spinner("transforms");
+    let sp = make_spinner("transforms", show_progress);
     sp.set_message("applying pipeline...");
     sp.enable_steady_tick(std::time::Duration::from_millis(80));
     let (encode_cow, transformation_records) = apply_forward_chain(data, transformations);
     let encode_data = encode_cow.as_ref();
     finish_info(
         &sp,
+        show_progress,
         format!("done ({} bytes → {} bytes)", data.len(), encode_data.len()),
     );
 
-    // ── Model init ────────────────────────────────────────────────────────
-    let sp2 = make_spinner("model");
+    let sp2 = make_spinner("model", show_progress);
     sp2.set_message(format!("initializing {model_kind:?}..."));
     sp2.enable_steady_tick(std::time::Duration::from_millis(80));
     let (model, opt_freq) = DynModel::for_compress(model_kind, encode_data);
-    finish_info(&sp2, "ready");
+    finish_info(&sp2, show_progress, "ready");
 
     let header = match opt_freq {
         Some(freq) => {
@@ -81,8 +94,7 @@ pub fn compress(
         None => Header::new_adaptive(model_kind, original_size, transformation_records),
     };
 
-    // ── Encode with progress bar ──────────────────────────────────────────
-    let pb = make_progress(encode_data.len() as u64, "encoding");
+    let pb = make_progress(encode_data.len() as u64, "encoding", show_progress);
     let mut bitwriter = BitWriter::endian(Vec::new(), BigEndian);
     let mut encoder = Encoder::new(model, &mut bitwriter);
     let update_every = (encode_data.len() / 200).max(1);
@@ -94,7 +106,6 @@ pub fn compress(
             pb.set_position(i as u64 + 1);
         }
     }
-    // EOF sentinel — without this the decoder loops forever
     encoder
         .encode(None)
         .expect("in-memory arithmetic encode should never fail");
@@ -115,6 +126,22 @@ pub fn compress(
     Ok(output)
 }
 
+pub fn compress(
+    data: &[u8],
+    model_kind: ModelKind,
+    transformations: &[&dyn Transformation],
+) -> io::Result<Vec<u8>> {
+    compress_impl(data, model_kind, transformations, true)
+}
+
+pub fn compress_silent(
+    data: &[u8],
+    model_kind: ModelKind,
+    transformations: &[&dyn Transformation],
+) -> io::Result<Vec<u8>> {
+    compress_impl(data, model_kind, transformations, false)
+}
+
 pub fn compress_parallel(
     data: &[u8],
     model_kind: ModelKind,
@@ -124,12 +151,12 @@ pub fn compress_parallel(
     let blocks: Vec<&[u8]> = data.chunks(block_size).collect();
     let num_blocks = blocks.len() as u32;
 
-    let pb = make_progress(data.len() as u64, "parallel");
+    let pb = make_progress(data.len() as u64, "parallel", true);
     let compressed_blocks: Result<Vec<Vec<u8>>, io::Error> = blocks
         .par_iter()
         .enumerate()
         .map(|(i, block)| {
-            let result = compress(block, model_kind, transformations);
+            let result = compress_impl(block, model_kind, transformations, false);
             let done = blocks[..=i].iter().map(|b| b.len()).sum::<usize>();
             pb.set_position(done as u64);
             result

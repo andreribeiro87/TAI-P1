@@ -16,7 +16,10 @@ use crate::{
     transformation::inverse_by_kind,
 };
 
-fn make_progress(len: u64, label: &str) -> ProgressBar {
+fn make_progress(len: u64, label: &str, show_progress: bool) -> ProgressBar {
+    if !show_progress {
+        return ProgressBar::hidden();
+    }
     let pb = ProgressBar::new(len);
     pb.set_style(
         ProgressStyle::with_template(
@@ -29,7 +32,10 @@ fn make_progress(len: u64, label: &str) -> ProgressBar {
     pb
 }
 
-fn make_spinner(label: &str) -> ProgressBar {
+fn make_spinner(label: &str, show_progress: bool) -> ProgressBar {
+    if !show_progress {
+        return ProgressBar::hidden();
+    }
     let pb = ProgressBar::new_spinner();
     pb.set_style(
         ProgressStyle::with_template("  {prefix:.bold} {spinner:.cyan} {msg}")
@@ -41,6 +47,14 @@ fn make_spinner(label: &str) -> ProgressBar {
 }
 
 pub fn decompress(data: &[u8]) -> io::Result<Vec<u8>> {
+    decompress_impl(data, true)
+}
+
+pub fn decompress_silent(data: &[u8]) -> io::Result<Vec<u8>> {
+    decompress_impl(data, false)
+}
+
+fn decompress_impl(data: &[u8], show_progress: bool) -> io::Result<Vec<u8>> {
     if data.len() < 4 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -48,12 +62,12 @@ pub fn decompress(data: &[u8]) -> io::Result<Vec<u8>> {
         ));
     }
     match &data[..4] {
-        b"TAI2" => decompress_parallel(data),
-        _ => decompress_sequential(data),
+        b"TAI2" => decompress_parallel(data, show_progress),
+        _ => decompress_sequential(data, show_progress),
     }
 }
 
-fn decompress_sequential(data: &[u8]) -> io::Result<Vec<u8>> {
+fn decompress_sequential(data: &[u8], show_progress: bool) -> io::Result<Vec<u8>> {
     let mut cursor = Cursor::new(data);
     let header = Header::read_from(&mut cursor)?;
 
@@ -65,7 +79,7 @@ fn decompress_sequential(data: &[u8]) -> io::Result<Vec<u8>> {
     let model = DynModel::from_header(header.model_kind, freq_opt.as_ref());
 
     let expected = header.original_size as u64;
-    let pb = make_progress(expected, "decoding");
+    let pb = make_progress(expected, "decoding", show_progress);
 
     let bitreader = BitReader::endian(cursor, BigEndian);
     let mut decoder =
@@ -87,7 +101,7 @@ fn decompress_sequential(data: &[u8]) -> io::Result<Vec<u8>> {
     pb.finish_with_message("done");
 
     for (kind, meta) in header.transformations.iter().rev() {
-        let sp = make_spinner("inverse");
+        let sp = make_spinner("inverse", show_progress);
         sp.set_message(format!("{kind:?}..."));
         sp.enable_steady_tick(std::time::Duration::from_millis(80));
         decoded = inverse_by_kind(*kind, decoded, meta)?;
@@ -108,7 +122,7 @@ fn decompress_sequential(data: &[u8]) -> io::Result<Vec<u8>> {
     Ok(decoded)
 }
 
-fn decompress_parallel(data: &[u8]) -> io::Result<Vec<u8>> {
+fn decompress_parallel(data: &[u8], show_progress: bool) -> io::Result<Vec<u8>> {
     let mut cursor = Cursor::new(data);
 
     let mut magic = [0u8; 4];
@@ -153,12 +167,12 @@ fn decompress_parallel(data: &[u8]) -> io::Result<Vec<u8>> {
         offset += len;
     }
 
-    let pb = make_progress(num_blocks as u64, "parallel");
+    let pb = make_progress(num_blocks as u64, "parallel", show_progress);
     let decompressed_blocks: Result<Vec<Vec<u8>>, io::Error> = block_slices
         .par_iter()
         .enumerate()
         .map(|(i, block)| {
-            let result = decompress_sequential(block);
+            let result = decompress_sequential(block, false);
             pb.set_position((i + 1) as u64);
             result
         })
