@@ -731,19 +731,24 @@ def train(
     # Initialize W&B if requested
     use_wandb = wandb_project is not None and WANDB_AVAILABLE
     if use_wandb:
-        wandb.init(
-            project=wandb_project,
-            name=wandb_run_name if wandb_run_name is not None else model_base_name,
-            config={
-                "epochs": epochs,
-                "batch_size": batch_size,
-                "learning_rate": learning_rate,
-                "hidden_dim": hidden_dim,
-                "corpus_dir": str(corpus_dir),
-                "val_ratio": val_ratio,
-                "label_smoothing": label_smoothing,
-            },
-        )
+        try:
+            wandb.init(
+                project=wandb_project,
+                name=wandb_run_name if wandb_run_name is not None else model_base_name,
+                config={
+                    "epochs": epochs,
+                    "batch_size": batch_size,
+                    "learning_rate": learning_rate,
+                    "hidden_dim": hidden_dim,
+                    "corpus_dir": str(corpus_dir),
+                    "val_ratio": val_ratio,
+                    "label_smoothing": label_smoothing,
+                },
+                settings=wandb.Settings(init_timeout=120),
+            )
+        except Exception as exc:
+            print(f"Warning: W&B initialization failed ({exc}). Continuing without W&B logging.")
+            use_wandb = False
     elif wandb_project is not None and not WANDB_AVAILABLE:
         print("Warning: wandb requested but not installed. Skipping W&B logging.")
 
