@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 import typer
 from tqdm import tqdm
 
@@ -369,14 +370,26 @@ def inference(
     model.load_state_dict(checkpoint)
     model.eval()
 
+    # Resolve metadata: prefer domain-prefixed file, fall back to legacy name
     metadata_path = model_path.parent / "learned_reorder_metadata.json"
+    domain_meta_candidates = sorted(model_path.parent.glob("*_learned_reorder_metadata.json"))
+    if domain_meta_candidates:
+        metadata_path = domain_meta_candidates[0]
+
     chain_names = [f"chain_{idx}" for idx in range(num_chains)]
     chain_recipes: list[list[str]] = [[] for _ in range(num_chains)]
+    present_class_indices: list[int] = list(range(num_chains))
     if metadata_path.exists():
         with metadata_path.open() as handle:
             metadata = json.load(handle)
         chain_names = metadata.get("chain_names", chain_names)[:num_chains]
         chain_recipes = metadata.get("chain_recipes", chain_recipes)[:num_chains]
+        present_class_indices = metadata.get("present_class_indices", present_class_indices)
+
+    logit_mask = torch.full((num_chains,), float("-inf"))
+    for idx in present_class_indices:
+        if idx < num_chains:
+            logit_mask[idx] = 0.0
 
     typer.echo("\n" + "=" * 70)
     typer.echo("INFERENCE RESULTS")
@@ -422,8 +435,8 @@ def inference(
             features_tensor = torch.tensor(vec, dtype=torch.float32).unsqueeze(0)
 
             with torch.no_grad():
-                probabilities = model.predict_probabilities(features_tensor)
-                probs = probabilities.squeeze(0).numpy()
+                logits = model(features_tensor).squeeze(0) + logit_mask
+                probs = F.softmax(logits, dim=-1).numpy()
 
             chunk_results.append(
                 {
@@ -475,13 +488,16 @@ def inference(
         typer.echo("AGGREGATE PREDICTIONS (across all chunks):")
         typer.echo(f"{'─' * 70}")
 
-        # Sort by confidence
-        sorted_indices = np.argsort(mean_probs)[::-1]
+        # Sort by confidence within present classes only
+        present_set = set(present_class_indices)
+        sorted_indices = [
+            i for i in np.argsort(mean_probs)[::-1] if i in present_set
+        ]
 
         typer.echo(f"\n{'Chain':<32} {'Mean':>8} {'Max':>8} {'Std':>8} {'Recipe'}")
         typer.echo("─" * 55)
 
-        for idx in sorted_indices[: min(10, num_chains)]:
+        for idx in sorted_indices[: min(10, len(present_class_indices))]:
             recipe = " -> ".join(chain_recipes[idx]) if chain_recipes[idx] else "identity"
             typer.echo(
                 f"{chain_names[idx]:<32} "

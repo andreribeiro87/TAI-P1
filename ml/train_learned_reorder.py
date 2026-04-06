@@ -761,6 +761,7 @@ def evaluate_model_on_data(
     batch_size: int = 256,
     num_classes: int | None = None,
     chain_names: list[str] | None = None,
+    logit_mask: torch.Tensor | None = None,
 ) -> dict:
     model.eval()
     _chain_names = chain_names if chain_names is not None else CHAIN_NAMES
@@ -785,6 +786,8 @@ def evaluate_model_on_data(
             batch_labels = labels[start:end].to(device)
 
             outputs = model(batch_feats)
+            if logit_mask is not None:
+                outputs = outputs + logit_mask
             weighted_per_sample = F.cross_entropy(
                 outputs,
                 batch_labels,
@@ -1248,24 +1251,34 @@ def train(
     model.to(dev)
     class_weights, num_train_classes = _present_class_weights(train_labels, num_chains)
 
-    # Push absent class output biases to large negative values so they don't steal softmax
-    # probability mass from the present classes.  Without this, zero-weight absent classes
-    # remain at their random-init logit (~0) and collectively capture >50% of softmax probability
-    # even though they never appear in training, making the present-class signal very weak.
+    # Build a fixed additive logit mask: 0 for present classes, -inf for absent.
+    # Applying this mask to model outputs before every loss computation and argmax
+    # ensures absent classes always have softmax probability exactly 0, which gives
+    # them exactly 0 gradient — preventing their output weight rows from drifting
+    # (via indirect hidden-layer updates) to dominate the softmax over long training runs.
     absent_mask = class_weights == 0.0
+    logit_mask: torch.Tensor | None = None
     if absent_mask.any():
-        with torch.no_grad():
-            model.output.bias[torch.from_numpy(absent_mask)] = -10.0
+        _mask = np.where(absent_mask, float("-inf"), 0.0).astype(np.float32)
+        logit_mask = torch.from_numpy(_mask).to(dev)
+        print(
+            f"  Absent classes ({absent_mask.sum()} / {num_chains}): "
+            f"logit mask applied (−∞ → softmax 0, zero gradient)"
+        )
 
+    # Label smoothing requires distributing ε probability mass to all classes uniformly.
+    # With a logit mask that forces absent class log-probs to -inf, the contribution
+    # ε * (-inf) = nan, corrupting the loss.  Disable smoothing whenever a mask is active.
     effective_label_smoothing = label_smoothing if num_train_classes > 1 else 0.0
+    if logit_mask is not None and effective_label_smoothing > 0.0:
+        effective_label_smoothing = 0.0
+        print("  Label smoothing disabled: incompatible with absent-class logit mask")
     present_weights = class_weights[class_weights > 0]
     print(
         f"Train-time class weighting: {num_train_classes}/{num_chains} classes | "
         f"weight range {present_weights.min():.3f}..{present_weights.max():.3f}"
     )
-    if absent_mask.any():
-        print(f"  Absent classes ({absent_mask.sum()} / {num_chains}): output bias pinned to -10")
-    if effective_label_smoothing != label_smoothing:
+    if effective_label_smoothing != label_smoothing and logit_mask is None:
         print("Disabling label smoothing because the training split contains only one class")
     criterion = nn.CrossEntropyLoss(
         weight=torch.tensor(class_weights, dtype=torch.float32, device=dev),
@@ -1342,6 +1355,8 @@ def train(
 
             optimizer.zero_grad()
             outputs = model(features)
+            if logit_mask is not None:
+                outputs = outputs + logit_mask
             loss_val = criterion(outputs, labels)
             loss_val.backward()
             optimizer.step()
@@ -1392,6 +1407,7 @@ def train(
             batch_size * 2,
             num_classes=num_chains,
             chain_names=active_chain_names,
+            logit_mask=logit_mask,
         )
         val_loss = float(val_metrics["weighted_loss"])
         val_ce_loss = float(val_metrics["ce_loss"])
@@ -1478,6 +1494,7 @@ def train(
         batch_size,
         num_classes=num_chains,
         chain_names=active_chain_names,
+        logit_mask=logit_mask,
     )
     print("\nFinal validation metrics:")
     print(f"  Weighted loss: {float(final_metrics['weighted_loss']):.4f}")
@@ -1499,7 +1516,8 @@ def train(
     print(np.array2string(cast(np.ndarray, final_metrics["confusion_matrix"]), max_line_width=200))
 
     regret_metrics = evaluate_model(
-        model, val_chunks, dev, valid_chains=active_valid_chains, chain_names=active_chain_names
+        model, val_chunks, dev, valid_chains=active_valid_chains, chain_names=active_chain_names,
+        logit_mask=logit_mask,
     )
     print("\nValidation compression regret:")
     print(f"  Avg identity cost: {regret_metrics['avg_identity_cost']:.4f}")
@@ -1513,11 +1531,13 @@ def train(
     print(f"  Oracle exact-match accuracy: {regret_metrics['exact_match_accuracy']:.4f}")
 
     # Metadata
+    present_class_indices = sorted(int(i) for i in np.where(~absent_mask)[0])
     metadata = {
         "domain": domain,
         "input_dim": 32,
         "hidden_dim": hidden_dim,
         "num_chains": num_chains,
+        "present_class_indices": present_class_indices,
         "action_names": ACTION_NAMES,
         "chain_names": active_chain_names,
         "chain_recipes": [list(recipe) for recipe in active_chain_recipes],
@@ -1564,6 +1584,14 @@ def train(
         arr.astype(np.float32).tofile(bin_path)
     print(f"Binary weights exported to {bin_dir}/{prefix}_*.bin")
 
+    present_classes_path = bin_dir / f"{prefix}_present_classes.bin"
+    import struct as _struct
+    with open(present_classes_path, "wb") as _f:
+        _f.write(_struct.pack("<I", len(present_class_indices)))
+        for _idx in present_class_indices:
+            _f.write(_struct.pack("<I", _idx))
+    print(f"Present class indices exported to {present_classes_path} ({len(present_class_indices)} classes)")
+
     # Finish W&B run
     if use_wandb:
         wandb.finish()
@@ -1575,6 +1603,7 @@ def evaluate_model(
     device: torch.device,
     valid_chains: list[list[str]] | None = None,
     chain_names: list[str] | None = None,
+    logit_mask: torch.Tensor | None = None,
 ) -> dict:
     if valid_chains is None:
         valid_chains = VALID_CHAINS
@@ -1605,6 +1634,8 @@ def evaluate_model(
             ).unsqueeze(0)
 
             logits = model(feature_vec)
+            if logit_mask is not None:
+                logits = logits + logit_mask
             predicted_index = int(logits.argmax(dim=1).item())
             predicted_actions = valid_chains[predicted_index]
             oracle_index = optimal_chain_index_for_block_empirical(chunk, valid_chains=valid_chains)

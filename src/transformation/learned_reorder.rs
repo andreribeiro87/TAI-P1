@@ -48,11 +48,42 @@ struct ReorderMlpWeights {
     hidden_b: Vec<f32>,
     output_w: Vec<f32>,
     output_b: Vec<f32>,
+    /// Per-class additive mask applied after the output layer.
+    /// `0.0` for present classes, `f32::NEG_INFINITY` for absent ones.
+    /// Empty means no masking (all classes treated as present).
+    logit_mask: Vec<f32>,
 }
 
 static REORDER_MLP: OnceLock<Option<ReorderMlpWeights>> = OnceLock::new();
 static TEXT_MLP: OnceLock<Option<ReorderMlpWeights>> = OnceLock::new();
 static IMAGE_MLP: OnceLock<Option<ReorderMlpWeights>> = OnceLock::new();
+
+fn load_present_class_mask(path: &str, num_chains: usize) -> Vec<f32> {
+    let bytes = match std::fs::read(path) {
+        Ok(b) => b,
+        Err(_) => return Vec::new(),
+    };
+    if bytes.len() < 4 {
+        return Vec::new();
+    }
+    let n_present = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    let mut mask = vec![f32::NEG_INFINITY; num_chains];
+    for i in 0..n_present {
+        let offset = 4 + i * 4;
+        if offset + 4 <= bytes.len() {
+            let idx = u32::from_le_bytes([
+                bytes[offset],
+                bytes[offset + 1],
+                bytes[offset + 2],
+                bytes[offset + 3],
+            ]) as usize;
+            if idx < num_chains {
+                mask[idx] = 0.0;
+            }
+        }
+    }
+    mask
+}
 
 fn load_f32_bin(path: &str) -> Vec<f32> {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("Cannot read {path}: {e}"));
@@ -69,7 +100,11 @@ fn init_reorder_mlp() -> Option<ReorderMlpWeights> {
     if !std::path::Path::new(&l1w_path).exists() {
         return None;
     }
-    load_mlp_weights(&base, reorder_chain_recipes().len())
+    let num_chains = reorder_chain_recipes().len();
+    let mut weights = load_mlp_weights(&base, num_chains)?;
+    let mask_path = format!("{dir}/text_reorder_present_classes.bin");
+    weights.logit_mask = load_present_class_mask(&mask_path, num_chains);
+    Some(weights)
 }
 
 fn load_mlp_weights(base: &str, num_chains: usize) -> Option<ReorderMlpWeights> {
@@ -93,6 +128,7 @@ fn load_mlp_weights(base: &str, num_chains: usize) -> Option<ReorderMlpWeights> 
         hidden_b,
         output_w,
         output_b,
+        logit_mask: Vec::new(),
     };
 
     if weights.input_w.len() != weights.hidden_dim * REORDER_INPUT_DIM
@@ -116,7 +152,10 @@ fn init_domain_mlp(domain: &str, num_chains: usize) -> Option<ReorderMlpWeights>
     if !std::path::Path::new(&l1w_path).exists() {
         return None;
     }
-    load_mlp_weights(&base, num_chains)
+    let mut weights = load_mlp_weights(&base, num_chains)?;
+    let mask_path = format!("{dir}/{domain}_reorder_present_classes.bin");
+    weights.logit_mask = load_present_class_mask(&mask_path, num_chains);
+    Some(weights)
 }
 
 fn get_reorder_mlp() -> &'static Option<ReorderMlpWeights> {
@@ -349,6 +388,12 @@ fn mlp_predict(features: &[f32; REORDER_INPUT_DIM], mlp: &ReorderMlpWeights) -> 
             acc += row[col_idx] * gated[col_idx];
         }
         logits[row_idx] = acc;
+    }
+
+    if !mlp.logit_mask.is_empty() {
+        for (logit, &mask_val) in logits.iter_mut().zip(mlp.logit_mask.iter()) {
+            *logit += mask_val;
+        }
     }
 
     logits
