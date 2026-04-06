@@ -585,32 +585,23 @@ const CHAIN_STEREO_WAVELET_BYTE_PLANE: &[TransformAction] = &[
 ];
 const CHAIN_REPAIR: &[TransformAction] = &[TransformAction::Repair];
 const CHAIN_BPE: &[TransformAction] = &[TransformAction::Bpe];
+const CHAIN_BWT: &[TransformAction] = &[TransformAction::Bwt];
+const CHAIN_BWT_MTF: &[TransformAction] = &[TransformAction::Bwt, TransformAction::Mtf];
+const CHAIN_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
 
 fn reorder_chain_recipes() -> &'static [&'static [TransformAction]] {
     &[
-        CHAIN_IDENTITY,
-        CHAIN_ROW_PREDICTOR,
-        CHAIN_ROW_PREDICTOR_BYTE_PLANE,
-        CHAIN_ROW_PREDICTOR_BWT_MTF,
-        CHAIN_COLOR,
-        CHAIN_COLOR_ROW,
-        CHAIN_COLOR_ROW_BYTE_PLANE,
-        CHAIN_COLOR_ROW_BWT_MTF,
-        CHAIN_COLOR_ROW_BWT_MTF_RLE,
-        CHAIN_BYTE_PLANE,
-        CHAIN_WAVELET,
-        CHAIN_WAVELET_BYTE_PLANE,
-        CHAIN_DELTA_FIRST,
-        CHAIN_DELTA_FIRST_BYTE_PLANE,
-        CHAIN_DELTA_SECOND,
-        CHAIN_DELTA_XOR,
-        CHAIN_STEREO,
-        CHAIN_STEREO_DELTA_FIRST,
-        CHAIN_STEREO_DELTA_FIRST_BYTE_PLANE,
-        CHAIN_STEREO_WAVELET,
-        CHAIN_STEREO_WAVELET_BYTE_PLANE,
-        CHAIN_REPAIR,
-        CHAIN_BPE,
+        CHAIN_IDENTITY,              // 0: identity
+        CHAIN_BWT_MTF,               // 1: bwt → mtf
+        CHAIN_BWT_MTF_RLE,           // 2: bwt → mtf → rle
+        CHAIN_DELTA_FIRST,           // 3: delta first-order
+        CHAIN_DELTA_XOR,             // 4: delta XOR
+        CHAIN_REPAIR,                // 5: re-pair grammar
+        CHAIN_ROW_PREDICTOR_BWT_MTF, // 6: row predictor → bwt → mtf
     ]
 }
 
