@@ -57,7 +57,7 @@ def train_reorder(
         Path("./weights"), "--output-dir", "-o", help="Output directory"
     ),
     epochs: int = typer.Option(100, "--epochs", "-e", help="Training epochs"),
-    batch_size: int = typer.Option(64, "--batch-size", "-b", help="Batch size"),
+    batch_size: int = typer.Option(512, "--batch-size", "-b", help="Batch size"),
     hidden_dim: int = typer.Option(96, "--hidden-dim", help="Hidden layer dimension"),
     learning_rate: float = typer.Option(0.001, "--lr", help="Learning rate"),
     sampler_seed: int | None = typer.Option(

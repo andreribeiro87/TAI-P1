@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, cast
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torch.optim as optim
 from torch.utils.data import DataLoader, Dataset, TensorDataset
 from tqdm import tqdm
@@ -531,6 +532,25 @@ def split_train_val(
     seed: int = 42,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """Split data into train/validation sets while preserving source and label coverage."""
+    train_idx, val_idx = split_train_val_indices(labels, group_ids, val_ratio=val_ratio, seed=seed)
+
+    return (
+        features[train_idx],
+        labels[train_idx],
+        group_ids[train_idx],
+        features[val_idx],
+        labels[val_idx],
+        group_ids[val_idx],
+    )
+
+
+def split_train_val_indices(
+    labels: np.ndarray,
+    group_ids: np.ndarray,
+    val_ratio: float = 0.1,
+    seed: int = 42,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return train/validation indices while preserving source and label coverage."""
     rng = np.random.RandomState(seed)
     train_parts: list[np.ndarray] = []
     val_parts: list[np.ndarray] = []
@@ -554,14 +574,7 @@ def split_train_val(
     rng.shuffle(train_idx)
     rng.shuffle(val_idx)
 
-    return (
-        features[train_idx],
-        labels[train_idx],
-        group_ids[train_idx],
-        features[val_idx],
-        labels[val_idx],
-        group_ids[val_idx],
-    )
+    return train_idx, val_idx
 
 
 def sample_balanced_indices(
@@ -615,9 +628,13 @@ def evaluate_model_on_data(
 ) -> dict:
     """Evaluate model on a dataset."""
     model.eval()
-    total_loss = 0.0
+    weighted_loss_sum = 0.0
+    ce_loss_sum = 0.0
     total_correct = 0
     total_samples = 0
+    confusion_matrix = np.zeros((len(CHAIN_NAMES), len(CHAIN_NAMES)), dtype=np.int64)
+    class_weights = getattr(criterion, "weight", None)
+    label_smoothing = float(getattr(criterion, "label_smoothing", 0.0))
 
     with torch.no_grad():
         n_samples = len(features)
@@ -630,21 +647,58 @@ def evaluate_model_on_data(
             batch_labels = labels[start:end].to(device)
 
             outputs = model(batch_feats)
-            loss = criterion(outputs, batch_labels)
-            total_loss += loss.item() * (end - start)
+            weighted_per_sample = F.cross_entropy(
+                outputs,
+                batch_labels,
+                reduction="none",
+                weight=class_weights,
+                label_smoothing=label_smoothing,
+            )
+            ce_per_sample = F.cross_entropy(
+                outputs,
+                batch_labels,
+                reduction="none",
+                label_smoothing=label_smoothing,
+            )
+            weighted_loss_sum += weighted_per_sample.sum().item()
+            ce_loss_sum += ce_per_sample.sum().item()
 
             preds = outputs.argmax(dim=1)
             correct = (preds == batch_labels).sum().item()
             total_correct += correct
             total_samples += end - start
 
-    avg_loss = total_loss / total_samples if total_samples > 0 else 0
+            batch_true = batch_labels.detach().cpu().numpy()
+            batch_pred = preds.detach().cpu().numpy()
+            np.add.at(confusion_matrix, (batch_true, batch_pred), 1)
+
+    avg_weighted_loss = weighted_loss_sum / total_samples if total_samples > 0 else 0.0
+    avg_ce_loss = ce_loss_sum / total_samples if total_samples > 0 else 0.0
     accuracy = total_correct / total_samples if total_samples > 0 else 0
 
+    per_class_stats = []
+    for idx, name in enumerate(CHAIN_NAMES):
+        support = int(confusion_matrix[idx].sum())
+        correct = int(confusion_matrix[idx, idx])
+        recall = correct / support if support > 0 else 0.0
+        per_class_stats.append(
+            {
+                "index": idx,
+                "chain": name,
+                "support": support,
+                "correct": correct,
+                "recall": recall,
+            }
+        )
+
     return {
-        "loss": avg_loss,
+        "loss": avg_weighted_loss,
+        "weighted_loss": avg_weighted_loss,
+        "ce_loss": avg_ce_loss,
         "accuracy": accuracy,
         "num_samples": total_samples,
+        "confusion_matrix": confusion_matrix,
+        "per_class_stats": per_class_stats,
     }
 
 
@@ -770,6 +824,32 @@ def train(
     val_labels: np.ndarray | None = None
     train_group_ids: np.ndarray | None = None
     val_group_ids: np.ndarray | None = None
+    val_chunks: list[bytes] | None = None
+
+    def assign_split(
+        features: np.ndarray,
+        labels: np.ndarray,
+        group_ids: np.ndarray,
+        data_chunks: list[bytes],
+    ) -> tuple[
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        np.ndarray,
+        list[bytes],
+    ]:
+        train_idx, val_idx = split_train_val_indices(labels, group_ids, val_ratio=val_ratio)
+        return (
+            features[train_idx],
+            labels[train_idx],
+            group_ids[train_idx],
+            features[val_idx],
+            labels[val_idx],
+            group_ids[val_idx],
+            [data_chunks[i] for i in val_idx],
+        )
 
     # Try to load from cache first
     if cache_exists:
@@ -802,11 +882,12 @@ def train(
                     val_features,
                     val_labels,
                     val_group_ids,
-                ) = split_train_val(
+                    val_chunks,
+                ) = assign_split(
                     all_features,
                     all_labels,
                     all_group_ids,
-                    val_ratio=val_ratio,
+                    chunks,
                 )
                 print(f"  Train: {len(train_features)}, Val: {len(val_features)}")
 
@@ -869,13 +950,19 @@ def train(
         all_labels = dataset.labels.numpy()
 
         # Split train/val
-        train_features, train_labels, train_group_ids, val_features, val_labels, val_group_ids = (
-            split_train_val(
-                all_features,
-                all_labels,
-                all_group_ids,
-                val_ratio=val_ratio,
-            )
+        (
+            train_features,
+            train_labels,
+            train_group_ids,
+            val_features,
+            val_labels,
+            val_group_ids,
+            val_chunks,
+        ) = assign_split(
+            all_features,
+            all_labels,
+            all_group_ids,
+            chunks,
         )
         print(f"  Train: {len(train_features)}, Val: {len(val_features)}")
 
@@ -903,6 +990,7 @@ def train(
     assert val_labels is not None
     assert train_group_ids is not None
     assert val_group_ids is not None
+    assert val_chunks is not None
 
     all_seen_labels = np.concatenate([train_labels, val_labels])
     train_label_distribution = _label_distribution(train_labels)
@@ -1087,8 +1175,9 @@ def train(
         val_metrics = evaluate_model_on_data(
             model, val_dataset.tensors[0], val_dataset.tensors[1], dev, criterion, batch_size * 2
         )
-        val_loss = val_metrics["loss"]
-        val_acc = val_metrics["accuracy"]
+        val_loss = float(val_metrics["weighted_loss"])
+        val_ce_loss = float(val_metrics["ce_loss"])
+        val_acc = float(val_metrics["accuracy"])
 
         epoch_time = time.time() - epoch_start
 
@@ -1099,6 +1188,7 @@ def train(
                     "epoch": epoch + 1,
                     "train_loss": avg_train_loss,
                     "val_loss": val_loss,
+                    "val_ce_loss": val_ce_loss,
                     "val_accuracy": val_acc,
                     "epoch_time": epoch_time,
                     "learning_rate": optimizer.param_groups[0]["lr"],
@@ -1113,6 +1203,7 @@ def train(
                 f"Epoch {epoch + 1}/{epochs} | "
                 f"train_loss: {avg_train_loss:.4f} | "
                 f"val_loss: {val_loss:.4f} | "
+                f"val_ce: {val_ce_loss:.4f} | "
                 f"val_acc: {val_acc:.4f} | "
                 f"time: {epoch_time:.1f}s"
             )
@@ -1160,8 +1251,32 @@ def train(
         model, val_dataset.tensors[0], val_dataset.tensors[1], dev, criterion, batch_size
     )
     print("\nFinal validation metrics:")
-    print(f"  Loss: {final_metrics['loss']:.4f}")
-    print(f"  Accuracy: {final_metrics['accuracy']:.4f}")
+    print(f"  Weighted loss: {float(final_metrics['weighted_loss']):.4f}")
+    print(f"  Cross-entropy: {float(final_metrics['ce_loss']):.4f}")
+    print(f"  Accuracy: {float(final_metrics['accuracy']):.4f}")
+
+    print("\nPer-class recall:")
+    for stats in cast(list[dict], final_metrics["per_class_stats"]):
+        print(
+            f"  [{stats['index']}] {stats['chain']}: "
+            f"recall {stats['recall']:.4f} ({stats['correct']}/{stats['support']})"
+        )
+
+    print("\nConfusion matrix (rows=true, cols=pred):")
+    print(np.array2string(cast(np.ndarray, final_metrics["confusion_matrix"]), max_line_width=200))
+
+    regret_metrics = evaluate_model(model, val_chunks, dev)
+    print("\nValidation compression regret:")
+    print(f"  Avg identity cost: {regret_metrics['avg_identity_cost']:.4f}")
+    print(f"  Avg predicted cost: {regret_metrics['avg_predicted_cost']:.4f}")
+    print(f"  Avg oracle cost: {regret_metrics['avg_oracle_cost']:.4f}")
+    print(f"  Avg predicted regret vs oracle: {regret_metrics['avg_predicted_regret']:.4f}")
+    print(f"  Avg identity regret vs oracle: {regret_metrics['avg_identity_regret']:.4f}")
+    print(
+        f"  Predicted improves over identity: "
+        f"{regret_metrics['predicted_beats_identity_rate']:.4f}"
+    )
+    print(f"  Oracle exact-match accuracy: {regret_metrics['exact_match_accuracy']:.4f}")
 
     # Metadata
     metadata = {
@@ -1185,12 +1300,17 @@ def train(
         "gil_enabled": _gil_enabled(),
         "val_ratio": val_ratio,
         "label_smoothing": label_smoothing,
-        "final_val_loss": final_metrics["loss"],
-        "final_val_accuracy": final_metrics["accuracy"],
+        "final_val_loss": float(final_metrics["weighted_loss"]),
+        "final_val_weighted_loss": float(final_metrics["weighted_loss"]),
+        "final_val_ce_loss": float(final_metrics["ce_loss"]),
+        "final_val_accuracy": float(final_metrics["accuracy"]),
+        "final_val_confusion_matrix": cast(np.ndarray, final_metrics["confusion_matrix"]).tolist(),
+        "final_val_per_class_stats": cast(list[dict], final_metrics["per_class_stats"]),
         "best_val_loss": best_val_loss,
         "training_time_minutes": total_time / 60,
         "num_train_samples": len(train_features),
         "num_val_samples": len(val_features),
+        "validation_regret": regret_metrics,
     }
     metadata_path = output_dir / "learned_reorder_metadata.json"
     with open(metadata_path, "w") as f:
@@ -1202,51 +1322,65 @@ def train(
         wandb.finish()
 
 
-def evaluate_model(model: nn.Module, test_chunks: list[bytes]) -> dict:
-    from ml.features import extract_reorder_feature_vector
-
+def evaluate_model(model: nn.Module, test_chunks: list[bytes], device: torch.device) -> dict:
     model.eval()
     correct_predictions = 0
-    total_original_entropy = 0.0
-    total_transformed_entropy = 0.0
-    total_best_entropy = 0.0
+    total_identity_cost = 0.0
+    total_predicted_cost = 0.0
+    total_oracle_cost = 0.0
+    predicted_beats_identity = 0
+
+    if not test_chunks:
+        return {
+            "avg_identity_cost": 0.0,
+            "avg_predicted_cost": 0.0,
+            "avg_oracle_cost": 0.0,
+            "avg_predicted_regret": 0.0,
+            "avg_identity_regret": 0.0,
+            "predicted_beats_identity_rate": 0.0,
+            "exact_match_accuracy": 0.0,
+        }
 
     with torch.no_grad():
         for chunk in tqdm(test_chunks, desc="Evaluating", unit="chunk"):
             feature_vec = torch.tensor(
-                extract_reorder_feature_vector(chunk), dtype=torch.float32
+                extract_reorder_feature_vector(chunk), dtype=torch.float32, device=device
             ).unsqueeze(0)
 
-            probs = model(feature_vec).squeeze()
-            predicted_actions = (probs > 0.5).nonzero(as_tuple=True)[0].tolist()
+            logits = model(feature_vec)
+            predicted_index = int(logits.argmax(dim=1).item())
+            predicted_actions = VALID_CHAINS[predicted_index]
+            oracle_index = optimal_chain_index_for_block_empirical(chunk)
+            oracle_actions = VALID_CHAINS[oracle_index]
 
-            original_entropy = compute_entropy(chunk)
-            best_actions = optimal_transforms_for_block_empirical(chunk)
+            identity_cost = evaluate_transform_chain(chunk, VALID_CHAINS[0])
 
-            if predicted_actions:
-                try:
-                    predicted_entropy = evaluate_transform_chain(chunk, tuple(predicted_actions))
-                except Exception:
-                    predicted_entropy = original_entropy
-            else:
-                predicted_entropy = original_entropy
+            try:
+                predicted_cost = evaluate_transform_chain(chunk, predicted_actions)
+            except Exception:
+                predicted_cost = identity_cost
 
-            if best_actions:
-                best_entropy = evaluate_transform_chain(chunk, tuple(best_actions))
-            else:
-                best_entropy = original_entropy
+            try:
+                oracle_cost = evaluate_transform_chain(chunk, oracle_actions)
+            except Exception:
+                oracle_cost = identity_cost
 
-            total_original_entropy += original_entropy
-            total_transformed_entropy += predicted_entropy
-            total_best_entropy += best_entropy
+            total_identity_cost += identity_cost
+            total_predicted_cost += predicted_cost
+            total_oracle_cost += oracle_cost
 
-            if set(predicted_actions) == set(best_actions):
+            if predicted_index == oracle_index:
                 correct_predictions += 1
+            if predicted_cost < identity_cost:
+                predicted_beats_identity += 1
 
     n = len(test_chunks)
     return {
-        "avg_original_entropy": total_original_entropy / n,
-        "avg_predicted_entropy": total_transformed_entropy / n,
-        "avg_best_entropy": total_best_entropy / n,
+        "avg_identity_cost": total_identity_cost / n,
+        "avg_predicted_cost": total_predicted_cost / n,
+        "avg_oracle_cost": total_oracle_cost / n,
+        "avg_predicted_regret": (total_predicted_cost - total_oracle_cost) / n,
+        "avg_identity_regret": (total_identity_cost - total_oracle_cost) / n,
+        "predicted_beats_identity_rate": predicted_beats_identity / n,
         "exact_match_accuracy": correct_predictions / n,
     }
