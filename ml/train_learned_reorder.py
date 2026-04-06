@@ -741,15 +741,52 @@ def _label_distribution(labels: np.ndarray, chain_names: list[str]) -> dict[str,
     return {chain_names[idx]: int(counts[idx]) for idx in np.flatnonzero(counts)}
 
 
-def _present_class_weights(labels: np.ndarray, num_classes: int) -> tuple[np.ndarray, int]:
+def _present_class_weights(
+    labels: np.ndarray, num_classes: int, weight_cap: float = 3.0
+) -> tuple[np.ndarray, int]:
     counts = np.bincount(labels, minlength=num_classes).astype(np.float32)
     present = counts > 0
     weights = np.zeros(num_classes, dtype=np.float32)
     if present.any():
         present_weights = counts[present].sum() / np.maximum(counts[present], 1.0)
         present_weights /= present_weights.mean()
+        present_weights = np.clip(present_weights, None, weight_cap)
         weights[present] = present_weights
     return weights, int(present.sum())
+
+
+def _calibrate_temperature(
+    model: nn.Module,
+    val_features: torch.Tensor,
+    val_labels: torch.Tensor,
+    device: torch.device,
+    logit_mask: torch.Tensor | None,
+) -> float:
+    """Post-hoc temperature scaling: learn a scalar T that minimises NLL on the val set.
+
+    Dividing logits by T > 1 softens overconfident predictions; T < 1 sharpens
+    underconfident ones. The temperature does not affect argmax (Rust inference) but
+    improves calibration of the confidence scores shown by the Python inference command.
+    """
+    model.eval()
+    with torch.no_grad():
+        logits = model(val_features.to(device))
+        if logit_mask is not None:
+            logits = logits + logit_mask
+    logits = logits.detach()
+    labels = val_labels.to(device)
+
+    temperature = nn.Parameter(torch.ones(1, device=device))
+    optim_t = torch.optim.LBFGS([temperature], lr=0.5, max_iter=100, line_search_fn="strong_wolfe")
+
+    def _step() -> torch.Tensor:
+        optim_t.zero_grad()
+        loss = F.cross_entropy(logits / temperature.clamp(min=1e-3), labels)
+        loss.backward()
+        return loss
+
+    optim_t.step(_step)
+    return float(temperature.clamp(min=1e-3).item())
 
 
 def evaluate_model_on_data(
@@ -900,6 +937,7 @@ def train(
     patience: int = 0,
     min_delta: float = 1e-4,
     domain: str = "text",
+    weight_cap: float = 3.0,
 ) -> None:
     """Train the image transform policy MLP with empirical chain labels.
 
@@ -927,6 +965,8 @@ def train(
         patience: Early stopping patience in steps (0 = disabled). Default 0.
         min_delta: Minimum EMA improvement for early stopping. Default 1e-4.
         domain: Training domain: 'text' for text/binary, 'image' for image transforms.
+        weight_cap: Maximum per-class weight multiplier. Clips inverse-frequency weights so
+            rare classes never dominate more than this factor above the mean. Default 3.0.
     """
     if domain == "image":
         active_chain_recipes = IMAGE_CHAIN_RECIPES
@@ -1249,7 +1289,7 @@ def train(
         num_classes=num_chains,
     )
     model.to(dev)
-    class_weights, num_train_classes = _present_class_weights(train_labels, num_chains)
+    class_weights, num_train_classes = _present_class_weights(train_labels, num_chains, weight_cap)
 
     # Build a fixed additive logit mask: 0 for present classes, -inf for absent.
     # Applying this mask to model outputs before every loss computation and argmax
@@ -1285,6 +1325,9 @@ def train(
         label_smoothing=effective_label_smoothing,
     )
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
+    scheduler = optim.lr_scheduler.CosineAnnealingLR(
+        optimizer, T_max=max(1, epochs), eta_min=learning_rate * 1e-2
+    )
 
     print(f"Model name base: {model_base_name}")
 
@@ -1413,6 +1456,9 @@ def train(
         val_ce_loss = float(val_metrics["ce_loss"])
         val_acc = float(val_metrics["accuracy"])
 
+        scheduler.step()
+        current_lr = scheduler.get_last_lr()[0]
+
         epoch_time = time.time() - epoch_start
 
         # Log to W&B
@@ -1429,7 +1475,7 @@ def train(
                     "val_macro_recall": float(val_metrics.get("macro_recall", 0)),
                     "val_prediction_entropy": float(val_metrics.get("prediction_entropy", 0)),
                     "epoch_time": epoch_time,
-                    "learning_rate": optimizer.param_groups[0]["lr"],
+                    "learning_rate": current_lr,
                     "ema_loss": ema_loss,
                     "global_step": global_step,
                 }
@@ -1516,7 +1562,11 @@ def train(
     print(np.array2string(cast(np.ndarray, final_metrics["confusion_matrix"]), max_line_width=200))
 
     regret_metrics = evaluate_model(
-        model, val_chunks, dev, valid_chains=active_valid_chains, chain_names=active_chain_names,
+        model,
+        val_chunks,
+        dev,
+        valid_chains=active_valid_chains,
+        chain_names=active_chain_names,
         logit_mask=logit_mask,
     )
     print("\nValidation compression regret:")
@@ -1530,6 +1580,12 @@ def train(
     )
     print(f"  Oracle exact-match accuracy: {regret_metrics['exact_match_accuracy']:.4f}")
 
+    # Temperature calibration on val set (post-hoc; does not affect argmax / Rust inference)
+    temperature = _calibrate_temperature(
+        model, val_dataset.tensors[0], val_dataset.tensors[1], dev, logit_mask
+    )
+    print(f"Temperature scaling: T = {temperature:.4f}")
+
     # Metadata
     present_class_indices = sorted(int(i) for i in np.where(~absent_mask)[0])
     metadata = {
@@ -1537,6 +1593,7 @@ def train(
         "input_dim": 32,
         "hidden_dim": hidden_dim,
         "num_chains": num_chains,
+        "temperature": temperature,
         "present_class_indices": present_class_indices,
         "action_names": ACTION_NAMES,
         "chain_names": active_chain_names,
@@ -1555,6 +1612,7 @@ def train(
         "gil_enabled": _gil_enabled(),
         "val_ratio": val_ratio,
         "label_smoothing": label_smoothing,
+        "weight_cap": weight_cap,
         "final_val_loss": float(final_metrics["weighted_loss"]),
         "final_val_weighted_loss": float(final_metrics["weighted_loss"]),
         "final_val_ce_loss": float(final_metrics["ce_loss"]),
@@ -1586,11 +1644,19 @@ def train(
 
     present_classes_path = bin_dir / f"{prefix}_present_classes.bin"
     import struct as _struct
+
     with open(present_classes_path, "wb") as _f:
         _f.write(_struct.pack("<I", len(present_class_indices)))
         for _idx in present_class_indices:
             _f.write(_struct.pack("<I", _idx))
-    print(f"Present class indices exported to {present_classes_path} ({len(present_class_indices)} classes)")
+    print(
+        f"Present class indices exported to {present_classes_path} ({len(present_class_indices)} classes)"
+    )
+
+    temperature_path = bin_dir / f"{prefix}_temperature.bin"
+    with open(temperature_path, "wb") as _f:
+        _f.write(_struct.pack("<f", temperature))
+    print(f"Temperature exported to {temperature_path} (T={temperature:.4f})")
 
     # Finish W&B run
     if use_wandb:

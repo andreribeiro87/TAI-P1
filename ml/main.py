@@ -148,6 +148,11 @@ def train_reorder(
         "--domain",
         help="Training domain: 'text' for text/binary, 'image' for image transforms",
     ),
+    weight_cap: float = typer.Option(
+        3.0,
+        "--weight-cap",
+        help="Max per-class weight multiplier (clips inverse-frequency weights). Default 3.0.",
+    ),
 ) -> None:
     """Train the transform-chain MLP using empirical evaluation."""
     train_reorder_model(
@@ -174,6 +179,7 @@ def train_reorder(
         patience=patience,
         min_delta=min_delta,
         domain=domain,
+        weight_cap=weight_cap,
     )
 
 
@@ -379,17 +385,23 @@ def inference(
     chain_names = [f"chain_{idx}" for idx in range(num_chains)]
     chain_recipes: list[list[str]] = [[] for _ in range(num_chains)]
     present_class_indices: list[int] = list(range(num_chains))
+    temperature: float = 1.0
     if metadata_path.exists():
         with metadata_path.open() as handle:
             metadata = json.load(handle)
         chain_names = metadata.get("chain_names", chain_names)[:num_chains]
         chain_recipes = metadata.get("chain_recipes", chain_recipes)[:num_chains]
         present_class_indices = metadata.get("present_class_indices", present_class_indices)
+        temperature = float(metadata.get("temperature", 1.0))
 
     logit_mask = torch.full((num_chains,), float("-inf"))
     for idx in present_class_indices:
         if idx < num_chains:
             logit_mask[idx] = 0.0
+    temperature_tensor = torch.tensor(temperature)
+    typer.echo(
+        f"Temperature: {temperature:.4f} {'(calibrated)' if temperature != 1.0 else '(uncalibrated)'}"
+    )
 
     typer.echo("\n" + "=" * 70)
     typer.echo("INFERENCE RESULTS")
@@ -435,7 +447,7 @@ def inference(
             features_tensor = torch.tensor(vec, dtype=torch.float32).unsqueeze(0)
 
             with torch.no_grad():
-                logits = model(features_tensor).squeeze(0) + logit_mask
+                logits = (model(features_tensor).squeeze(0) + logit_mask) / temperature_tensor
                 probs = F.softmax(logits, dim=-1).numpy()
 
             chunk_results.append(
@@ -490,9 +502,7 @@ def inference(
 
         # Sort by confidence within present classes only
         present_set = set(present_class_indices)
-        sorted_indices = [
-            i for i in np.argsort(mean_probs)[::-1] if i in present_set
-        ]
+        sorted_indices = [i for i in np.argsort(mean_probs)[::-1] if i in present_set]
 
         typer.echo(f"\n{'Chain':<32} {'Mean':>8} {'Max':>8} {'Std':>8} {'Recipe'}")
         typer.echo("─" * 55)
