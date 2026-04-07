@@ -550,14 +550,18 @@ def train_xgb(
     sample_rate: float = typer.Option(
         0.1, "--sample-rate", help="Sampling rate for legacy simulated training examples"
     ),
-    max_files: int = typer.Option(100, "--max-files", help="Maximum number of corpus files"),
+    max_files: int | None = typer.Option(
+        None,
+        "--max-files",
+        help="Maximum number of corpus files to load (default: all)",
+    ),
     mode: str = typer.Option(
         "empirical-models",
         "--mode",
         help="empirical-models or legacy-simulated-bytes",
     ),
     block_size: int = typer.Option(
-        65_536,
+        32_768,
         "--block-size",
         help="Chunk size for empirical model training",
     ),

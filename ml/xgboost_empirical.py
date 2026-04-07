@@ -174,7 +174,7 @@ def _read_file(path: Path) -> bytes | None:
 
 def _load_corpus_files(
     corpus_dir: Path,
-    max_files: int,
+    max_files: int | None,
     max_docs: int | None,
     io_workers: int | None,
     parallel_mode: str,
@@ -184,7 +184,7 @@ def _load_corpus_files(
     for path in corpus_dir.rglob("*"):
         if corpus_file_is_candidate(path, SKIP_TRAINING_ARTIFACT_SUFFIXES):
             file_paths.append(path)
-            if len(file_paths) >= file_limit:
+            if file_limit is not None and len(file_paths) >= file_limit:
                 break
 
     if not file_paths:
@@ -250,7 +250,7 @@ def _cache_path(
     corpus_dir: Path,
     cache_dir: Path,
     block_size: int,
-    max_files: int,
+    max_files: int | None,
     max_docs: int | None,
     max_chunks: int | None,
     objective: str,
@@ -401,7 +401,7 @@ def _evaluate_chunk(
 def _prepare_empirical_training_data(
     corpus_dir: Path,
     block_size: int,
-    max_files: int,
+    max_files: int | None,
     max_docs: int | None,
     max_chunks: int | None,
     objective: str,
@@ -445,6 +445,12 @@ def _prepare_empirical_training_data(
     chunks = _chunk_documents(documents, block_size=block_size, max_chunks=max_chunks)
     if not chunks:
         raise ValueError("No chunks available for empirical XGBoost training")
+
+    print(
+        "  Loaded "
+        f"{len(documents):,} documents into {len(chunks):,} chunk(s) "
+        f"with block size {block_size:,} bytes"
+    )
 
     if io_workers is None:
         io_workers = _default_parallel_workers(len(chunks))
@@ -563,8 +569,8 @@ def train_empirical_xgboost_selector(
     n_estimators: int = 200,
     max_depth: int = 6,
     learning_rate: float = 0.1,
-    max_files: int = 100,
-    block_size: int = 65_536,
+    max_files: int | None = None,
+    block_size: int = 32_768,
     max_docs: int | None = None,
     max_chunks: int | None = None,
     objective: str = "balanced",

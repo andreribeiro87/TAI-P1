@@ -126,7 +126,7 @@ def discover_document_paths(
 
 def classify_document_path(
     path: Path,
-    peek_bytes: int = 65_536,
+    peek_bytes: int = 32_768,
     skip_suffixes: frozenset[str] = _DEFAULT_SKIP_SUFFIXES,
 ) -> BlockType:
     data = read_document_peek(path, peek_bytes, skip_suffixes)
@@ -139,7 +139,7 @@ class CorpusEpochSampler:
     min_per_type: int = 2
     sample_size: int | None = None
     seed: int | None = None
-    peek_bytes: int = 65_536
+    peek_bytes: int = 32_768
     scope: DocumentScope = DocumentScope.TOP_LEVEL
     skip_suffixes: frozenset[str] = field(default_factory=lambda: _DEFAULT_SKIP_SUFFIXES)
     _paths: list[Path] = field(default_factory=list, repr=False, init=False)

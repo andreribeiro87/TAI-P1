@@ -259,8 +259,9 @@ def train_xgboost_meta_selector(
     max_depth: int = 6,
     learning_rate: float = 0.1,
     sample_rate: float = 0.1,
-    max_files: int = 100,
-    block_size: int = 65_536,
+    mode: str = "empirical-models",
+    max_files: int | None = None,
+    block_size: int = 32_768,
     max_docs: int | None = None,
     max_chunks: int | None = None,
     objective: str = "balanced",
@@ -279,6 +280,11 @@ def train_xgboost_meta_selector(
     Trains separate regressors for each model to predict its
     cross-entropy error, then combines them into confidence weights.
     """
+    if mode != "empirical-models":
+        raise ValueError(
+            "Only mode='empirical-models' is currently supported by train_xgboost_meta_selector"
+        )
+
     return train_empirical_xgboost_selector(
         corpus_dir=corpus_dir,
         output_dir=output_dir,
