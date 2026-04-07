@@ -22,46 +22,43 @@ if TYPE_CHECKING:
 
 
 class LearnedReorderMLP(nn.Module):
-    """Gated residual MLP for transform-chain selection.
+    """Gated residual MLP for transform-chain classification.
 
     Architecture:
-    - Input: 32-dimensional feature vector
-    - Hidden: context-gated hidden state
-    - Residual: one hidden-to-hidden refinement layer
+    - Input: 32-dimensional reorder feature vector
+    - Hidden: SiLU-activated projection
+    - Gate: Sigmoid gate computed from the same input
+    - Residual refinement: one hidden-to-hidden SiLU block
     - Output: logits over valid transform chains
-
-    The output is a single chain classification, which allows the model to
-    learn transform co-occurrence and ordering directly instead of relying on
-    hand-written action post-processing rules.
     """
 
     def __init__(
         self,
         input_dim: int = 32,
-        hidden_dim: int = 96,
-        num_classes: int = 23,
+        hidden_dim: int = 128,
+        num_classes: int | None = None,
+        num_actions: int | None = None,
     ) -> None:
         super().__init__()
 
         self.input_dim = input_dim
         self.hidden_dim = hidden_dim
+        if num_classes is None:
+            num_classes = num_actions if num_actions is not None else 24
         self.num_classes = num_classes
 
         self.layer1 = nn.Linear(input_dim, hidden_dim)
         self.gate = nn.Linear(input_dim, hidden_dim)
-        self.layer2 = nn.Linear(hidden_dim, hidden_dim)
+        self.hidden = nn.Linear(hidden_dim, hidden_dim)
         self.output = nn.Linear(hidden_dim, num_classes)
         self.silu = nn.SiLU()
+        self.sigmoid = nn.Sigmoid()
 
     def forward(self, x: Tensor) -> Tensor:
         hidden = self.silu(self.layer1(x))
-        gate = torch.sigmoid(self.gate(x))
-        hidden = hidden * gate
-        hidden = hidden + self.silu(self.layer2(hidden))
-        return self.output(hidden)
-
-    def predict_probabilities(self, x: Tensor) -> Tensor:
-        return F.softmax(self.forward(x), dim=-1)
+        gated = hidden * self.sigmoid(self.gate(x))
+        gated = gated + self.silu(self.hidden(gated))
+        return self.output(gated)
 
 
 class GatedMLPMixer(nn.Module):

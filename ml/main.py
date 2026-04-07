@@ -378,9 +378,19 @@ def inference(
 
     # Resolve metadata: prefer domain-prefixed file, fall back to legacy name
     metadata_path = model_path.parent / "learned_reorder_metadata.json"
-    domain_meta_candidates = sorted(model_path.parent.glob("*_learned_reorder_metadata.json"))
-    if domain_meta_candidates:
-        metadata_path = domain_meta_candidates[0]
+    model_domain = None
+    for candidate_domain in ("text", "image"):
+        if model_path.stem.startswith(f"{candidate_domain}_"):
+            model_domain = candidate_domain
+            break
+    if model_domain is not None:
+        domain_metadata = model_path.parent / f"{model_domain}_learned_reorder_metadata.json"
+        if domain_metadata.exists():
+            metadata_path = domain_metadata
+    else:
+        domain_meta_candidates = sorted(model_path.parent.glob("*_learned_reorder_metadata.json"))
+        if domain_meta_candidates:
+            metadata_path = domain_meta_candidates[0]
 
     chain_names = [f"chain_{idx}" for idx in range(num_chains)]
     chain_recipes: list[list[str]] = [[] for _ in range(num_chains)]
