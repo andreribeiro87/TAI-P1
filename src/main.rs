@@ -5,7 +5,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 use tai_p1::{
     compress::{compress, compress_parallel},
     decompress::decompress,
-    heuristic::{HeuristicMode, infer_model_by_file},
+    heuristic::{HeuristicMode, InferredCompressionPlan, infer_compression_plan},
     lcg::{create_lcg_with_seed, pack_u2},
     mmap::mmap_read,
     model::ModelKind,
@@ -256,20 +256,41 @@ fn default_transform_pipeline_for_model(
     }
 }
 
-fn resolve_requested_model(requested: Option<ModelKind>, input: &PathBuf) -> ModelKind {
-    let selected = requested.unwrap_or_else(|| {
-        infer_model_by_file(input.to_str().unwrap_or(""), HeuristicMode::NormalFast)
-    });
+fn actions_to_pipeline(actions: &[TransformAction]) -> (Vec<Box<dyn Transformation>>, Vec<String>) {
+    let names: Vec<String> = if actions.is_empty() {
+        vec!["Identity".to_string()]
+    } else {
+        actions.iter().map(|action| format!("{action:?}")).collect()
+    };
+    let chain = actions.iter().map(action_to_boxed).collect();
+    (chain, names)
+}
+
+fn resolve_requested_plan(
+    requested: Option<ModelKind>,
+    input: &PathBuf,
+) -> InferredCompressionPlan {
+    let selected = requested.unwrap_or(ModelKind::HeuristicNormalFast);
 
     match selected {
-        ModelKind::HeuristicFast
-        | ModelKind::HeuristicNormalFast
-        | ModelKind::HeuristicNormalAccurate
-        | ModelKind::HeuristicAccurate => infer_model_by_file(
-            input.to_str().unwrap_or(""),
-            HeuristicMode::from_str(selected.label().split(" (").next().unwrap_or("normal-fast")),
-        ),
-        _ => selected,
+        ModelKind::HeuristicFast => {
+            infer_compression_plan(input.to_str().unwrap_or(""), HeuristicMode::Fast)
+        }
+        ModelKind::HeuristicNormalFast => {
+            infer_compression_plan(input.to_str().unwrap_or(""), HeuristicMode::NormalFast)
+        }
+        ModelKind::HeuristicNormalAccurate => {
+            infer_compression_plan(input.to_str().unwrap_or(""), HeuristicMode::NormalAccurate)
+        }
+        ModelKind::HeuristicAccurate => {
+            infer_compression_plan(input.to_str().unwrap_or(""), HeuristicMode::Accurate)
+        }
+        _ => InferredCompressionPlan {
+            model: selected,
+            transform_actions: None,
+            shortlist: vec![selected],
+            used_empirical_selector: false,
+        },
     }
 }
 
@@ -289,12 +310,17 @@ fn main() {
                 std::process::exit(1);
             });
 
-            let model = resolve_requested_model(model, &input);
+            let plan = resolve_requested_plan(model, &input);
+            let model = plan.model;
 
             let (chain, transform_names) = if transforms.is_empty()
                 || transforms.iter().any(|t| matches!(t, CliTransform::Auto))
             {
-                default_transform_pipeline_for_model(model, &data)
+                if let Some(actions) = &plan.transform_actions {
+                    actions_to_pipeline(actions)
+                } else {
+                    default_transform_pipeline_for_model(model, &data)
+                }
             } else {
                 let chain = boxed_transform_pipeline(&transforms);
                 let names: Vec<String> = transforms.iter().map(|t| format!("{t:?}")).collect();
@@ -304,6 +330,15 @@ fn main() {
                 chain.iter().map(|b| b.as_ref()).collect();
 
             println!("model: {}", model.label());
+            if plan.used_empirical_selector {
+                let shortlist = plan
+                    .shortlist
+                    .iter()
+                    .map(|kind| kind.label())
+                    .collect::<Vec<_>>()
+                    .join(" | ");
+                println!("empirical shortlist: {shortlist}");
+            }
             println!("transform pipeline: {}", transform_names.join(" → "));
             if let Some(bs) = block_size {
                 println!("parallel block size: {} bytes", bs);

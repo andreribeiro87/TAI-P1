@@ -1,38 +1,31 @@
-//! XGBoost meta-selector model for compression model confidence weighting.
+//! Empirical XGBoost runtime selector for chunk-level model selection.
 //!
-//! This module implements a pure-Rust XGBoost inference engine that loads
-//! pre-trained XGBoost models from JSON files and predicts confidence weights
-//! for each compression model based on the 41-dimensional feature vector.
-//!
-//! XGBoost is used as a meta-selector: instead of predicting the next byte,
-//! it predicts which subset of the other compression models is likely to be
-//! most accurate for the current context.
+//! The offline training pipeline writes one regressor per candidate model plus
+//! a metadata file describing the feature dimension, transform mode, shortlist
+//! size, and candidate set. This module loads those artifacts and ranks models
+//! for a given byte chunk using the same reorder-feature extractor that was used
+//! during training.
 
-use std::path::PathBuf;
-use std::sync::OnceLock;
+use std::{
+    borrow::Cow,
+    fs, io,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+    time::SystemTime,
+};
 
 use serde::Deserialize;
 
-use crate::model::feature_vec::FeatureVecBuilder;
-
-pub const NUM_MODELS: usize = 14;
-
-pub const MODEL_NAMES: [&str; NUM_MODELS] = [
-    "ppm_1",
-    "ppm_2",
-    "ppm_4",
-    "ppm_8",
-    "markov_n",
-    "ctw",
-    "fenwick_0",
-    "fenwick_1",
-    "match_model",
-    "sam",
-    "mamba3",
-    "rwkv",
-    "knn",
-    "mondrian",
-];
+use crate::{
+    model::ModelKind,
+    transformation::{
+        Transformation, apply_forward_chain,
+        learned_reorder::{
+            REORDER_INPUT_DIM, TransformAction, TransformPolicy, extract_mlp_features,
+            select_transformations,
+        },
+    },
+};
 
 static XGB_WEIGHTS_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -44,6 +37,49 @@ pub fn xgb_weights_dir() -> PathBuf {
                 .unwrap_or_else(|_| PathBuf::from("weights/xgb"))
         })
         .clone()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectorTransformMode {
+    Raw,
+    LearnedReorder,
+}
+
+impl SelectorTransformMode {
+    fn from_metadata(value: Option<&str>) -> Self {
+        match value.unwrap_or("learned-reorder") {
+            "raw" | "identity" | "none" => SelectorTransformMode::Raw,
+            _ => SelectorTransformMode::LearnedReorder,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RankedModelCandidate {
+    pub name: String,
+    pub model_kind: ModelKind,
+    pub predicted_cost: f32,
+}
+
+#[derive(Debug, Clone)]
+pub struct RuntimeModelRecommendation {
+    pub transform_actions: Vec<TransformAction>,
+    pub ranked_models: Vec<RankedModelCandidate>,
+    pub top_k: usize,
+    pub block_size: usize,
+    pub objective: Option<String>,
+    pub transform_mode: SelectorTransformMode,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct EmpiricalSelectorMetadata {
+    mode: Option<String>,
+    feature_dim: usize,
+    candidate_names: Vec<String>,
+    top_k: Option<usize>,
+    block_size: Option<usize>,
+    objective: Option<String>,
+    transform_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -58,14 +94,9 @@ struct XgbLearner {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
 struct LearnerModelParam {
     #[serde(rename = "base_score")]
     base_score: String,
-    #[serde(rename = "num_feature")]
-    num_feature: String,
-    #[serde(rename = "num_class")]
-    num_class: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -74,27 +105,13 @@ struct GradientBooster {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
 struct GbtreeModel {
-    #[serde(rename = "gbtree_model_param")]
-    gbtree_model_param: GbtreeModelParam,
     #[serde(rename = "trees")]
     trees: Vec<XgbTree>,
-    #[serde(rename = "tree_info")]
-    tree_info: Vec<i32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
-struct GbtreeModelParam {
-    #[serde(rename = "num_trees")]
-    num_trees: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[allow(dead_code)]
 struct XgbTree {
-    id: i32,
     #[serde(rename = "left_children")]
     left_children: Vec<i32>,
     #[serde(rename = "right_children")]
@@ -107,14 +124,6 @@ struct XgbTree {
     default_left: XgbByteArray,
     #[serde(rename = "base_weights")]
     base_weights: Vec<f32>,
-    #[serde(rename = "loss_changes")]
-    loss_changes: Vec<f32>,
-    #[serde(rename = "sum_hessian")]
-    sum_hessian: Vec<f32>,
-    #[serde(rename = "base_weight")]
-    base_weight: Option<f32>,
-    #[serde(rename = "leaf_child_count")]
-    leaf_child_count: Option<Vec<i32>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -134,7 +143,7 @@ impl XgbByteArray {
 }
 
 #[derive(Debug, Clone)]
-pub struct XgbTreeData {
+struct XgbTreeData {
     left_children: Vec<i32>,
     right_children: Vec<i32>,
     split_conditions: Vec<f32>,
@@ -146,7 +155,7 @@ pub struct XgbTreeData {
 impl From<XgbTree> for XgbTreeData {
     fn from(tree: XgbTree) -> Self {
         let default_left: Vec<bool> = (0..tree.left_children.len())
-            .map(|i| tree.default_left.get_bool(i))
+            .map(|index| tree.default_left.get_bool(index))
             .collect();
 
         Self {
@@ -161,27 +170,51 @@ impl From<XgbTree> for XgbTreeData {
 }
 
 #[derive(Debug, Clone)]
-pub struct XgbRegressorModel {
+struct XgbRegressorModel {
     trees: Vec<XgbTreeData>,
     base_score: f32,
 }
 
 impl XgbRegressorModel {
+    fn load(path: &Path) -> io::Result<Self> {
+        let content = fs::read_to_string(path)?;
+        let json: XgbJsonRoot = serde_json::from_str(&content).map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("failed to parse XGBoost JSON at {}: {err}", path.display()),
+            )
+        })?;
+
+        let base_score = json
+            .learner
+            .learner_model_param
+            .base_score
+            .parse()
+            .unwrap_or(0.5);
+        let trees = json
+            .learner
+            .gradient_booster
+            .model
+            .trees
+            .into_iter()
+            .map(XgbTreeData::from)
+            .collect();
+        Ok(Self { trees, base_score })
+    }
+
     fn predict_single_tree(&self, features: &[f32], tree: &XgbTreeData) -> f32 {
         let mut node = 0usize;
-
         loop {
             if tree.left_children[node] == -1 {
                 return tree.base_weights[node];
             }
 
-            let feat_idx = tree.split_indices[node] as usize;
-            if feat_idx >= features.len() {
+            let feature_index = tree.split_indices[node] as usize;
+            if feature_index >= features.len() {
                 return tree.base_weights[node];
             }
 
-            let split_val = tree.split_conditions[node];
-            let go_left = if features[feat_idx] <= split_val {
+            let go_left = if features[feature_index] <= tree.split_conditions[node] {
                 true
             } else {
                 tree.default_left[node]
@@ -195,155 +228,217 @@ impl XgbRegressorModel {
         }
     }
 
-    pub fn predict(&self, features: &[f32; 41]) -> f32 {
+    fn predict(&self, features: &[f32]) -> f32 {
         let mut sum = self.base_score;
-
         for tree in &self.trees {
             sum += self.predict_single_tree(features, tree);
         }
-
         sum
     }
 }
 
 #[derive(Debug, Clone)]
-pub struct XgbMetaSelector {
-    models: Vec<XgbRegressorModel>,
-    model_names: Vec<String>,
+struct CandidateRegressor {
+    name: String,
+    model_kind: ModelKind,
+    regressor: XgbRegressorModel,
 }
 
-impl XgbMetaSelector {
-    pub fn load() -> Self {
-        let mut models = Vec::with_capacity(NUM_MODELS);
-        let mut model_names = Vec::with_capacity(NUM_MODELS);
+#[derive(Debug, Clone)]
+pub struct EmpiricalXgbSelector {
+    feature_dim: usize,
+    top_k: usize,
+    block_size: usize,
+    objective: Option<String>,
+    transform_mode: SelectorTransformMode,
+    candidates: Vec<CandidateRegressor>,
+}
 
-        for name in &MODEL_NAMES {
-            let model = Self::load_model(name);
-            models.push(model);
-            model_names.push(name.to_string());
-        }
-
-        Self {
-            models,
-            model_names,
-        }
+impl EmpiricalXgbSelector {
+    pub fn maybe_load() -> Option<Self> {
+        Self::load().ok()
     }
 
-    fn load_model(model_name: &str) -> XgbRegressorModel {
-        let path = xgb_weights_dir().join(format!("xgb_{model_name}.json"));
-
-        if !path.exists() {
-            panic!(
-                "XGBoost weights not found at {:?}. Run training first: uv run ml train-xgb",
-                path
-            );
+    pub fn load() -> io::Result<Self> {
+        let dir = xgb_weights_dir();
+        let (metadata_path, metadata) = load_latest_empirical_metadata(&dir)?;
+        if metadata.feature_dim != REORDER_INPUT_DIM {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "unsupported empirical selector feature dimension {} in {}",
+                    metadata.feature_dim,
+                    metadata_path.display()
+                ),
+            ));
         }
 
-        let content = std::fs::read_to_string(&path).unwrap_or_else(|e| {
-            panic!("Failed to read XGBoost weights at {:?}: {}", path, e);
-        });
+        let mut candidates = Vec::with_capacity(metadata.candidate_names.len());
+        for name in &metadata.candidate_names {
+            let model_kind = candidate_name_to_model_kind(name).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unknown empirical selector candidate '{name}'"),
+                )
+            })?;
+            let regressor_path = dir.join(format!("xgb_{name}.json"));
+            let regressor = XgbRegressorModel::load(&regressor_path)?;
+            candidates.push(CandidateRegressor {
+                name: name.clone(),
+                model_kind,
+                regressor,
+            });
+        }
 
-        let json: XgbJsonRoot = serde_json::from_str(&content).unwrap_or_else(|e| {
-            panic!("Failed to parse XGBoost JSON at {:?}: {}", path, e);
-        });
+        Ok(Self {
+            feature_dim: metadata.feature_dim,
+            top_k: metadata.top_k.unwrap_or(3).max(1),
+            block_size: metadata.block_size.unwrap_or(65_536).max(1),
+            objective: metadata.objective,
+            transform_mode: SelectorTransformMode::from_metadata(
+                metadata.transform_mode.as_deref(),
+            ),
+            candidates,
+        })
+    }
 
-        let base_score: f32 = json
-            .learner
-            .learner_model_param
-            .base_score
-            .parse()
-            .unwrap_or(0.5);
+    pub fn top_k(&self) -> usize {
+        self.top_k
+    }
 
-        let trees: Vec<XgbTreeData> = json
-            .learner
-            .gradient_booster
-            .model
-            .trees
-            .into_iter()
-            .map(XgbTreeData::from)
+    pub fn block_size(&self) -> usize {
+        self.block_size
+    }
+
+    pub fn candidate_count(&self) -> usize {
+        self.candidates.len()
+    }
+
+    pub fn recommend_for_data(&self, data: &[u8]) -> io::Result<RuntimeModelRecommendation> {
+        let transform_actions = match self.transform_mode {
+            SelectorTransformMode::Raw => Vec::new(),
+            SelectorTransformMode::LearnedReorder => select_transformations(data),
+        };
+
+        let transformed = transform_sample(data, &transform_actions);
+        let features = extract_mlp_features(transformed.as_ref());
+        if features.len() != self.feature_dim {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "feature dimension mismatch: metadata expects {}, extracted {}",
+                    self.feature_dim,
+                    features.len()
+                ),
+            ));
+        }
+
+        let mut ranked_models: Vec<RankedModelCandidate> = self
+            .candidates
+            .iter()
+            .map(|candidate| RankedModelCandidate {
+                name: candidate.name.clone(),
+                model_kind: candidate.model_kind,
+                predicted_cost: candidate.regressor.predict(features.as_slice()),
+            })
             .collect();
+        ranked_models.sort_by(|left, right| left.predicted_cost.total_cmp(&right.predicted_cost));
 
-        XgbRegressorModel { trees, base_score }
-    }
-
-    pub fn predict_confidence_weights(&self, features: &[f32; 41]) -> [f32; NUM_MODELS] {
-        let mut predicted_errors = [0.0f32; NUM_MODELS];
-
-        for (i, model) in self.models.iter().enumerate() {
-            predicted_errors[i] = model.predict(features);
-        }
-
-        let mut confidence_weights = [0.0f32; NUM_MODELS];
-        for i in 0..NUM_MODELS {
-            confidence_weights[i] = 1.0 / (predicted_errors[i] + 1.0);
-        }
-
-        let sum: f32 = confidence_weights.iter().sum();
-        if sum > 0.0 {
-            for w in &mut confidence_weights {
-                *w /= sum;
-            }
-        } else {
-            let uniform = 1.0 / NUM_MODELS as f32;
-            for w in &mut confidence_weights {
-                *w = uniform;
-            }
-        }
-
-        confidence_weights
-    }
-
-    pub fn get_model_names(&self) -> &[String] {
-        &self.model_names
+        Ok(RuntimeModelRecommendation {
+            transform_actions,
+            ranked_models,
+            top_k: self.top_k,
+            block_size: self.block_size,
+            objective: self.objective.clone(),
+            transform_mode: self.transform_mode,
+        })
     }
 }
 
-pub struct XgbModel {
-    selector: XgbMetaSelector,
-    feature_builder: FeatureVecBuilder,
-    history: Vec<u8>,
-}
-
-impl XgbModel {
-    pub fn new() -> Self {
-        Self {
-            selector: XgbMetaSelector::load(),
-            feature_builder: FeatureVecBuilder::new(),
-            history: Vec::with_capacity(256),
-        }
-    }
-
-    pub fn predict(&mut self, byte: u8) -> [f32; NUM_MODELS] {
-        let feature =
-            self.feature_builder
-                .build(&self.history, None, self.history.len(), 0, false, 0);
-        let weights = self.selector.predict_confidence_weights(&feature);
-        self.feature_builder.update(byte);
-        self.history.push(byte);
-        if self.history.len() > 256 {
-            self.history.remove(0);
-        }
-        weights
-    }
-
-    pub fn predict_with_features(&self, features: &[f32; 41]) -> [f32; NUM_MODELS] {
-        self.selector.predict_confidence_weights(features)
-    }
-
-    pub fn model_names(&self) -> &[String] {
-        self.selector.get_model_names()
-    }
-
-    pub fn reset(&mut self) {
-        self.feature_builder = FeatureVecBuilder::new();
-        self.history.clear();
+fn candidate_name_to_model_kind(name: &str) -> Option<ModelKind> {
+    match name {
+        "order0" => Some(ModelKind::Order0),
+        "order0_adaptive" => Some(ModelKind::Order0Adaptive),
+        "order1" => Some(ModelKind::Order1),
+        "order2" => Some(ModelKind::Order2),
+        "order3" => Some(ModelKind::Order3),
+        "ppm_lite" => Some(ModelKind::PpmLite),
+        "ppm_z" => Some(ModelKind::PpmZ),
+        "fenwick_order0" => Some(ModelKind::FenwickOrder0),
+        "fenwick_order1" => Some(ModelKind::FenwickOrder1),
+        "fenwick_order2" => Some(ModelKind::FenwickOrder2),
+        "ppm_d" => Some(ModelKind::PpmD),
+        "ppm_star" => Some(ModelKind::PpmStar),
+        "lz77" => Some(ModelKind::Lz77),
+        "lz78" => Some(ModelKind::Lz78),
+        "cmix" => Some(ModelKind::CMix),
+        "fxcmix" => Some(ModelKind::FxCmix),
+        "lstm2" => Some(ModelKind::Lstm2),
+        "glibc_rand_byte" => Some(ModelKind::GlibcRandByte),
+        _ => None,
     }
 }
 
-impl Default for XgbModel {
-    fn default() -> Self {
-        Self::new()
+fn transform_sample<'a>(data: &'a [u8], actions: &[TransformAction]) -> Cow<'a, [u8]> {
+    if actions.is_empty() {
+        return Cow::Borrowed(data);
     }
+
+    let chain = TransformPolicy::new(actions.to_vec()).to_transformations();
+    let transform_refs: Vec<&dyn Transformation> = chain.iter().map(|item| item.as_ref()).collect();
+    let (transformed, _) = apply_forward_chain(data, &transform_refs);
+    Cow::Owned(transformed.into_owned())
+}
+
+fn load_latest_empirical_metadata(dir: &Path) -> io::Result<(PathBuf, EmpiricalSelectorMetadata)> {
+    let mut best: Option<(SystemTime, PathBuf, EmpiricalSelectorMetadata)> = None;
+
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !file_name.ends_with("_metadata.json") {
+            continue;
+        }
+
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let Ok(metadata) = serde_json::from_str::<EmpiricalSelectorMetadata>(&content) else {
+            continue;
+        };
+        if metadata.mode.as_deref() != Some("empirical-models")
+            || metadata.candidate_names.is_empty()
+        {
+            continue;
+        }
+
+        let modified = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        match &best {
+            Some((best_time, _, _)) if modified <= *best_time => {}
+            _ => best = Some((modified, path.clone(), metadata)),
+        }
+    }
+
+    let Some((_, path, metadata)) = best else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "no empirical XGBoost selector metadata found in {}",
+                dir.display()
+            ),
+        ));
+    };
+
+    Ok((path, metadata))
 }
 
 #[cfg(test)]
@@ -351,99 +446,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_model_names_count() {
-        assert_eq!(MODEL_NAMES.len(), NUM_MODELS);
+    fn maps_empirical_candidate_names() {
+        assert_eq!(
+            candidate_name_to_model_kind("order0"),
+            Some(ModelKind::Order0)
+        );
+        assert_eq!(
+            candidate_name_to_model_kind("order0_adaptive"),
+            Some(ModelKind::Order0Adaptive)
+        );
+        assert_eq!(candidate_name_to_model_kind("ppm_z"), Some(ModelKind::PpmZ));
+        assert_eq!(
+            candidate_name_to_model_kind("lstm2"),
+            Some(ModelKind::Lstm2)
+        );
+        assert_eq!(candidate_name_to_model_kind("unknown"), None);
     }
 
     #[test]
-    fn test_confidence_weights_normalize() {
-        let mut weights = [0.1f32; NUM_MODELS];
-        weights[0] = 0.0;
-        weights[1] = 10.0;
-
-        let sum: f32 = weights.iter().sum();
-        if sum > 0.0 {
-            for w in &mut weights {
-                *w /= sum;
-            }
-        }
-
-        let new_sum: f32 = weights.iter().sum();
-        assert!((new_sum - 1.0).abs() < 0.001);
+    fn parses_transform_mode() {
+        assert_eq!(
+            SelectorTransformMode::from_metadata(Some("raw")),
+            SelectorTransformMode::Raw
+        );
+        assert_eq!(
+            SelectorTransformMode::from_metadata(Some("learned-reorder")),
+            SelectorTransformMode::LearnedReorder
+        );
+        assert_eq!(
+            SelectorTransformMode::from_metadata(None),
+            SelectorTransformMode::LearnedReorder
+        );
     }
 
     #[test]
-    fn test_fallback_weights_uniform() {
-        let mut confidence_weights = [0.0f32; NUM_MODELS];
-
-        let sum: f32 = confidence_weights.iter().sum();
-        if sum > 0.0 {
-            for w in &mut confidence_weights {
-                *w /= sum;
-            }
-        } else {
-            let uniform = 1.0 / NUM_MODELS as f32;
-            for w in &mut confidence_weights {
-                *w = uniform;
-            }
-        }
-
-        for w in &confidence_weights {
-            assert!((*w - 1.0 / NUM_MODELS as f32).abs() < 0.001);
-        }
-    }
-
-    #[test]
-    fn test_xgb_weights_dir_default() {
+    fn default_xgb_weights_dir_points_to_repo_weights() {
         let dir = xgb_weights_dir();
         assert!(dir.to_str().unwrap().ends_with("weights/xgb"));
-    }
-
-    #[test]
-    #[ignore = "requires XGBoost weights to be trained first"]
-    fn test_xgb_predict_with_feature_builder() {
-        use crate::model::feature_vec::FeatureVecBuilder;
-
-        let mut xgb = XgbModel::new();
-        let mut fb = FeatureVecBuilder::new();
-        let mut history = Vec::new();
-
-        for i in 0..10 {
-            let byte = (i * 17) as u8;
-            let feature = fb.build(&history, None, history.len(), 0, false, 0);
-            let _weights = xgb.predict_with_features(&feature);
-            fb.update(byte);
-            history.push(byte);
-        }
-
-        let weights = xgb.predict(b'x');
-        assert_eq!(weights.len(), NUM_MODELS);
-
-        let sum: f32 = weights.iter().sum();
-        assert!((sum - 1.0).abs() < 0.01);
-    }
-
-    #[test]
-    #[ignore = "requires XGBoost weights to be trained first"]
-    fn test_xgb_with_trained_weights() {
-        use crate::model::feature_vec::FeatureVecBuilder;
-
-        let mut xgb = XgbModel::new();
-        let mut fb = FeatureVecBuilder::new();
-        let mut history = Vec::new();
-
-        for i in 0..10 {
-            let byte = (i * 17) as u8;
-            let feature = fb.build(&history, None, history.len(), 0, false, 0);
-            let _weights = xgb.predict_with_features(&feature);
-            fb.update(byte);
-            history.push(byte);
-        }
-
-        let weights = xgb.predict(b'x');
-        assert_eq!(weights.len(), NUM_MODELS);
-
-        let sum: f32 = weights.iter().sum();
-        assert!((sum - 1.0).abs() < 0.01);
     }
 }

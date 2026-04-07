@@ -8,8 +8,6 @@ Available commands:
 - train-xgb: Train XGBoost meta-selector
 - train-maml: Train MAML meta-learning
 - train-bpe: Train BPE merge tables
-- train-mamba3-pretrain: Pre-train Mamba3 on next-byte prediction
-- train-mamba3-maml: MAML meta-training for Mamba3
 - train-rwkv-pretrain: Pre-train RWKV on next-byte prediction
 - train-rwkv-maml: MAML meta-training for RWKV
 - export: Export weights to Rust format
@@ -36,10 +34,6 @@ from ml.sampler import (
     corpus_file_is_candidate,
 )
 from ml.train_learned_reorder import train as train_reorder_model
-from ml.train_mamba3 import Mamba3PretrainConfig
-from ml.train_mamba3 import train_mamba3_pretrain as _train_mamba3_pretrain
-from ml.train_mamba3_maml import Mamba3MAMLConfig
-from ml.train_mamba3_maml import train_mamba3_maml as _train_mamba3_maml
 from ml.train_rwkv import RWKVPretrainConfig
 from ml.train_rwkv import train_rwkv_pretrain as _train_rwkv_pretrain
 from ml.train_rwkv_maml import RWKVMAMLConfig
@@ -635,67 +629,6 @@ def train_xgb(
 
 
 @app.command()
-def train_mamba3_pretrain(
-    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
-    output_dir: Path = typer.Option(
-        Path("./weights"), "--output-dir", "-o", help="Output directory"
-    ),
-    d_model: int = typer.Option(128, "--d-model", help="Model dimension"),
-    d_state: int = typer.Option(16, "--d-state", help="State dimension"),
-    n_layers: int = typer.Option(2, "--n-layers", help="Number of Mamba layers"),
-    head_dim: int = typer.Option(64, "--head-dim", help="Head dimension"),
-    expand_factor: float = typer.Option(2.0, "--expand-factor", help="Expansion factor"),
-    use_mimo: bool = typer.Option(True, "--mimo/--no-mimo", help="Enable MIMO"),
-    use_complex: bool = typer.Option(
-        True, "--complex/--no-complex", help="Enable complex-valued state"
-    ),
-    use_trapezoidal: bool = typer.Option(
-        True, "--trapezoidal/--no-trapezoidal", help="Enable trapezoidal discretization"
-    ),
-    batch_size: int = typer.Option(64, "--batch-size", "-b", help="Batch size"),
-    seq_len: int = typer.Option(256, "--seq-len", help="Sequence length"),
-    learning_rate: float = typer.Option(1e-4, "--lr", help="Learning rate"),
-    num_epochs: int = typer.Option(10, "--epochs", help="Number of epochs"),
-    log_interval: int = typer.Option(100, "--log-interval", help="Log every N steps"),
-    device: str = typer.Option("auto", "--device", "-d", help="PyTorch device"),
-    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
-    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
-    patience: int = typer.Option(
-        0, "--patience", help="Early stopping patience in steps (0 = disabled)"
-    ),
-    min_delta: float = typer.Option(
-        1e-4, "--min-delta", help="Minimum EMA improvement for early stopping"
-    ),
-) -> None:
-    """Pre-train Mamba3 on next-byte prediction."""
-    config = Mamba3PretrainConfig(
-        d_model=d_model,
-        d_state=d_state,
-        n_layer_pairs=n_layers,
-        head_dim=head_dim,
-        expand_factor=expand_factor,
-        use_mimo=use_mimo,
-        use_complex=use_complex,
-        use_trapezoidal=use_trapezoidal,
-        batch_size=batch_size,
-        seq_len=seq_len,
-        learning_rate=learning_rate,
-        num_epochs=num_epochs,
-        log_interval=log_interval,
-        patience=patience,
-        min_delta=min_delta,
-    )
-
-    _train_mamba3_pretrain(
-        corpus_dir=corpus_dir,
-        output_dir=output_dir,
-        config=config,
-        wandb_project=wandb_project,
-        wandb_run_name=wandb_run_name,
-    )
-
-
-@app.command()
 def train_rwkv_pretrain(
     corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
     output_dir: Path = typer.Option(
@@ -740,54 +673,6 @@ def train_rwkv_pretrain(
         config=config,
         wandb_project=wandb_project,
         wandb_run_name=wandb_run_name,
-    )
-
-
-@app.command()
-def train_mamba3_maml(
-    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
-    pretrained: Path | None = typer.Option(None, "--pretrained", help="Pre-trained checkpoint"),
-    output_dir: Path = typer.Option(
-        Path("./weights"), "--output-dir", "-o", help="Output directory"
-    ),
-    inner_lr: float = typer.Option(1e-3, "--inner-lr", help="Inner loop learning rate"),
-    outer_lr: float = typer.Option(1e-4, "--outer-lr", help="Outer loop learning rate"),
-    inner_steps: int = typer.Option(5, "--inner-steps", help="Number of inner loop steps"),
-    meta_batch_size: int = typer.Option(4, "--meta-batch-size", help="Meta batch size"),
-    num_epochs: int = typer.Option(50, "--epochs", help="Number of meta-training epochs"),
-    io_workers: int | None = typer.Option(None, "--io-workers", help="Parallel workers"),
-    parallel_mode: str = typer.Option("auto", "--parallel-mode", help="auto/thread/process"),
-    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
-    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
-    log_interval: int = typer.Option(10, "--log-interval", help="Log every N epochs"),
-    patience: int = typer.Option(
-        0, "--patience", help="Early stopping patience in meta-steps (0 = disabled)"
-    ),
-    min_delta: float = typer.Option(
-        1e-4, "--min-delta", help="Minimum EMA improvement for early stopping"
-    ),
-) -> None:
-    """MAML meta-training for Mamba3 selective gates."""
-    config = Mamba3MAMLConfig(
-        inner_lr=inner_lr,
-        outer_lr=outer_lr,
-        inner_steps=inner_steps,
-        meta_batch_size=meta_batch_size,
-        num_epochs=num_epochs,
-        patience=patience,
-        min_delta=min_delta,
-    )
-
-    _train_mamba3_maml(
-        corpus_dir=corpus_dir,
-        pretrained_path=pretrained,
-        output_dir=output_dir,
-        config=config,
-        io_workers=io_workers,
-        parallel_mode=parallel_mode,
-        wandb_project=wandb_project,
-        wandb_run_name=wandb_run_name,
-        log_interval=log_interval,
     )
 
 

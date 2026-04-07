@@ -43,8 +43,9 @@ struct DecompressArgs {
     output: PathBuf,
 }
 
-use crate::heuristic::{infer_model_by_file, HeuristicMode};
+use crate::heuristic::{HeuristicMode, InferredCompressionPlan, infer_compression_plan};
 use crate::transformation::bwt::BwtM03Transformation;
+use crate::transformation::learned_reorder::TransformPolicy;
 use crate::{compress::compress, decompress::decompress, model::ModelKind};
 
 /// Reads `input`, compresses it with the given `model`, and writes the result
@@ -58,21 +59,49 @@ pub fn run_compress(model: ModelKind, input: PathBuf, output: PathBuf) {
         std::process::exit(1);
     });
 
-    let model = match model {
-        ModelKind::HeuristicFast
-        | ModelKind::HeuristicNormalFast
-        | ModelKind::HeuristicNormalAccurate
-        | ModelKind::HeuristicAccurate => infer_model_by_file(
-            input.to_str().unwrap(),
-            HeuristicMode::from_str(model.label().split(" (").next().unwrap()),
-        ),
-        _ => model,
+    let plan = match model {
+        ModelKind::HeuristicFast => {
+            infer_compression_plan(input.to_str().unwrap(), HeuristicMode::Fast)
+        }
+        ModelKind::HeuristicNormalFast => {
+            infer_compression_plan(input.to_str().unwrap(), HeuristicMode::NormalFast)
+        }
+        ModelKind::HeuristicNormalAccurate => {
+            infer_compression_plan(input.to_str().unwrap(), HeuristicMode::NormalAccurate)
+        }
+        ModelKind::HeuristicAccurate => {
+            infer_compression_plan(input.to_str().unwrap(), HeuristicMode::Accurate)
+        }
+        _ => InferredCompressionPlan {
+            model,
+            transform_actions: None,
+            shortlist: vec![model],
+            used_empirical_selector: false,
+        },
     };
+    let model = plan.model;
 
     println!("model: {}", model.label());
+    if plan.used_empirical_selector {
+        let shortlist = plan
+            .shortlist
+            .iter()
+            .map(|kind| kind.label())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        println!("empirical shortlist: {shortlist}");
+    }
 
     let t0 = Instant::now();
-    let compressed = if model.prefers_identity_transform() {
+    let compressed = if let Some(actions) = &plan.transform_actions {
+        let chain = TransformPolicy::new(actions.clone()).to_transformations();
+        let transform_refs: Vec<&dyn crate::transformation::Transformation> =
+            chain.iter().map(|item| item.as_ref()).collect();
+        compress(&data, model, &transform_refs).unwrap_or_else(|e| {
+            eprintln!("error: compression failed: {e}");
+            std::process::exit(1);
+        })
+    } else if model.prefers_identity_transform() {
         compress(&data, model, &[]).unwrap_or_else(|e| {
             eprintln!("error: compression failed: {e}");
             std::process::exit(1);

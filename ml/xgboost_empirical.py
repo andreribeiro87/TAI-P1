@@ -66,7 +66,7 @@ EMPIRICAL_MODEL_SPECS: list[tuple[str, str]] = [
     ("lz78", "Lz78"),
     ("cmix", "CMix"),
     ("fxcmix", "FxCmix"),
-    ("lstm2", "Lstm2"),
+    # ("lstm2", "Lstm2"),
     ("glibc_rand_byte", "GlibcRandByte"),
 ]
 

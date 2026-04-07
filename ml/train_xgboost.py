@@ -106,56 +106,23 @@ class TrainingExample:
     true_byte: int
 
 
-NUM_MODELS = 14
+# NUM_MODELS = 13  # removed mamba3
 
-MODEL_NAMES = [
-    "ppm_1",
-    "ppm_2",
-    "ppm_4",
-    "ppm_8",
-    "markov_n",
-    "ctw",
-    "fenwick_0",
-    "fenwick_1",
-    "match_model",
-    "sam",
-    "mamba3",
-    "rwkv",
-    "knn",
-    "mondrian",
-]
-
-
-def simulate_model_predictions(
-    data: bytes,
-    block_size: int = 256,
-) -> list[TrainingExample]:
-    """Simulate model predictions for training data.
-
-    This function simulates what each model's prediction error would be
-    for each byte position. In practice, you would run actual model
-    predictions here.
-
-    For training, we use heuristics based on data characteristics to
-    estimate model performance.
-    """
-    examples = []
-
-    for i in range(block_size, len(data)):
-        features = extract_position_features(data, i)
-        true_byte = data[i]
-
-        model_errors = estimate_model_errors(data, i, true_byte)
-
-        examples.append(
-            TrainingExample(
-                features=features,
-                model_errors=model_errors,
-                true_byte=true_byte,
-            )
-        )
-
-    return examples
+# MODEL_NAMES = [
+#     "ppm_1",
+#     "ppm_2",
+#     "ppm_4",
+#     "ppm_8",
+#     "markov_n",
+#     "ctw",
+#     "fenwick_0",
+#     "fenwick_1",
+#     "match_model",
+#     "sam",
+#     "rwkv",
+#     "knn",
+#     "mondrian",
+# ]
 
 
 def extract_position_features(
@@ -213,96 +180,6 @@ def extract_position_features(
     features[40] = min(position / 10000.0, 1.0)
 
     return features
-
-
-def estimate_model_errors(
-    data: bytes,
-    position: int,
-    true_byte: int,
-) -> NDArray[np.float32]:
-    """Estimate prediction error for each model.
-
-    Returns negative log-probability for each model's prediction
-    of the true byte.
-    """
-    errors = np.zeros(NUM_MODELS, dtype=np.float32)
-
-    start = max(0, position - 256)
-    window = data[start:position]
-
-    if len(window) == 0:
-        return np.full(NUM_MODELS, np.log(256), dtype=np.float32)
-
-    hist = np.zeros(256, dtype=np.float32)
-    for b in window:
-        hist[b] += 1
-    hist = hist / len(window)
-    hist = np.clip(hist, 1e-10, 1.0)
-
-    base_prob = hist[true_byte]
-    base_error = -np.log(max(base_prob, 1e-10))
-
-    entropy = -np.sum(hist[hist > 1e-10] * np.log2(hist[hist > 1e-10]))
-
-    for j, name in enumerate(MODEL_NAMES):
-        if "ppm" in name:
-            order = int(name.split("_")[1])
-            context_len = min(order, len(window))
-            context = window[-context_len:] if context_len > 0 else b""
-
-            prob = base_prob
-            for b in context:
-                if b == true_byte:
-                    prob = min(prob * 1.5, 1.0)
-                else:
-                    prob = max(prob * 0.9, 1e-10)
-
-            errors[j] = -np.log(max(prob, 1e-10))
-
-        elif name == "markov_n":
-            if len(window) >= 2:
-                bigram_prob = hist[true_byte]
-                for i in range(len(window) - 1):
-                    if window[i] == window[-1]:
-                        bigram_prob = min(bigram_prob * 1.2, 1.0)
-                errors[j] = -np.log(max(bigram_prob, 1e-10))
-            else:
-                errors[j] = base_error
-
-        elif name == "ctw":
-            errors[j] = base_error * 0.9 + np.log(256) * 0.1
-
-        elif "fenwick" in name:
-            errors[j] = base_error
-
-        elif name == "match_model":
-            match_prob = 1.0 / 256
-            for k in range(len(window) - 1, max(-1, len(window) - 100), -1):
-                if window[k] == window[-1] if len(window) > 0 else False:
-                    if k + 1 < len(window):
-                        match_prob = 0.5 if window[k + 1] == true_byte else 0.1
-                        break
-            errors[j] = -np.log(max(match_prob, 1e-10))
-
-        elif name == "sam":
-            errors[j] = base_error * 0.85
-
-        elif name == "mamba3":
-            if entropy < 4.0:
-                errors[j] = base_error * 0.7
-            else:
-                errors[j] = base_error * 1.1
-
-        elif name == "rwkv":
-            errors[j] = base_error * 0.9
-
-        elif name == "knn":
-            errors[j] = base_error * 0.95
-
-        elif name == "mondrian":
-            errors[j] = base_error * 1.05
-
-    return errors
 
 
 def _read_file(p: Path) -> bytes | None:
@@ -375,77 +252,6 @@ def load_corpus_files(
     return data_list
 
 
-def prepare_training_data(
-    corpus_files: list[bytes],
-    sample_rate: float = 0.1,
-    io_workers: int | None = None,
-    parallel_mode: str = "auto",
-) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
-    """Prepare training data from corpus files with parallel processing.
-
-    Returns:
-        (features, model_errors) where:
-        - features: shape (n_samples, 41)
-        - model_errors: shape (n_samples, num_models)
-    """
-    print(f"Preparing training data (sample_rate={sample_rate})...")
-
-    def process_file(data: bytes) -> tuple[list[NDArray[np.float32]], list[NDArray[np.float32]]]:
-        features_list = []
-        errors_list = []
-        for example in simulate_model_predictions(data):
-            if np.random.random() < sample_rate:
-                features_list.append(example.features)
-                errors_list.append(example.model_errors)
-        return features_list, errors_list
-
-    all_features: list[NDArray[np.float32]] = []
-    all_errors: list[NDArray[np.float32]] = []
-
-    if io_workers is None:
-        io_workers = _default_parallel_workers(len(corpus_files))
-
-    nw = max(1, min(io_workers, len(corpus_files)))
-    parallel_backend = _effective_parallel_mode(parallel_mode)
-
-    if nw <= 1:
-        for data in tqdm(corpus_files, desc="Processing files", unit="file"):
-            feats, errs = process_file(data)
-            all_features.extend(feats)
-            all_errors.extend(errs)
-    else:
-        chunksize = max(1, len(corpus_files) // (nw * 4))
-        if parallel_backend == "thread":
-            with ThreadPoolExecutor(max_workers=nw) as ex:
-                results = list(
-                    tqdm(
-                        ex.map(process_file, corpus_files, chunksize=chunksize),
-                        total=len(corpus_files),
-                        desc="Processing files",
-                        unit="file",
-                    )
-                )
-        else:
-            with ProcessPoolExecutor(max_workers=nw) as ex:
-                results = list(
-                    tqdm(
-                        ex.map(process_file, corpus_files, chunksize=chunksize),
-                        total=len(corpus_files),
-                        desc="Processing files",
-                        unit="file",
-                    )
-                )
-        for feats, errs in results:
-            all_features.extend(feats)
-            all_errors.extend(errs)
-
-    if not all_features:
-        return np.zeros((0, 41), dtype=np.float32), np.zeros((0, NUM_MODELS), dtype=np.float32)
-
-    print(f"  Prepared {len(all_features)} training samples")
-    return np.stack(all_features), np.stack(all_errors)
-
-
 def train_xgboost_meta_selector(
     corpus_dir: Path,
     output_dir: Path,
@@ -454,7 +260,6 @@ def train_xgboost_meta_selector(
     learning_rate: float = 0.1,
     sample_rate: float = 0.1,
     max_files: int = 100,
-    mode: str = "empirical-models",
     block_size: int = 65_536,
     max_docs: int | None = None,
     max_chunks: int | None = None,
@@ -474,166 +279,27 @@ def train_xgboost_meta_selector(
     Trains separate regressors for each model to predict its
     cross-entropy error, then combines them into confidence weights.
     """
-    if mode != "legacy-simulated-bytes":
-        return train_empirical_xgboost_selector(
-            corpus_dir=corpus_dir,
-            output_dir=output_dir,
-            n_estimators=n_estimators,
-            max_depth=max_depth,
-            learning_rate=learning_rate,
-            max_files=max_files,
-            block_size=block_size,
-            max_docs=max_docs,
-            max_chunks=max_chunks,
-            objective=objective,
-            validation_ratio=validation_ratio,
-            top_k=top_k,
-            transform_mode=transform_mode,
-            device=device,
-            io_workers=io_workers,
-            parallel_mode=parallel_mode,
-            cache_dir=cache_dir,
-            wandb_project=wandb_project,
-            wandb_run_name=wandb_run_name,
-        )
-
-    if xgb is None:
-        raise ImportError("xgboost is required. Install with: pip install xgboost")
-
-    output_dir = output_dir / "xgb"
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    model_base_name = generate_model_name(n_estimators, max_depth, learning_rate, sample_rate)
-    print(f"Model name base: {model_base_name}")
-
-    gil_note = "disabled" if not _gil_enabled() else "enabled"
-    print(f"Python GIL: {gil_note} (parallel default: {_effective_parallel_mode(parallel_mode)})")
-
-    use_wandb = wandb_project is not None and WANDB_AVAILABLE
-    if use_wandb:
-        wandb.init(
-            project=wandb_project,
-            name=wandb_run_name,
-            config={
-                "n_estimators": n_estimators,
-                "max_depth": max_depth,
-                "learning_rate": learning_rate,
-                "sample_rate": sample_rate,
-                "max_files": max_files,
-                "model_base_name": model_base_name,
-            },
-        )
-    elif wandb_project is not None and not WANDB_AVAILABLE:
-        print("Warning: wandb requested but not installed. Skipping W&B logging.")
-
-    cache_exists = (cache_dir / f"xgb_cache_{hash(str(corpus_dir)) % 100000}.pkl").exists()
-
-    if cache_exists:
-        print("Loading cached training data...")
-        try:
-            import pickle
-
-            cache_path = cache_dir / f"xgb_cache_{hash(str(corpus_dir)) % 100000}.pkl"
-            with open(cache_path, "rb") as f:
-                cached = pickle.load(f)
-            features, model_errors = cached["features"], cached["errors"]
-            print(f"  Loaded {len(features)} cached samples")
-        except Exception:
-            features = None
-            model_errors = None
-    else:
-        features = None
-        model_errors = None
-
-    if features is None:
-        print(f"\n{'=' * 70}")
-        print("LOADING AND PROCESSING CORPUS")
-        print(f"{'=' * 70}")
-
-        corpus_files = load_corpus_files(
-            corpus_dir,
-            max_files=max_files,
-            io_workers=io_workers,
-            parallel_mode=parallel_mode,
-        )
-        print(f"Loaded {len(corpus_files)} files")
-
-        print("\nPreparing training data...")
-        features, model_errors = prepare_training_data(
-            corpus_files,
-            sample_rate=sample_rate,
-            io_workers=io_workers,
-            parallel_mode=parallel_mode,
-        )
-
-        print("\nSaving to cache...")
-        try:
-            import pickle
-
-            cache_path = cache_dir / f"xgb_cache_{hash(str(corpus_dir)) % 100000}.pkl"
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            with open(cache_path, "wb") as f:
-                pickle.dump({"features": features, "errors": model_errors}, f)
-            print(f"  Cache saved to: {cache_path}")
-        except Exception as e:
-            print(f"  Warning: Could not save cache: {e}")
-
-    if len(features) == 0:
-        raise ValueError("No training data extracted from corpus")
-
-    print(f"\n{'=' * 70}")
-    print("TRAINING XGBOOST MODELS")
-    print(f"{'=' * 70}")
-    print(f"Training data: {len(features)} samples, {features.shape[1]} features")
-
-    model_paths = {}
-
-    for i, model_name in enumerate(MODEL_NAMES):
-        print(f"  [{i + 1}/{NUM_MODELS}] Training for {model_name}...")
-
-        y = model_errors[:, i]
-
-        model = XGBRegressor(
-            n_estimators=n_estimators,
-            max_depth=max_depth,
-            learning_rate=learning_rate,
-            objective="reg:squarederror",
-            n_jobs=-1,
-            random_state=42,
-        )
-
-        model.fit(features, y)
-
-        model_path = output_dir / f"xgb_{model_name}.json"
-        model.save_model(str(model_path))
-        model_paths[model_name] = model_path
-
-        if use_wandb:
-            wandb.log({"model_trained": model_name, "step": i})
-
-    metadata = {
-        "num_models": NUM_MODELS,
-        "model_names": MODEL_NAMES,
-        "feature_dim": 41,
-        "n_estimators": n_estimators,
-        "max_depth": max_depth,
-        "learning_rate": learning_rate,
-        "sample_rate": sample_rate,
-        "max_files": max_files,
-        "num_samples": len(features),
-        "model_base_name": model_base_name,
-    }
-    metadata_path = output_dir / f"{model_base_name}_metadata.json"
-    with open(metadata_path, "w") as f:
-        json.dump(metadata, f, indent=2)
-
-    print(f"\nSaved metadata to {metadata_path}")
-    print(f"Models saved to {output_dir}")
-
-    if use_wandb:
-        wandb.finish()
-
-    return model_paths
+    return train_empirical_xgboost_selector(
+        corpus_dir=corpus_dir,
+        output_dir=output_dir,
+        n_estimators=n_estimators,
+        max_depth=max_depth,
+        learning_rate=learning_rate,
+        max_files=max_files,
+        block_size=block_size,
+        max_docs=max_docs,
+        max_chunks=max_chunks,
+        objective=objective,
+        validation_ratio=validation_ratio,
+        top_k=top_k,
+        transform_mode=transform_mode,
+        device=device,
+        io_workers=io_workers,
+        parallel_mode=parallel_mode,
+        cache_dir=cache_dir,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+    )
 
 
 def _load_selector_metadata(model_dir: Path) -> dict[str, object]:
@@ -661,7 +327,7 @@ class XGBoostMetaSelector:
         self.models: dict[str, xgb.Booster] = {}
         self.metadata = _load_selector_metadata(model_dir)
         self.model_names = list(
-            self.metadata.get("candidate_names") or self.metadata.get("model_names") or MODEL_NAMES
+            self.metadata.get("candidate_names") or self.metadata.get("model_names") or []
         )
 
         for model_name in self.model_names:
