@@ -62,7 +62,6 @@ TRANSFORM_ACTIONS = {
     "delta_first_order": 3,
     "delta_second_order": 4,
     "delta_xor": 5,
-    "repair": 6,
     "bpe": 7,
     "color_ycocg": 8,
     "row_predictor": 9,
@@ -78,7 +77,6 @@ ACTION_NAMES = [
     "delta_first_order",
     "delta_second_order",
     "delta_xor",
-    "repair",
     "bpe",
     "color_ycocg",
     "row_predictor",
@@ -335,8 +333,6 @@ def heuristic_transforms_for_block(data: bytes) -> list[int]:
             actions.append(TRANSFORM_ACTIONS["mtf"])
             if features["run_density"] > 0.4:
                 actions.append(TRANSFORM_ACTIONS["rle"])
-        if features["repetition_ratio"] > 0.3:
-            actions.append(TRANSFORM_ACTIONS["repair"])
 
     elif features["block_type"] == BlockType.NUMERICAL:
         if features["run_density"] > 0.5 and features["zero_density"] < 0.3:
@@ -345,7 +341,6 @@ def heuristic_transforms_for_block(data: bytes) -> list[int]:
         actions.append(TRANSFORM_ACTIONS["mtf"])
 
     elif features["block_type"] == BlockType.REPETITIVE:
-        actions.append(TRANSFORM_ACTIONS["repair"])
         actions.append(TRANSFORM_ACTIONS["bwt"])
         actions.append(TRANSFORM_ACTIONS["mtf"])
         actions.append(TRANSFORM_ACTIONS["rle"])
