@@ -27,6 +27,7 @@ import torch.nn.functional as F
 import typer
 from tqdm import tqdm
 
+from ml.export_weights import export_checkpoint
 from ml.features import extract_features, extract_reorder_feature_vector
 from ml.maml import MAMLConfig, train_maml_for_compression
 from ml.models import LearnedReorderMLP
@@ -299,36 +300,37 @@ def export(
     output_dir: Path = typer.Option(
         Path("./weights"), "--output-dir", "-o", help="Output directory"
     ),
-    model_name: str = typer.Option(..., "--name", "-n", help="Model name prefix"),
+    model_name: str | None = typer.Option(
+        None,
+        "--name",
+        "-n",
+        help="Output name prefix; defaults to the checkpoint stem, or domain_learned_reorder for learned reorder",
+    ),
+    model_kind: str = typer.Option(
+        "auto",
+        "--kind",
+        help="Export mode: auto, generic, or learned-reorder",
+    ),
+    metadata_path: Path | None = typer.Option(
+        None,
+        "--metadata",
+        help="Optional learned-reorder metadata JSON with present_class_indices",
+    ),
+    domain: str | None = typer.Option(
+        None,
+        "--domain",
+        help="Optional learned-reorder domain override: text or image",
+    ),
 ) -> None:
     """Export PyTorch weights to Rust-compatible format."""
-    checkpoint = torch.load(input_file, map_location="cpu")
-
-    if hasattr(checkpoint, "state_dict"):
-        state_dict = checkpoint.state_dict()
-    else:
-        state_dict = checkpoint
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    weights = {}
-    for key, tensor in state_dict.items():
-        safe_key = key.replace(".", "_")
-        weights[safe_key] = tensor.numpy()
-
-    weights_path = output_dir / f"{model_name}_weights.npz"
-    np.savez(weights_path, **weights)
-    typer.echo(f"Saved weights to {weights_path}")
-
-    metadata = {
-        "model_name": model_name,
-        "num_parameters": sum(t.numel() for t in state_dict.values()),
-        "layer_shapes": {k: list(v.shape) for k, v in state_dict.items()},
-    }
-    metadata_path = output_dir / f"{model_name}_metadata.json"
-    with open(metadata_path, "w") as f:
-        json.dump(metadata, f, indent=2)
-    typer.echo(f"Saved metadata to {metadata_path}")
+    export_checkpoint(
+        input_file,
+        output_dir,
+        model_name=model_name,
+        model_kind=model_kind,
+        metadata_path=metadata_path,
+        domain=domain,
+    )
 
 
 @app.command()

@@ -216,20 +216,20 @@ impl GatedMlpMixer {
         let mut d_out = probs;
         d_out[true_byte as usize] -= 1.0;
 
-        // Gradient for W2, b2: d_out * gated^T
-        for i in 0..VOCAB_SIZE {
-            for j in 0..hidden_dim {
-                self.w2[i][j] -= lr * d_out[i] * gated[j];
-            }
-            self.b2[i] -= lr * d_out[i];
-        }
-
         // Gradient for gated: W2^T * d_out
         let mut d_gated = vec![0.0f32; hidden_dim];
         for j in 0..hidden_dim {
             for i in 0..VOCAB_SIZE {
                 d_gated[j] += self.w2[i][j] * d_out[i];
             }
+        }
+
+        // Gradient for W2, b2: d_out * gated^T
+        for i in 0..VOCAB_SIZE {
+            for j in 0..hidden_dim {
+                self.w2[i][j] -= lr * d_out[i] * gated[j];
+            }
+            self.b2[i] -= lr * d_out[i];
         }
 
         // Split into d_h1 and d_gate
@@ -250,7 +250,7 @@ impl GatedMlpMixer {
             .zip(h1_pre.iter())
             .map(|(&dh, &x)| {
                 let s = sigmoid(x);
-                dh * (silu(x) / x.max(1e-10) + x * s * (1.0 - s))
+                dh * (s + x * s * (1.0 - s))
             })
             .collect();
 

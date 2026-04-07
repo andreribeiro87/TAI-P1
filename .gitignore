@@ -44,5 +44,8 @@ weights/
 __pycache__/
 
 train-data/
+train-data-images/
 
 .cursor/
+
+**/cache/

@@ -316,6 +316,8 @@ def build_cached_dataset(
     from ml.train_learned_reorder import _parallel_map_policy_rows
 
     # Process with progress bar
-    feats, labs = _parallel_map_policy_rows(chunks, use_empirical, domain, num_workers, parallel_mode)
+    feats, labs = _parallel_map_policy_rows(
+        chunks, use_empirical, domain, num_workers, parallel_mode
+    )
 
     return feats, labs

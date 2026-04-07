@@ -178,7 +178,9 @@ def chain_names_for_domain(domain: str) -> list[str]:
 
 
 def chain_recipe_names_for_domain(domain: str) -> list[list[str]]:
-    return [[ACTION_NAMES[action] for action in recipe] for recipe in chain_recipes_for_domain(domain)]
+    return [
+        [ACTION_NAMES[action] for action in recipe] for recipe in chain_recipes_for_domain(domain)
+    ]
 
 
 def _nearest_chain_index(actions: list[int], domain: str) -> int:
@@ -218,6 +220,37 @@ def generate_model_name(
         "empirical" if use_empirical else "heuristic",
     ]
     return "_".join(parts)
+
+
+def rust_reorder_prefixes(domain: str) -> tuple[str, ...]:
+    normalized = _normalize_domain(domain)
+    if normalized == "image":
+        return ("media_reorder", "image_reorder")
+    return ("text_bin_reorder", "text_reorder")
+
+
+def export_rust_reorder_artifacts(
+    weights: dict[str, np.ndarray],
+    present_class_indices: list[int],
+    output_dir: Path,
+    domain: str,
+) -> None:
+    rust_dir = output_dir / "bin"
+    rust_dir.mkdir(parents=True, exist_ok=True)
+
+    present_array = np.asarray(present_class_indices, dtype=np.uint32)
+    present_count = np.asarray([len(present_class_indices)], dtype=np.uint32)
+
+    for prefix in rust_reorder_prefixes(domain):
+        for name, values in weights.items():
+            np.asarray(values, dtype=np.float32).tofile(rust_dir / f"{prefix}_{name}.bin")
+
+        with (rust_dir / f"{prefix}_present_classes.bin").open("wb") as handle:
+            handle.write(present_count.tobytes())
+            if present_array.size > 0:
+                handle.write(present_array.tobytes())
+
+    print(f"Rust artifacts saved to {rust_dir}")
 
 
 def compute_entropy(data: bytes) -> float:
@@ -555,7 +588,9 @@ def load_chunks_from_grouped_paths(
         return all_chunks, np.asarray(all_groups, dtype=np.int32), group_names
 
     with ThreadPoolExecutor(max_workers=iw) as ex:
-        for chunks, groups in tqdm(ex.map(read_one, files), total=len(files), desc=desc, unit="file"):
+        for chunks, groups in tqdm(
+            ex.map(read_one, files), total=len(files), desc=desc, unit="file"
+        ):
             all_chunks.extend(chunks)
             all_groups.extend(groups)
 
@@ -1093,12 +1128,7 @@ def train(
             )
             print(f"  Cache saved to: {cache._cache_path}")
 
-    if (
-        train_features is None
-        or train_labels is None
-        or val_features is None
-        or val_labels is None
-    ):
+    if train_features is None or train_labels is None or val_features is None or val_labels is None:
         raise RuntimeError("Training dataset was not initialized")
 
     # Create tensor datasets
@@ -1323,6 +1353,9 @@ def train(
     np.savez(weights_path, **weights)
     print(f"Weights saved to {weights_path}")
 
+    present_class_indices = [int(idx) for idx, count in enumerate(class_counts) if count > 0]
+    export_rust_reorder_artifacts(weights, present_class_indices, output_dir, domain)
+
     # Final evaluation on validation set
     final_metrics = evaluate_model_on_data(
         model, val_dataset.tensors[0], val_dataset.tensors[1], dev, criterion, batch_size
@@ -1339,7 +1372,7 @@ def train(
         "domain": domain,
         "chain_names": chain_names,
         "chain_recipes": chain_recipe_names_for_domain(domain),
-        "present_class_indices": [int(idx) for idx, count in enumerate(class_counts) if count > 0],
+        "present_class_indices": present_class_indices,
         "temperature": 1.0,
         "class_counts": class_counts.tolist(),
         "class_weights": class_weights_np.tolist(),
