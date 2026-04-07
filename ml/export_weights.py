@@ -39,6 +39,19 @@ REORDER_STATE_KEYS = frozenset(
     }
 )
 
+LEGACY_REORDER_STATE_KEYS = frozenset(
+    {
+        "layer1.weight",
+        "layer1.bias",
+        "gate.weight",
+        "gate.bias",
+        "layer2.weight",
+        "layer2.bias",
+        "output.weight",
+        "output.bias",
+    }
+)
+
 
 def export_mlp_weights(model: nn.Module, output_dir: Path, prefix: str) -> dict[str, Path]:
     """Export MLP weights to separate binary files.
@@ -95,7 +108,24 @@ def load_checkpoint_state_dict(model_path: Path) -> dict[str, torch.Tensor]:
 
 
 def is_learned_reorder_state_dict(state_dict: Mapping[str, torch.Tensor]) -> bool:
-    return REORDER_STATE_KEYS.issubset(state_dict.keys())
+    return REORDER_STATE_KEYS.issubset(state_dict.keys()) or LEGACY_REORDER_STATE_KEYS.issubset(
+        state_dict.keys()
+    )
+
+
+def normalize_learned_reorder_state_dict(
+    state_dict: Mapping[str, torch.Tensor],
+) -> dict[str, torch.Tensor]:
+    normalized = dict(state_dict)
+    if REORDER_STATE_KEYS.issubset(normalized.keys()):
+        return normalized
+    if LEGACY_REORDER_STATE_KEYS.issubset(normalized.keys()):
+        normalized["hidden.weight"] = normalized["layer2.weight"]
+        normalized["hidden.bias"] = normalized["layer2.bias"]
+        normalized.pop("layer2.weight", None)
+        normalized.pop("layer2.bias", None)
+        return normalized
+    raise ValueError("Checkpoint is not a learned-reorder state dict")
 
 
 def _normalize_reorder_domain(domain: str) -> str:
@@ -179,6 +209,16 @@ def _load_json(path: Path | None) -> dict[str, Any] | None:
     raise ValueError(f"Metadata at {path} is not a JSON object")
 
 
+def _metadata_num_classes(metadata: Mapping[str, Any] | None) -> int | None:
+    if metadata is None:
+        return None
+    for key in ("num_classes", "num_chains", "num_actions"):
+        value = metadata.get(key)
+        if isinstance(value, int):
+            return int(value)
+    return None
+
+
 def resolve_reorder_metadata_path(
     model_path: Path,
     num_classes: int,
@@ -212,9 +252,10 @@ def resolve_reorder_metadata_path(
 
     seen: set[Path] = set()
     candidates: list[Path] = []
-    for directory in candidate_dirs:
-        for candidate_domain in candidate_domains:
+    for candidate_domain in candidate_domains:
+        for directory in candidate_dirs:
             candidates.append(directory / f"{candidate_domain}_learned_reorder_metadata.json")
+    for directory in candidate_dirs:
         candidates.append(directory / "learned_reorder_metadata.json")
 
     for candidate in candidates:
@@ -241,6 +282,8 @@ def export_learned_reorder_checkpoint(
     if not is_learned_reorder_state_dict(state_dict):
         raise ValueError(f"{model_path} is not a learned-reorder checkpoint")
 
+    state_dict = normalize_learned_reorder_state_dict(state_dict)
+
     input_dim = int(state_dict["layer1.weight"].shape[1])
     hidden_dim = int(state_dict["layer1.weight"].shape[0])
     num_classes = int(state_dict["output.weight"].shape[0])
@@ -252,6 +295,10 @@ def export_learned_reorder_checkpoint(
         domain=domain,
     )
     metadata = _load_json(resolved_metadata_path)
+    metadata_num_classes = _metadata_num_classes(metadata)
+    if metadata_num_classes is not None and metadata_num_classes != num_classes:
+        metadata = None
+        resolved_metadata_path = None
     resolved_domain = _infer_reorder_domain(model_path, num_classes, metadata, domain)
     present_class_indices = list(range(num_classes))
     if metadata is not None and isinstance(metadata.get("present_class_indices"), list):
@@ -276,7 +323,9 @@ def export_learned_reorder_checkpoint(
     weights_path = output_dir / f"{resolved_name}_weights.npz"
     np.savez(weights_path, **weights)
 
-    rust_dir = export_rust_reorder_artifacts(weights, present_class_indices, output_dir, resolved_domain)
+    rust_dir = export_rust_reorder_artifacts(
+        weights, present_class_indices, output_dir, resolved_domain
+    )
 
     exported_metadata = dict(metadata or {})
     exported_metadata.update(
@@ -357,7 +406,9 @@ def export_checkpoint(
         raise ValueError(f"Unsupported model kind: {model_kind}")
 
     if normalized_kind == "auto":
-        normalized_kind = "learned-reorder" if is_learned_reorder_state_dict(state_dict) else "generic"
+        normalized_kind = (
+            "learned-reorder" if is_learned_reorder_state_dict(state_dict) else "generic"
+        )
 
     if normalized_kind == "learned-reorder":
         return export_learned_reorder_checkpoint(
@@ -371,7 +422,7 @@ def export_checkpoint(
     return export_generic_checkpoint(model_path, output_dir, model_name=model_name)
 
 
-def export_to_rust_array(tensor: torch.Tensor) -> "NDArray[np.float32]":
+def export_to_rust_array(tensor: torch.Tensor) -> NDArray[np.float32]:
     """Convert PyTorch tensor to numpy array for Rust."""
     return tensor.detach().cpu().numpy().astype(np.float32)
 

@@ -461,6 +461,8 @@ def train_xgboost_meta_selector(
     objective: str = "balanced",
     validation_ratio: float = 0.2,
     top_k: int = 3,
+    transform_mode: str = "learned-reorder",
+    device: str = "auto",
     io_workers: int | None = None,
     parallel_mode: str = "auto",
     cache_dir: Path = Path("./cache"),
@@ -486,6 +488,8 @@ def train_xgboost_meta_selector(
             objective=objective,
             validation_ratio=validation_ratio,
             top_k=top_k,
+            transform_mode=transform_mode,
+            device=device,
             io_workers=io_workers,
             parallel_mode=parallel_mode,
             cache_dir=cache_dir,
@@ -673,11 +677,11 @@ class XGBoostMetaSelector:
     ) -> NDArray[np.float32]:
         """Predict confidence weights for each model.
 
-        Takes predicted errors and converts them to confidence weights
+        Takes predicted costs and converts them to confidence weights
         (inverse relationship: lower predicted error = higher confidence).
 
         Args:
-            features: Feature vector of shape (41,) or (n, 41)
+            features: Feature vector of shape (feature_dim,) or (n, feature_dim)
 
         Returns:
             Confidence weights of shape (num_models,) or (n, num_models)
@@ -687,6 +691,12 @@ class XGBoostMetaSelector:
             single = True
         else:
             single = False
+
+        expected_feature_dim = self.metadata.get("feature_dim")
+        if isinstance(expected_feature_dim, int) and features.shape[1] != expected_feature_dim:
+            raise ValueError(
+                f"Expected feature vectors with dimension {expected_feature_dim}, got {features.shape[1]}"
+            )
 
         dmatrix = xgb.DMatrix(features)
         predicted_errors = np.zeros((len(features), len(self.model_names)), dtype=np.float32)
@@ -707,13 +717,17 @@ class XGBoostMetaSelector:
     def get_top_models(
         self,
         features: NDArray[np.float32],
-        k: int = 5,
+        k: int | None = None,
     ) -> list[tuple[str, float]]:
         """Get top-K most confident models for current context.
 
         Returns:
             List of (model_name, confidence_weight) tuples
         """
+        if k is None:
+            metadata_top_k = self.metadata.get("top_k")
+            k = int(metadata_top_k) if isinstance(metadata_top_k, int) else 5
+
         weights = self.predict_confidence_weights(features)
 
         top_indices = np.argsort(weights)[-k:][::-1]

@@ -184,7 +184,10 @@ fn get_text_bin_mlp() -> &'static Option<ReorderMlpWeights> {
     TEXT_BIN_MLP.get_or_init(|| {
         init_named_domain_mlp(
             &[
-                ("text_bin_reorder_layer", Some("text_bin_reorder_present_classes")),
+                (
+                    "text_bin_reorder_layer",
+                    Some("text_bin_reorder_present_classes"),
+                ),
                 ("text_reorder_layer", Some("text_reorder_present_classes")),
             ],
             text_chain_recipes().len(),
@@ -503,7 +506,8 @@ fn detect_reorder_domain(data: &[u8]) -> ReorderDomain {
         return ReorderDomain::TextBinary;
     }
 
-    let image_like = ColorTransform::should_apply(data) || RowPredictorTransformation::should_apply(data);
+    let image_like =
+        ColorTransform::should_apply(data) || RowPredictorTransformation::should_apply(data);
     let audio_like = StereoMidSideTransform::should_apply(data)
         && (Wavelet53Transformation::should_apply(data)
             || DeltaTransformation::should_apply_first_order(data));
