@@ -17,7 +17,9 @@ use tai_p1::{
         color::ColorTransform,
         delta::DeltaTransformation,
         inverse_by_kind,
-        learned_reorder::{BlockFeatures, BlockType, extract_mlp_features},
+        learned_reorder::{
+            BlockFeatures, BlockType, TransformAction, extract_mlp_features, select_transformations,
+        },
         mtf::MtfTransformation,
         predictor::RowPredictorTransformation,
         repair::RepairTransformation,
@@ -175,6 +177,24 @@ fn build_transform(kind: PyTransformKind) -> Box<dyn Transformation> {
 
 fn build_transforms(kinds: &[PyTransformKind]) -> Vec<Box<dyn Transformation>> {
     kinds.iter().copied().map(build_transform).collect()
+}
+
+fn transform_action_to_py_kind(action: TransformAction) -> PyTransformKind {
+    match action {
+        TransformAction::Bwt => PyTransformKind::BwtM03,
+        TransformAction::Mtf => PyTransformKind::Mtf,
+        TransformAction::Rle => PyTransformKind::Rle,
+        TransformAction::DeltaFirstOrder => PyTransformKind::DeltaFirstOrder,
+        TransformAction::DeltaSecondOrder => PyTransformKind::DeltaSecondOrder,
+        TransformAction::DeltaXor => PyTransformKind::DeltaXor,
+        TransformAction::Repair => PyTransformKind::Repair,
+        TransformAction::Bpe => PyTransformKind::Bpe,
+        TransformAction::ColorYCoCg => PyTransformKind::ColorYCoCg,
+        TransformAction::RowPredictor => PyTransformKind::RowPredictor,
+        TransformAction::BytePlane => PyTransformKind::BytePlane,
+        TransformAction::StereoMidSide => PyTransformKind::StereoMidSide,
+        TransformAction::Wavelet53 => PyTransformKind::Wavelet53,
+    }
 }
 
 fn compute_entropy_impl(data: &[u8]) -> f64 {
@@ -449,6 +469,27 @@ pub fn apply_transforms<'py>(
 ) -> TransformChainResult {
     let pipeline = TransformPipeline::new(Some(kinds));
     pipeline.transform(py, data)
+}
+
+#[pyfunction]
+pub fn select_transform_chain<'py>(py: Python<'py>, data: &[u8]) -> TransformChainResult {
+    let selected_kinds: Vec<PyTransformKind> = select_transformations(data)
+        .into_iter()
+        .map(transform_action_to_py_kind)
+        .collect();
+    let transforms = build_transforms(&selected_kinds);
+    let refs: Vec<&dyn Transformation> = transforms.iter().map(|t| t.as_ref()).collect();
+    let (result, steps) = apply_forward_chain(data, &refs);
+
+    let py_bytes = PyBytes::new(py, result.as_ref());
+    let kinds: Vec<PyTransformKind> = steps.iter().map(|(kind, _)| (*kind).into()).collect();
+    let metadata_sizes: Vec<usize> = steps.iter().map(|(_, metadata)| metadata.len()).collect();
+
+    TransformChainResult {
+        data: py_bytes.into(),
+        transform_kinds: kinds,
+        metadata_sizes,
+    }
 }
 
 #[pyfunction]
@@ -772,6 +813,7 @@ fn tai_p1_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ModelEvaluationResult>()?;
     m.add_class::<TransformPipeline>()?;
 
+    m.add_function(wrap_pyfunction!(select_transform_chain, m)?)?;
     m.add_function(wrap_pyfunction!(apply_transforms, m)?)?;
     m.add_function(wrap_pyfunction!(apply_single_transform, m)?)?;
     m.add_function(wrap_pyfunction!(inverse_transform, m)?)?;
