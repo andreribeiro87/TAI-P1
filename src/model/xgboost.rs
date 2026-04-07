@@ -34,7 +34,7 @@ pub fn xgb_weights_dir() -> PathBuf {
         .get_or_init(|| {
             std::env::var("XGB_WEIGHTS_DIR")
                 .map(PathBuf::from)
-                .unwrap_or_else(|_| PathBuf::from("weights/xgb"))
+                .unwrap_or_else(|_| PathBuf::from("ml/weights/xgb"))
         })
         .clone()
 }
@@ -483,5 +483,47 @@ mod tests {
     fn default_xgb_weights_dir_points_to_repo_weights() {
         let dir = xgb_weights_dir();
         assert!(dir.to_str().unwrap().ends_with("weights/xgb"));
+    }
+
+    /// Integration test: load the trained selector and get top-K recommendations for a real file.
+    /// Run with: cargo test empirical_selector_topk -- --nocapture --ignored
+    #[test]
+    #[ignore]
+    fn empirical_selector_topk_real_file() {
+        let selector = EmpiricalXgbSelector::load()
+            .expect("failed to load empirical XGBoost selector from weights/xgb/");
+
+        println!(
+            "Loaded selector: {} candidates, top_k={}, feature_dim={}, block_size={}",
+            selector.candidate_count(),
+            selector.top_k(),
+            selector.feature_dim,
+            selector.block_size(),
+        );
+
+        let test_files = ["train-data/dickens", "train-data/mr", "train-data/webster"];
+
+        for path in &test_files {
+            let Ok(data) = std::fs::read(path) else {
+                println!("  skipping {path} (not found)");
+                continue;
+            };
+            let sample = &data[..data.len().min(selector.block_size())];
+            let rec = selector
+                .recommend_for_data(sample)
+                .expect("recommend failed");
+
+            println!("\n{path} ({} bytes sampled):", sample.len());
+            println!("  transform: {:?}", rec.transform_actions);
+            println!("  top-{} shortlist:", rec.top_k);
+            for (rank, candidate) in rec.ranked_models.iter().take(rec.top_k).enumerate() {
+                println!(
+                    "    #{}: {:?} (predicted cost {:.4})",
+                    rank + 1,
+                    candidate.model_kind,
+                    candidate.predicted_cost
+                );
+            }
+        }
     }
 }

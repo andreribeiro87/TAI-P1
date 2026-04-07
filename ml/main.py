@@ -603,7 +603,9 @@ def train_xgb(
     io_workers: int | None = typer.Option(None, "--io-workers", help="Parallel workers for I/O"),
     parallel_mode: str = typer.Option("auto", "--parallel-mode", help="auto, thread, or process"),
     cache_dir: Path = typer.Option(Path("./cache"), "--cache-dir", help="Directory for caching"),
-    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
+    wandb_project: str | None = typer.Option(
+        "nexus-compress", "--wandb-project", help="W&B project name"
+    ),
     wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
 ) -> None:
     """Train XGBoost meta-selector for model confidence weighting."""

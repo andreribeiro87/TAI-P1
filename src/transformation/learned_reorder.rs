@@ -100,7 +100,7 @@ fn load_f32_bin(path: &str) -> Vec<f32> {
 }
 
 fn reorder_weights_dir() -> String {
-    std::env::var("REORDER_WEIGHTS_DIR").unwrap_or_else(|_| "weights/bin".to_string())
+    std::env::var("REORDER_WEIGHTS_DIR").unwrap_or_else(|_| "ml/weights/bin".to_string())
 }
 
 fn try_load_mlp_from_stem(
