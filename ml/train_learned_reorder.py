@@ -70,20 +70,7 @@ TRANSFORM_ACTIONS = {
     "wavelet53": 12,
 }
 
-ACTION_NAMES = [
-    "bwt",
-    "mtf",
-    "rle",
-    "delta_first_order",
-    "delta_second_order",
-    "delta_xor",
-    "bpe",
-    "color_ycocg",
-    "row_predictor",
-    "byte_plane",
-    "stereo_mid_side",
-    "wavelet53",
-]
+ACTION_NAMES: dict[int, str] = {v: k for k, v in TRANSFORM_ACTIONS.items()}
 
 TEXT_CHAIN_RECIPES: list[tuple[int, ...]] = [
     (),
