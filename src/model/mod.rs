@@ -60,8 +60,6 @@ pub mod ppm;
 pub mod rwkv;
 pub mod xgboost;
 
-use clap::ValueEnum;
-
 use arithmetic_coding::Model;
 
 use cm::{CMixModel, FxCmixModel};
@@ -261,7 +259,7 @@ macro_rules! define_models {
         ///
         /// Stored as a single byte in the compressed-file header so the
         /// decompressor can reconstruct the exact same model.
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         #[repr(u8)]
         pub enum ModelKind {
             $(

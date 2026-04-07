@@ -23,6 +23,7 @@ use std::io::Read;
 //     }
 // }
 
+#[derive(Clone, Copy, Debug)]
 pub enum HeuristicMode {
     Fast,
     NormalFast,

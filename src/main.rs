@@ -27,6 +27,61 @@ use tai_p1::{
     },
 };
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum CliModelKind {
+    Order0,
+    Order1,
+    Order2,
+    Order3,
+    Order0Adaptive,
+    PpmLite,
+    PpmZ,
+    FenwickOrder0,
+    FenwickOrder1,
+    FenwickOrder2,
+    PpmD,
+    PpmStar,
+    Lz77,
+    Lz78,
+    CMix,
+    FxCmix,
+    Lstm2,
+    GlibcRandByte,
+    HeuristicFast,
+    HeuristicNormalFast,
+    HeuristicNormalAccurate,
+    HeuristicAccurate,
+}
+
+impl From<CliModelKind> for ModelKind {
+    fn from(value: CliModelKind) -> Self {
+        match value {
+            CliModelKind::Order0 => ModelKind::Order0,
+            CliModelKind::Order1 => ModelKind::Order1,
+            CliModelKind::Order2 => ModelKind::Order2,
+            CliModelKind::Order3 => ModelKind::Order3,
+            CliModelKind::Order0Adaptive => ModelKind::Order0Adaptive,
+            CliModelKind::PpmLite => ModelKind::PpmLite,
+            CliModelKind::PpmZ => ModelKind::PpmZ,
+            CliModelKind::FenwickOrder0 => ModelKind::FenwickOrder0,
+            CliModelKind::FenwickOrder1 => ModelKind::FenwickOrder1,
+            CliModelKind::FenwickOrder2 => ModelKind::FenwickOrder2,
+            CliModelKind::PpmD => ModelKind::PpmD,
+            CliModelKind::PpmStar => ModelKind::PpmStar,
+            CliModelKind::Lz77 => ModelKind::Lz77,
+            CliModelKind::Lz78 => ModelKind::Lz78,
+            CliModelKind::CMix => ModelKind::CMix,
+            CliModelKind::FxCmix => ModelKind::FxCmix,
+            CliModelKind::Lstm2 => ModelKind::Lstm2,
+            CliModelKind::GlibcRandByte => ModelKind::GlibcRandByte,
+            CliModelKind::HeuristicFast => ModelKind::HeuristicFast,
+            CliModelKind::HeuristicNormalFast => ModelKind::HeuristicNormalFast,
+            CliModelKind::HeuristicNormalAccurate => ModelKind::HeuristicNormalAccurate,
+            CliModelKind::HeuristicAccurate => ModelKind::HeuristicAccurate,
+        }
+    }
+}
+
 #[derive(Parser)]
 #[command(
     name = "tai-p1",
@@ -141,7 +196,7 @@ enum Command {
         /// The model is recorded in the compressed-file header; no `--model`
         /// flag is needed when decompressing.
         #[arg(short, long)]
-        model: Option<ModelKind>,
+        model: Option<CliModelKind>,
         /// Block size in bytes for parallel block-based compression.
         ///
         /// When specified, the input is split into blocks of this size and
@@ -190,7 +245,7 @@ enum Command {
         ///
         /// Example: `--model order1 --model order2`
         #[arg(long = "model", value_name = "MODEL")]
-        models: Vec<ModelKind>,
+        models: Vec<CliModelKind>,
 
         /// Skip running built-in benchmarks and instead read results directly
         /// from the given CSV file.  The CSV must have been produced by a
@@ -289,7 +344,7 @@ fn main() {
                 std::process::exit(1);
             });
 
-            let model = resolve_requested_model(model, &input);
+            let model = resolve_requested_model(model.map(Into::into), &input);
 
             let (chain, transform_names) = if transforms.is_empty()
                 || transforms.iter().any(|t| matches!(t, CliTransform::Auto))
@@ -419,7 +474,7 @@ fn main() {
                 println!("Loading results from {csv_path} …");
                 read_csv(csv_path)
             } else {
-                let model_kinds: Vec<ModelKind> = models.into_iter().map(ModelKind::from).collect();
+                let model_kinds: Vec<ModelKind> = models.into_iter().map(Into::into).collect();
                 let r = run_benchmarks(&data_dir, &model_kinds, &[]);
                 write_csv(&r, &output);
                 r

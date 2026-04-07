@@ -95,7 +95,7 @@ fn load_f32_bin(path: &str) -> Vec<f32> {
 
 fn init_reorder_mlp() -> Option<ReorderMlpWeights> {
     let dir = std::env::var("REORDER_WEIGHTS_DIR").unwrap_or_else(|_| "weights/bin".to_string());
-    let base = format!("{dir}/learned_reorder_layer");
+    let base = format!("{dir}/text_reorder_layer");
     let l1w_path = format!("{base}1_weight.bin");
     if !std::path::Path::new(&l1w_path).exists() {
         return None;
