@@ -8,9 +8,19 @@
 //! training examples and predicts probability distributions over the next byte
 //! based on frequency-weighted voting among K nearest neighbors.
 
-use std::cmp::Ordering;
-use std::collections::BinaryHeap;
+use std::{
+    cmp::Ordering,
+    collections::BinaryHeap,
+    fs,
+    io::{self, Cursor, Read},
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
+use arithmetic_coding::Model;
+
+use super::{cm::blend_f64_to_cumul, ALPHABET_SIZE, MAX_DENOM, NUM_SLOTS};
 use crate::model::feature_vec::{FeatureVecBuilder, FEATURE_DIM as KNN_FEATURE_DIM};
 const KNN_WINDOW_SIZE: usize = 4096;
 const KNN_DEFAULT_K: usize = 16;
@@ -18,6 +28,38 @@ const KNN_MIN_K: usize = 4;
 const KNN_MAX_K: usize = 32;
 const KNN_EPSILON: f32 = 1e-6;
 const KNN_REBUILD_INTERVAL: usize = 256;
+const KNN_BOOTSTRAP_MAGIC: &[u8; 4] = b"KNN1";
+const KNN_BOOTSTRAP_VERSION: u32 = 1;
+
+static KNN_WEIGHTS_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn knn_weights_dir() -> PathBuf {
+    KNN_WEIGHTS_DIR
+        .get_or_init(|| {
+            std::env::var("KNN_WEIGHTS_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("ml/weights/knn"))
+        })
+        .clone()
+}
+
+fn read_u8(cursor: &mut Cursor<&[u8]>) -> io::Result<u8> {
+    let mut buf = [0u8; 1];
+    cursor.read_exact(&mut buf)?;
+    Ok(buf[0])
+}
+
+fn read_u32(cursor: &mut Cursor<&[u8]>) -> io::Result<u32> {
+    let mut buf = [0u8; 4];
+    cursor.read_exact(&mut buf)?;
+    Ok(u32::from_le_bytes(buf))
+}
+
+fn read_f32(cursor: &mut Cursor<&[u8]>) -> io::Result<f32> {
+    let mut buf = [0u8; 4];
+    cursor.read_exact(&mut buf)?;
+    Ok(f32::from_le_bytes(buf))
+}
 
 #[derive(Debug, Clone)]
 struct VpNode {
@@ -391,6 +433,107 @@ impl KnnPredictor {
         self
     }
 
+    pub fn from_bootstrap(
+        points: Vec<[f32; KNN_FEATURE_DIM]>,
+        labels: Vec<u8>,
+        window_size: usize,
+        k: usize,
+        adaptive_k: bool,
+        min_k: usize,
+        max_k: usize,
+        epsilon: f32,
+    ) -> Self {
+        let mut predictor = Self::with_capacity(window_size, k);
+        predictor.adaptive_k = adaptive_k;
+        predictor.min_k = min_k;
+        predictor.max_k = max_k;
+        predictor.epsilon = epsilon;
+
+        for (point, label) in points.into_iter().zip(labels.into_iter()) {
+            predictor.update(point, label);
+        }
+
+        if !predictor.vp_tree.is_empty() {
+            predictor.vp_tree.rebuild();
+        }
+
+        predictor
+    }
+
+    pub fn load_bootstrap(path: &Path) -> io::Result<Self> {
+        let bytes = fs::read(path)?;
+        let mut cursor = Cursor::new(bytes.as_slice());
+
+        let mut magic = [0u8; 4];
+        cursor.read_exact(&mut magic)?;
+        if &magic != KNN_BOOTSTRAP_MAGIC {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid KNN bootstrap magic in {}", path.display()),
+            ));
+        }
+
+        let version = read_u32(&mut cursor)?;
+        if version != KNN_BOOTSTRAP_VERSION {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "unsupported KNN bootstrap version {} in {}",
+                    version,
+                    path.display()
+                ),
+            ));
+        }
+
+        let feature_dim = read_u32(&mut cursor)? as usize;
+        if feature_dim != KNN_FEATURE_DIM {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "KNN bootstrap feature dimension {} does not match runtime {}",
+                    feature_dim, KNN_FEATURE_DIM
+                ),
+            ));
+        }
+
+        let point_count = read_u32(&mut cursor)? as usize;
+        let window_size = read_u32(&mut cursor)? as usize;
+        let k = read_u32(&mut cursor)? as usize;
+        let adaptive_k = read_u8(&mut cursor)? != 0;
+        let min_k = read_u32(&mut cursor)? as usize;
+        let max_k = read_u32(&mut cursor)? as usize;
+        let epsilon = read_f32(&mut cursor)?;
+
+        let mut points = Vec::with_capacity(point_count);
+        for _ in 0..point_count {
+            let mut point = [0.0f32; KNN_FEATURE_DIM];
+            for value in &mut point {
+                *value = read_f32(&mut cursor)?;
+            }
+            points.push(point);
+        }
+
+        let mut labels = Vec::with_capacity(point_count);
+        for _ in 0..point_count {
+            labels.push(read_u8(&mut cursor)?);
+        }
+
+        Ok(Self::from_bootstrap(
+            points,
+            labels,
+            window_size,
+            k,
+            adaptive_k,
+            min_k,
+            max_k,
+            epsilon,
+        ))
+    }
+
+    pub fn load_default() -> io::Result<Self> {
+        Self::load_bootstrap(&knn_weights_dir().join("knn_bootstrap.bin"))
+    }
+
     pub fn compute_adaptive_k(&self, local_entropy: Option<f32>) -> usize {
         if !self.adaptive_k {
             return self.k;
@@ -511,24 +654,74 @@ pub struct KnnModel {
     predictor: KnnPredictor,
     feature_builder: FeatureVecBuilder,
     history: Vec<u8>,
+    cumul: [u32; NUM_SLOTS + 1],
 }
 
 impl KnnModel {
-    pub fn new() -> Self {
-        Self {
+    fn cold_start() -> Self {
+        let mut model = Self {
             predictor: KnnPredictor::new(),
             feature_builder: FeatureVecBuilder::new(),
-            history: Vec::new(),
+            history: Vec::with_capacity(8),
+            cumul: [0u32; NUM_SLOTS + 1],
+        };
+        model.rebuild_cumul();
+        model
+    }
+
+    pub fn new() -> Self {
+        Self::load_default().unwrap_or_else(|_| Self::cold_start())
+    }
+
+    fn current_feature(&self) -> [f32; KNN_FEATURE_DIM] {
+        self.feature_builder
+            .build(&self.history, None, self.history.len(), 0, false, 0, 0)
+    }
+
+    fn rebuild_cumul(&mut self) {
+        let probs = self.predictor.predict_probs(&self.current_feature());
+        let mut blend = [0.0f64; NUM_SLOTS];
+        for (index, &prob) in probs.iter().enumerate() {
+            blend[index] = prob as f64;
+        }
+        blend[ALPHABET_SIZE] = KNN_EPSILON as f64;
+        blend_f64_to_cumul(&blend, &mut self.cumul);
+    }
+
+    fn observe_byte(&mut self, byte: u8) {
+        let feature = self.current_feature();
+        self.predictor.update(feature, byte);
+        self.feature_builder.update(byte);
+        self.history.push(byte);
+        if self.history.len() > 8 {
+            self.history.remove(0);
         }
     }
 
+    pub fn from_predictor(predictor: KnnPredictor) -> Self {
+        let mut model = Self {
+            predictor,
+            feature_builder: FeatureVecBuilder::new(),
+            history: Vec::with_capacity(8),
+            cumul: [0u32; NUM_SLOTS + 1],
+        };
+        model.rebuild_cumul();
+        model
+    }
+
+    pub fn load_bootstrap(path: &Path) -> io::Result<Self> {
+        Ok(Self::from_predictor(KnnPredictor::load_bootstrap(path)?))
+    }
+
+    pub fn load_default() -> io::Result<Self> {
+        Ok(Self::from_predictor(KnnPredictor::load_default()?))
+    }
+
     pub fn predict(&mut self, byte: u8) -> [f32; 256] {
-        let feature =
-            self.feature_builder
-                .build(&self.history, None, self.history.len(), 0, false, 0);
-        let logits = self.predictor.predict_and_update(feature, byte);
-        self.feature_builder.update(byte);
-        self.history.push(byte);
+        let feature = self.current_feature();
+        let logits = self.predictor.predict_logits(&feature);
+        self.observe_byte(byte);
+        self.rebuild_cumul();
         logits
     }
 
@@ -540,6 +733,45 @@ impl KnnModel {
         self.predictor.reset();
         self.feature_builder = FeatureVecBuilder::new();
         self.history.clear();
+        self.rebuild_cumul();
+    }
+}
+
+impl Model for KnnModel {
+    type Symbol = u8;
+    type ValueError = std::convert::Infallible;
+    type B = u32;
+
+    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
+        let slot = symbol.map_or(ALPHABET_SIZE, |&byte| byte as usize);
+        Ok(self.cumul[slot]..self.cumul[slot + 1])
+    }
+
+    fn max_denominator(&self) -> u32 {
+        MAX_DENOM
+    }
+
+    fn denominator(&self) -> u32 {
+        self.cumul[NUM_SLOTS]
+    }
+
+    fn symbol(&self, value: u32) -> Option<u8> {
+        let slot = self
+            .cumul
+            .partition_point(|&cumulative| cumulative <= value)
+            .saturating_sub(1);
+        if slot >= ALPHABET_SIZE {
+            None
+        } else {
+            Some(slot as u8)
+        }
+    }
+
+    fn update(&mut self, symbol: Option<&u8>) {
+        if let Some(&byte) = symbol {
+            self.observe_byte(byte);
+        }
+        self.rebuild_cumul();
     }
 }
 
@@ -552,6 +784,15 @@ impl Default for KnnModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_path(name: &str) -> PathBuf {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock before unix epoch")
+            .as_nanos();
+        std::env::temp_dir().join(format!("{name}_{suffix}.bin"))
+    }
 
     #[test]
     fn test_vp_tree_insert_and_query() {
@@ -629,7 +870,7 @@ mod tests {
 
     #[test]
     fn test_knn_model() {
-        let mut model = KnnModel::new();
+        let mut model = KnnModel::cold_start();
 
         let data = b"test data for knn model";
         for &byte in data {
@@ -639,6 +880,20 @@ mod tests {
 
         assert_eq!(model.len(), data.len());
     }
+
+            #[test]
+            fn test_knn_model_arithmetic_interface() {
+                let mut model = KnnModel::cold_start();
+
+                let initial = model.probability(Some(&b'a')).unwrap();
+                assert!(initial.end > initial.start);
+                assert!(model.denominator() > 0);
+
+                model.update(Some(&b'a'));
+                let updated = model.probability(Some(&b'a')).unwrap();
+                assert!(updated.end > updated.start);
+                assert!(model.denominator() <= MAX_DENOM);
+            }
 
     #[test]
     fn test_predict_and_update() {
@@ -655,5 +910,41 @@ mod tests {
 
         assert_eq!(logits1.len(), 256);
         assert_eq!(logits2.len(), 256);
+    }
+
+    #[test]
+    fn test_load_knn_bootstrap() {
+        let path = unique_temp_path("knn_bootstrap");
+
+        let points = [
+            [0.25f32; KNN_FEATURE_DIM],
+            [0.75f32; KNN_FEATURE_DIM],
+        ];
+        let labels = [b'a', b'b'];
+
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(KNN_BOOTSTRAP_MAGIC);
+        bytes.extend_from_slice(&KNN_BOOTSTRAP_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&(KNN_FEATURE_DIM as u32).to_le_bytes());
+        bytes.extend_from_slice(&(points.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(8u32).to_le_bytes());
+        bytes.extend_from_slice(&(4u32).to_le_bytes());
+        bytes.push(1);
+        bytes.extend_from_slice(&(2u32).to_le_bytes());
+        bytes.extend_from_slice(&(8u32).to_le_bytes());
+        bytes.extend_from_slice(&1e-6f32.to_le_bytes());
+        for point in &points {
+            for value in point {
+                bytes.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        bytes.extend_from_slice(&labels);
+
+        fs::write(&path, bytes).expect("failed to write KNN bootstrap fixture");
+
+        let predictor = KnnPredictor::load_bootstrap(&path).expect("failed to load bootstrap");
+        assert_eq!(predictor.len(), 2);
+
+        let _ = fs::remove_file(path);
     }
 }

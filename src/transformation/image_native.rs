@@ -65,10 +65,12 @@ impl Transformation for ImageNativeStillTransform {
 
     fn transform(&self, data: &[u8]) -> (Option<Vec<u8>>, Vec<u8>) {
         match decode_still_image_bytes(data) {
-            Ok(decoded) => match Self::encode_metadata(decoded.width, decoded.height, decoded.color_type) {
-                Some(metadata) => (Some(decoded.pixels), metadata),
-                None => (None, Vec::new()),
-            },
+            Ok(decoded) => {
+                match Self::encode_metadata(decoded.width, decoded.height, decoded.color_type) {
+                    Some(metadata) => (Some(decoded.pixels), metadata),
+                    None => (None, Vec::new()),
+                }
+            }
             Err(_) => (None, Vec::new()),
         }
     }
@@ -119,7 +121,10 @@ mod tests {
         let reconstructed_decoded = decode_still_image_bytes(&reconstructed).unwrap();
         assert_eq!(reconstructed_decoded.width, original_decoded.width);
         assert_eq!(reconstructed_decoded.height, original_decoded.height);
-        assert_eq!(reconstructed_decoded.color_type, original_decoded.color_type);
+        assert_eq!(
+            reconstructed_decoded.color_type,
+            original_decoded.color_type
+        );
         assert_eq!(reconstructed_decoded.pixels, original_decoded.pixels);
     }
 
@@ -127,8 +132,12 @@ mod tests {
     fn image_native_transform_runs_through_archive_pipeline() {
         let original = png_fixture();
         let transform = ImageNativeStillTransform;
-        let compressed = compress_silent(&original, crate::model::ModelKind::Order0Adaptive, &[&transform])
-            .unwrap();
+        let compressed = compress_silent(
+            &original,
+            crate::model::ModelKind::Order0Adaptive,
+            &[&transform],
+        )
+        .unwrap();
         let decompressed = decompress_silent(&compressed).unwrap();
 
         let original_decoded = decode_still_image_bytes(&original).unwrap();

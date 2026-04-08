@@ -6,9 +6,7 @@ use tai_p1::{
     compress::{compress, compress_parallel, compress_silent},
     decompress::decompress,
     heuristic::{HeuristicMode, InferredCompressionPlan, infer_compression_plan},
-    image_frontend::{
-        DecodedStillImage, decode_still_image_bytes, evaluate_image_native_grid,
-    },
+    image_frontend::{DecodedStillImage, decode_still_image_bytes, evaluate_image_native_grid},
     lcg::{create_lcg_with_seed, pack_u2},
     mmap::mmap_read,
     model::ModelKind,

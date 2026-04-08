@@ -12,6 +12,7 @@ Usage:
 from __future__ import annotations
 
 import json
+import struct
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -24,6 +25,9 @@ from ml.models import LearnedReorderMLP
 
 if TYPE_CHECKING:
     from numpy.typing import NDArray
+
+    from ml.knn import KNNBytePredictor
+    from ml.mondrian_forest import MondrianForest as PythonMondrianForest
 
 
 REORDER_STATE_KEYS = frozenset(
@@ -51,6 +55,10 @@ LEGACY_REORDER_STATE_KEYS = frozenset(
         "output.bias",
     }
 )
+
+KNN_BOOTSTRAP_MAGIC = b"KNN1"
+MONDRIAN_BOOTSTRAP_MAGIC = b"MNF1"
+BOOTSTRAP_VERSION = 1
 
 
 def export_mlp_weights(model: nn.Module, output_dir: Path, prefix: str) -> dict[str, Path]:
@@ -420,6 +428,168 @@ def export_checkpoint(
         )
 
     return export_generic_checkpoint(model_path, output_dir, model_name=model_name)
+
+
+def export_knn_bootstrap(
+    predictor: "KNNBytePredictor",
+    output_dir: Path,
+    artifact_name: str = "knn_bootstrap",
+    metadata: Mapping[str, Any] | None = None,
+) -> dict[str, Path]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    feature_dim = int(predictor.feature_dim)
+    points = (
+        np.stack(predictor.vp_tree.points).astype(np.float32)
+        if predictor.vp_tree.points
+        else np.zeros((0, feature_dim), dtype=np.float32)
+    )
+    labels = np.asarray(predictor.byte_labels, dtype=np.uint8)
+
+    if points.shape[0] != labels.shape[0]:
+        raise ValueError(
+            f"KNN bootstrap points/labels mismatch: {points.shape[0]} vs {labels.shape[0]}"
+        )
+
+    binary_path = output_dir / f"{artifact_name}.bin"
+    with binary_path.open("wb") as handle:
+        handle.write(KNN_BOOTSTRAP_MAGIC)
+        handle.write(struct.pack("<I", BOOTSTRAP_VERSION))
+        handle.write(struct.pack("<I", feature_dim))
+        handle.write(struct.pack("<I", int(points.shape[0])))
+        handle.write(struct.pack("<I", int(predictor.window_size)))
+        handle.write(struct.pack("<I", int(predictor.k)))
+        handle.write(struct.pack("<B", int(bool(predictor.adaptive_k))))
+        handle.write(struct.pack("<I", int(predictor.min_k)))
+        handle.write(struct.pack("<I", int(predictor.max_k)))
+        handle.write(struct.pack("<f", float(predictor.epsilon)))
+        handle.write(points.reshape(-1).tobytes(order="C"))
+        handle.write(labels.tobytes(order="C"))
+
+    label_hist = np.bincount(labels.astype(np.int64), minlength=256).tolist()
+    metadata_doc: dict[str, Any] = {
+        "artifact_name": artifact_name,
+        "format": "knn-bootstrap-v1",
+        "feature_dim": feature_dim,
+        "num_points": int(points.shape[0]),
+        "window_size": int(predictor.window_size),
+        "k": int(predictor.k),
+        "adaptive_k": bool(predictor.adaptive_k),
+        "min_k": int(predictor.min_k),
+        "max_k": int(predictor.max_k),
+        "epsilon": float(predictor.epsilon),
+        "binary_path": binary_path.name,
+        "label_histogram": label_hist,
+    }
+    if metadata is not None:
+        metadata_doc.update(dict(metadata))
+
+    metadata_path = output_dir / f"{artifact_name}_metadata.json"
+    with metadata_path.open("w") as handle:
+        json.dump(metadata_doc, handle, indent=2)
+
+    return {
+        "binary": binary_path,
+        "metadata": metadata_path,
+    }
+
+
+def _flatten_mondrian_tree(tree: Any) -> list[dict[str, Any]]:
+    nodes: list[dict[str, Any]] = []
+
+    def visit(node: Any) -> int:
+        index = len(nodes)
+        nodes.append({})
+        left_index = visit(node.left) if node.left is not None else -1
+        right_index = visit(node.right) if node.right is not None else -1
+        nodes[index] = {
+            "split_dim": int(node.split_dim),
+            "split_value": float(node.split_value),
+            "left": left_index,
+            "right": right_index,
+            "n_samples": int(node.n_samples),
+            "depth": int(node.depth),
+            "min_bounds": np.asarray(node.min_bounds, dtype=np.float32),
+            "max_bounds": np.asarray(node.max_bounds, dtype=np.float32),
+            "counts": np.asarray(node.counts, dtype=np.int64),
+        }
+        return index
+
+    visit(tree.root)
+    return nodes
+
+
+def export_mondrian_bootstrap(
+    forest: "PythonMondrianForest",
+    output_dir: Path,
+    artifact_name: str = "mondrian_bootstrap",
+    rng_seed: int = 0,
+    metadata: Mapping[str, Any] | None = None,
+) -> dict[str, Path]:
+    output_dir.mkdir(parents=True, exist_ok=True)
+
+    binary_path = output_dir / f"{artifact_name}.bin"
+    with binary_path.open("wb") as handle:
+        handle.write(MONDRIAN_BOOTSTRAP_MAGIC)
+        handle.write(struct.pack("<I", BOOTSTRAP_VERSION))
+        handle.write(struct.pack("<I", int(forest.n_trees)))
+        handle.write(struct.pack("<I", int(forest.n_classes)))
+        handle.write(struct.pack("<I", int(forest.feature_dim)))
+        handle.write(struct.pack("<f", float(forest.trees[0].discount_param)))
+        handle.write(struct.pack("<i", int(forest.trees[0].max_depth)))
+        handle.write(struct.pack("<f", float(forest.drift_threshold)))
+        handle.write(struct.pack("<f", float(forest.ema_alpha)))
+        handle.write(struct.pack("<I", int(forest.min_samples_before_drift)))
+        handle.write(struct.pack("<f", float(forest.error_ema)))
+        handle.write(struct.pack("<Q", int(forest.total_samples)))
+        handle.write(struct.pack("<B", int(bool(forest.drift_detected))))
+        handle.write(struct.pack("<Q", int(rng_seed)))
+
+        for tree in forest.trees:
+            flat_nodes = _flatten_mondrian_tree(tree)
+            handle.write(struct.pack("<q", int(tree.stats.n_samples)))
+            handle.write(struct.pack("<i", int(tree.count_nodes())))
+            handle.write(struct.pack("<I", int(len(flat_nodes))))
+            for node in flat_nodes:
+                handle.write(struct.pack("<i", int(node["split_dim"])))
+                handle.write(struct.pack("<f", float(node["split_value"])))
+                handle.write(struct.pack("<i", int(node["left"])))
+                handle.write(struct.pack("<i", int(node["right"])))
+                handle.write(struct.pack("<q", int(node["n_samples"])))
+                handle.write(struct.pack("<i", int(node["depth"])))
+                handle.write(np.asarray(node["min_bounds"], dtype=np.float32).tobytes(order="C"))
+                handle.write(np.asarray(node["max_bounds"], dtype=np.float32).tobytes(order="C"))
+                handle.write(np.asarray(node["counts"], dtype=np.int64).tobytes(order="C"))
+
+    metadata_doc: dict[str, Any] = {
+        "artifact_name": artifact_name,
+        "format": "mondrian-bootstrap-v1",
+        "n_trees": int(forest.n_trees),
+        "n_classes": int(forest.n_classes),
+        "feature_dim": int(forest.feature_dim),
+        "discount_param": float(forest.trees[0].discount_param),
+        "max_depth": int(forest.trees[0].max_depth),
+        "drift_threshold": float(forest.drift_threshold),
+        "ema_alpha": float(forest.ema_alpha),
+        "min_samples_before_drift": int(forest.min_samples_before_drift),
+        "error_ema": float(forest.error_ema),
+        "total_samples": int(forest.total_samples),
+        "drift_detected": bool(forest.drift_detected),
+        "rng_seed": int(rng_seed),
+        "binary_path": binary_path.name,
+        "node_counts": [int(tree.count_nodes()) for tree in forest.trees],
+    }
+    if metadata is not None:
+        metadata_doc.update(dict(metadata))
+
+    metadata_path = output_dir / f"{artifact_name}_metadata.json"
+    with metadata_path.open("w") as handle:
+        json.dump(metadata_doc, handle, indent=2)
+
+    return {
+        "binary": binary_path,
+        "metadata": metadata_path,
+    }
 
 
 def export_to_rust_array(tensor: torch.Tensor) -> NDArray[np.float32]:

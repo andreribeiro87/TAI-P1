@@ -21,6 +21,7 @@
 //! | [`PpmStarModel`]         | PPM* deterministic | Yes      | orders 0–16  |
 //! | [`Lz77Model`]            | LZ77 match coder   | Yes      | window 256 KB|
 //! | [`Lz78Model`]            | LZ78 trie coder    | Yes      | phrase trie  |
+//! | [`KnnModel`]             | KNN byte predictor | Yes      | feature-based |
 //! | [`LstmModel`]            | LSTM (H=16, Adam)  | Yes      | full sequence|
 //! | [`CMixModel`]            | Context mixing     | Yes      | orders 0–4   |
 //! | [`FxCmixModel`]          | FxCmix (fx2-cmix)  | Yes      | orders+sparse+match|
@@ -67,6 +68,7 @@ use arithmetic_coding::Model;
 use cm::{CMixModel, FxCmixModel};
 use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};
 use glibc_rand::GlibcRandByteModel;
+use knn::KnnModel;
 use lstm2::LstmModel as Lstm2Model;
 use lz::{Lz77Model, Lz78Model};
 use markov::{Order1Model, Order2Model, Order3Model};
@@ -200,6 +202,7 @@ impl_adaptive_compress_model!(
     FenwickOrder1Model,
     FenwickOrder2Model,
     GlibcRandByteModel,
+    KnnModel,
 );
 
 macro_rules! impl_ppm_compress_model {
@@ -420,6 +423,8 @@ define_models! {
     FxCmix = 16, "fxcmix (fx2-cmix: ctx-dep weights, sparse+match, update-skip)", FxCmixModel;
     /// Specialized predictor for glibc-style lagged pseudo-random byte streams.
     GlibcRandByte = 18, "glibc-rand-byte (lagged 31/3 two-candidate predictor)", GlibcRandByteModel;
+    /// K-nearest-neighbor predictor over the shared 41-dimensional feature space.
+    Knn = 23, "knn (bootstrap-seeded feature-space byte predictor)", KnnModel;
 
     HeuristicFast = 19, "heuristic-fast (inferred from file type, fast)", Order0Model;
     HeuristicNormalFast = 20, "heuristic-normal-fast (inferred from file type, normal fast)", Order0Model;

@@ -679,7 +679,9 @@ def load_image_native_samples_from_paths(
 
     samples = []
     with ThreadPoolExecutor(max_workers=iw) as ex:
-        for sample in tqdm(ex.map(_file_to_image_native_sample, files), total=len(files), desc=desc, unit="file"):
+        for sample in tqdm(
+            ex.map(_file_to_image_native_sample, files), total=len(files), desc=desc, unit="file"
+        ):
             if sample is not None:
                 samples.append(sample)
     return samples
@@ -1573,7 +1575,9 @@ def train(
         "hidden_dim": hidden_dim,
         "num_classes": num_classes,
         "domain": domain,
-        "sample_representation": "decoded_image_native_raw" if domain == "image" else "file_bytes_chunks",
+        "sample_representation": "decoded_image_native_raw"
+        if domain == "image"
+        else "file_bytes_chunks",
         "chain_names": chain_names,
         "chain_recipes": chain_recipe_names_for_domain(domain),
         "image_native_model_shortlist": [
@@ -1586,7 +1590,9 @@ def train(
             "order3",
             "ppm-lite",
             "ppmz",
-        ] if domain == "image" else [],
+        ]
+        if domain == "image"
+        else [],
         "present_class_indices": present_class_indices,
         "temperature": 1.0,
         "class_counts": class_counts.tolist(),

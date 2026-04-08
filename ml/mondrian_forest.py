@@ -66,6 +66,8 @@ class MondrianNode:
 
     def total_gap(self) -> float:
         """Compute total gap across all dimensions."""
+        if self.n_samples == 0:
+            return 0.0
         return float(np.sum(self.max_bounds - self.min_bounds))
 
 
@@ -104,8 +106,8 @@ class MondrianTree:
         neg_inf_bounds = np.full(feature_dim, -np.inf, dtype=np.float32)
 
         self.root = MondrianNode(
-            min_bounds=neg_inf_bounds.copy(),
-            max_bounds=inf_bounds.copy(),
+            min_bounds=inf_bounds.copy(),
+            max_bounds=neg_inf_bounds.copy(),
             counts=np.zeros(n_classes, dtype=np.int64),
         )
         self.stats = TreeStats()
@@ -140,6 +142,9 @@ class MondrianTree:
         parent_time: float,
     ) -> bool:
         """Determine if we should split before adding sample x."""
+        if node.n_samples == 0:
+            return False
+
         if node.depth >= self.max_depth:
             return False
 
@@ -275,8 +280,8 @@ class MondrianTree:
         neg_inf_bounds = np.full(self.feature_dim, -np.inf, dtype=np.float32)
 
         self.root = MondrianNode(
-            min_bounds=neg_inf_bounds.copy(),
-            max_bounds=inf_bounds.copy(),
+            min_bounds=inf_bounds.copy(),
+            max_bounds=neg_inf_bounds.copy(),
             counts=np.zeros(self.n_classes, dtype=np.int64),
         )
         self.stats = TreeStats()

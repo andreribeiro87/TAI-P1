@@ -84,6 +84,7 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use arithmetic_coding::Model;
+use crate::model::mondrian_forest::MondrianForest;
 
 /// Number of sub-models in the mixture.
 const K: usize = 8;
@@ -98,6 +99,16 @@ const ETA: f64 = 0.04;
 /// weights are left unchanged.  This is the fx2-cmix "update skipping when
 /// error is below threshold" optimisation.
 const SKIP_THRESHOLD: f64 = 1e-4;
+/// Learning-rate multiplier applied immediately after Mondrian drift detection.
+const DRIFT_ETA_MULTIPLIER: f64 = 5.0;
+/// Number of updates that keep the boosted learning rate active after drift.
+const DRIFT_BOOST_STEPS: usize = 1024;
+/// Fallback Mondrian size when no bootstrap artifact is present on disk.
+const MONDRIAN_FALLBACK_TREES: usize = 5;
+
+fn load_fxcmix_mondrian() -> MondrianForest {
+    MondrianForest::load_default().unwrap_or_else(|_| MondrianForest::new(MONDRIAN_FALLBACK_TREES))
+}
 
 // ── FxCmix model ──────────────────────────────────────────────────────────────
 
@@ -183,6 +194,10 @@ pub struct FxCmixModel {
     /// Stored so `update_mixer` can modify the correct weight vector even
     /// after `advance_contexts` has shifted `ctx1` forward.
     mixer_ctx: u8,
+    /// Mondrian forest that tracks regime shifts from the same byte stream.
+    mondrian: MondrianForest,
+    /// Remaining updates that should use the drift-boosted mixer learning rate.
+    drift_boost_remaining: usize,
 
     // ── Cached cumulative distribution ────────────────────────────────────────
     cumul: Vec<u32>,
@@ -228,6 +243,8 @@ impl FxCmixModel {
             match_table,
             log_alpha,
             mixer_ctx: 0,
+            mondrian: load_fxcmix_mondrian(),
+            drift_boost_remaining: 0,
             cumul: vec![0u32; num_slots + 1],
         };
         model.rebuild_cumul();
@@ -294,6 +311,15 @@ impl FxCmixModel {
         let mut alpha = [0f64; K];
         softmax_into(&self.log_alpha[ctx], &mut alpha);
         alpha
+    }
+
+    #[inline]
+    fn mixer_eta(&self) -> f64 {
+        if self.drift_boost_remaining > 0 {
+            ETA * DRIFT_ETA_MULTIPLIER
+        } else {
+            ETA
+        }
     }
 
     // ── Sub-model probability accessors ──────────────────────────────────────
@@ -483,6 +509,7 @@ impl FxCmixModel {
         }
 
         let ctx = self.mixer_ctx as usize;
+        let eta = self.mixer_eta();
 
         for k in 0..K {
             let min_seen = match k {
@@ -521,7 +548,7 @@ impl FxCmixModel {
                 }
             };
 
-            self.log_alpha[ctx][k] += ETA * p_k.ln();
+            self.log_alpha[ctx][k] += eta * p_k.ln();
         }
 
         normalize_log_weights(&mut self.log_alpha[ctx]);
@@ -605,6 +632,14 @@ impl Model for FxCmixModel {
         self.update_sub_models(slot);
         if let Some(&b) = symbol {
             self.advance_contexts(b);
+            let _ = self.mondrian.predict_and_update(b);
+            let (drift_detected, _) = self.mondrian.get_drift_signal();
+            if drift_detected {
+                self.drift_boost_remaining = DRIFT_BOOST_STEPS;
+                self.mondrian.reset_drift_signal();
+            } else if self.drift_boost_remaining > 0 {
+                self.drift_boost_remaining -= 1;
+            }
         }
         self.rebuild_cumul();
     }

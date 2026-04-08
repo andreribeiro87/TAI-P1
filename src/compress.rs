@@ -13,7 +13,9 @@ use rayon::prelude::*;
 use crate::header::{Header, MAGIC_PARALLEL};
 
 use crate::model::{DynModel, ModelKind};
-use crate::transformation::{Transformation, TransformationKind, apply_forward_chain, inverse_by_kind};
+use crate::transformation::{
+    Transformation, TransformationKind, apply_forward_chain, inverse_by_kind,
+};
 
 fn archive_output_size(
     original_input_len: usize,
