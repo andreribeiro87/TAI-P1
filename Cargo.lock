@@ -5724,6 +5724,7 @@ dependencies = [
  "burn",
  "clap",
  "hex",
+ "image 0.25.10",
  "indicatif",
  "memmap2",
  "plotters",

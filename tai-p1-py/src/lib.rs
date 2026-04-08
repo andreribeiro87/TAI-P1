@@ -16,6 +16,7 @@ use tai_p1::{
         byte_plane::BytePlaneTransform,
         color::ColorTransform,
         delta::DeltaTransformation,
+        image_native::ImageNativeStillTransform,
         inverse_by_kind,
         learned_reorder::{
             BlockFeatures, BlockType, TransformAction, extract_mlp_features, select_transformations,
@@ -45,6 +46,7 @@ pub enum PyTransformKind {
     BytePlane = 10,
     StereoMidSide = 11,
     Wavelet53 = 12,
+    ImageNativeStill = 13,
 }
 
 impl From<PyTransformKind> for TransformationKind {
@@ -63,6 +65,7 @@ impl From<PyTransformKind> for TransformationKind {
             PyTransformKind::BytePlane => TransformationKind::BytePlane,
             PyTransformKind::StereoMidSide => TransformationKind::StereoMidSide,
             PyTransformKind::Wavelet53 => TransformationKind::Wavelet53,
+            PyTransformKind::ImageNativeStill => TransformationKind::ImageNativeStill,
         }
     }
 }
@@ -83,6 +86,7 @@ impl From<TransformationKind> for PyTransformKind {
             TransformationKind::BytePlane => PyTransformKind::BytePlane,
             TransformationKind::StereoMidSide => PyTransformKind::StereoMidSide,
             TransformationKind::Wavelet53 => PyTransformKind::Wavelet53,
+            TransformationKind::ImageNativeStill => PyTransformKind::ImageNativeStill,
         }
     }
 }
@@ -172,6 +176,7 @@ fn build_transform(kind: PyTransformKind) -> Box<dyn Transformation> {
         PyTransformKind::BytePlane => Box::new(BytePlaneTransform {}),
         PyTransformKind::StereoMidSide => Box::new(StereoMidSideTransform {}),
         PyTransformKind::Wavelet53 => Box::new(Wavelet53Transformation {}),
+        PyTransformKind::ImageNativeStill => Box::new(ImageNativeStillTransform {}),
     }
 }
 

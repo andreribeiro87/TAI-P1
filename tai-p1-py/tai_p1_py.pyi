@@ -14,6 +14,7 @@ class PyTransformKind(IntEnum):
     BytePlane = 10
     StereoMidSide = 11
     Wavelet53 = 12
+    ImageNativeStill = 13
 
 class PyBlockType(IntEnum):
     Text = 0
