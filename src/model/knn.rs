@@ -20,8 +20,8 @@ use std::{
 
 use arithmetic_coding::Model;
 
-use super::{cm::blend_f64_to_cumul, ALPHABET_SIZE, MAX_DENOM, NUM_SLOTS};
-use crate::model::feature_vec::{FeatureVecBuilder, FEATURE_DIM as KNN_FEATURE_DIM};
+use super::{ALPHABET_SIZE, MAX_DENOM, NUM_SLOTS, cm::blend_f64_to_cumul};
+use crate::model::feature_vec::{FEATURE_DIM as KNN_FEATURE_DIM, FeatureVecBuilder};
 const KNN_WINDOW_SIZE: usize = 4096;
 const KNN_DEFAULT_K: usize = 16;
 const KNN_MIN_K: usize = 4;
@@ -881,19 +881,19 @@ mod tests {
         assert_eq!(model.len(), data.len());
     }
 
-            #[test]
-            fn test_knn_model_arithmetic_interface() {
-                let mut model = KnnModel::cold_start();
+    #[test]
+    fn test_knn_model_arithmetic_interface() {
+        let mut model = KnnModel::cold_start();
 
-                let initial = model.probability(Some(&b'a')).unwrap();
-                assert!(initial.end > initial.start);
-                assert!(model.denominator() > 0);
+        let initial = model.probability(Some(&b'a')).unwrap();
+        assert!(initial.end > initial.start);
+        assert!(model.denominator() > 0);
 
-                model.update(Some(&b'a'));
-                let updated = model.probability(Some(&b'a')).unwrap();
-                assert!(updated.end > updated.start);
-                assert!(model.denominator() <= MAX_DENOM);
-            }
+        model.update(Some(&b'a'));
+        let updated = model.probability(Some(&b'a')).unwrap();
+        assert!(updated.end > updated.start);
+        assert!(model.denominator() <= MAX_DENOM);
+    }
 
     #[test]
     fn test_predict_and_update() {
@@ -916,10 +916,7 @@ mod tests {
     fn test_load_knn_bootstrap() {
         let path = unique_temp_path("knn_bootstrap");
 
-        let points = [
-            [0.25f32; KNN_FEATURE_DIM],
-            [0.75f32; KNN_FEATURE_DIM],
-        ];
+        let points = [[0.25f32; KNN_FEATURE_DIM], [0.75f32; KNN_FEATURE_DIM]];
         let labels = [b'a', b'b'];
 
         let mut bytes = Vec::new();

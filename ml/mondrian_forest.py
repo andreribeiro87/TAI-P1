@@ -13,7 +13,7 @@ scratch, making them ideal for online compression scenarios.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
@@ -435,7 +435,7 @@ class MondrianForestClassifier:
         self,
         X: NDArray[np.float32],
         y: NDArray[np.int64],
-    ) -> "MondrianForestClassifier":
+    ) -> MondrianForestClassifier:
         """Fit the forest on training data."""
         n_classes = len(np.unique(y))
         feature_dim = X.shape[1]
@@ -458,7 +458,7 @@ class MondrianForestClassifier:
         self,
         X: NDArray[np.float32],
         y: NDArray[np.int64],
-    ) -> "MondrianForestClassifier":
+    ) -> MondrianForestClassifier:
         """Incrementally fit the forest."""
         if self.forest is None:
             return self.fit(X, y)

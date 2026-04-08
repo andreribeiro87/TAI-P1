@@ -431,7 +431,7 @@ def export_checkpoint(
 
 
 def export_knn_bootstrap(
-    predictor: "KNNBytePredictor",
+    predictor: KNNBytePredictor,
     output_dir: Path,
     artifact_name: str = "knn_bootstrap",
     metadata: Mapping[str, Any] | None = None,
@@ -520,7 +520,7 @@ def _flatten_mondrian_tree(tree: Any) -> list[dict[str, Any]]:
 
 
 def export_mondrian_bootstrap(
-    forest: "PythonMondrianForest",
+    forest: PythonMondrianForest,
     output_dir: Path,
     artifact_name: str = "mondrian_bootstrap",
     rng_seed: int = 0,

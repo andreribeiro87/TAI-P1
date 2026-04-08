@@ -35,8 +35,8 @@ from ml.sampler import (
     SKIP_TRAINING_ARTIFACT_SUFFIXES,
     corpus_file_is_candidate,
 )
-from ml.train_learned_reorder import train as train_reorder_model
 from ml.train_knn import train as train_knn_bootstrap
+from ml.train_learned_reorder import train as train_reorder_model
 from ml.train_mondrian import train as train_mondrian_bootstrap
 from ml.train_rwkv import RWKVPretrainConfig
 from ml.train_rwkv import train_rwkv_pretrain as _train_rwkv_pretrain
@@ -245,9 +245,13 @@ def train_mondrian(
         Path("ml/weights/mondrian"), "--output-dir", "-o", help="Output directory"
     ),
     n_trees: int = typer.Option(10, "--n-trees", help="Number of trees in the forest"),
-    discount_param: float = typer.Option(10.0, "--discount-param", help="Mondrian discount parameter"),
+    discount_param: float = typer.Option(
+        10.0, "--discount-param", help="Mondrian discount parameter"
+    ),
     max_depth: int = typer.Option(20, "--max-depth", help="Maximum tree depth"),
-    drift_threshold: float = typer.Option(0.15, "--drift-threshold", help="Drift detection threshold"),
+    drift_threshold: float = typer.Option(
+        0.15, "--drift-threshold", help="Drift detection threshold"
+    ),
     ema_alpha: float = typer.Option(0.01, "--ema-alpha", help="Drift EMA smoothing factor"),
     min_samples_before_drift: int = typer.Option(
         100,

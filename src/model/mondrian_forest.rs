@@ -22,8 +22,8 @@ use std::{
     sync::OnceLock,
 };
 
-use rand::prelude::*;
 use rand::Rng;
+use rand::prelude::*;
 
 use crate::model::feature_vec::FeatureVecBuilder;
 
