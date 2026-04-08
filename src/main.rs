@@ -6,9 +6,7 @@ use tai_p1::{
     compress::{compress, compress_parallel, compress_silent},
     decompress::decompress,
     heuristic::{HeuristicMode, InferredCompressionPlan, infer_compression_plan},
-    image_frontend::{
-        DecodedStillImage, decode_still_image_bytes, evaluate_image_native_grid,
-    },
+    image_frontend::{DecodedStillImage, decode_still_image_bytes, evaluate_image_native_grid},
     lcg::{create_lcg_with_seed, pack_u2},
     mmap::mmap_read,
     model::ModelKind,
@@ -49,7 +47,6 @@ enum CliModelKind {
     Lz78,
     CMix,
     FxCmix,
-    Lstm2,
     GlibcRandByte,
     HeuristicFast,
     HeuristicNormalFast,
@@ -76,7 +73,6 @@ impl From<CliModelKind> for ModelKind {
             CliModelKind::Lz78 => ModelKind::Lz78,
             CliModelKind::CMix => ModelKind::CMix,
             CliModelKind::FxCmix => ModelKind::FxCmix,
-            CliModelKind::Lstm2 => ModelKind::Lstm2,
             CliModelKind::GlibcRandByte => ModelKind::GlibcRandByte,
             CliModelKind::HeuristicFast => ModelKind::HeuristicFast,
             CliModelKind::HeuristicNormalFast => ModelKind::HeuristicNormalFast,
@@ -601,15 +597,19 @@ fn main() {
                 transforms.is_empty() || transforms.iter().any(|t| matches!(t, CliTransform::Auto));
 
             let selected_plan = if image_native {
-                let image_native_plan =
-                    build_image_native_cli_plan(model, &data, &manual_transforms, auto_transforms)
-                        .unwrap_or_else(|err| {
-                            eprintln!("error: {err}");
-                            std::process::exit(1);
-                        });
+                let image_native_plan = build_image_native_cli_plan(
+                    model.map(|a| a.into()),
+                    &data,
+                    &manual_transforms,
+                    auto_transforms,
+                )
+                .unwrap_or_else(|err| {
+                    eprintln!("error: {err}");
+                    std::process::exit(1);
+                });
 
                 let byte_exact_plan = build_byte_exact_cli_plan(
-                    model,
+                    model.map(|a| a.into()),
                     &input,
                     &data,
                     &manual_transforms,
@@ -661,7 +661,13 @@ fn main() {
                     image_native_plan
                 }
             } else {
-                build_byte_exact_cli_plan(model, &input, &data, &transforms, auto_transforms)
+                build_byte_exact_cli_plan(
+                    model.map(|a| a.into()),
+                    &input,
+                    &data,
+                    &transforms,
+                    auto_transforms,
+                )
             };
 
             let transform_refs: Vec<&dyn Transformation> =

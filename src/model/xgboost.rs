@@ -373,7 +373,6 @@ fn candidate_name_to_model_kind(name: &str) -> Option<ModelKind> {
         "lz78" => Some(ModelKind::Lz78),
         "cmix" => Some(ModelKind::CMix),
         "fxcmix" => Some(ModelKind::FxCmix),
-        "lstm2" => Some(ModelKind::Lstm2),
         "glibc_rand_byte" => Some(ModelKind::GlibcRandByte),
         _ => None,
     }
@@ -456,10 +455,6 @@ mod tests {
             Some(ModelKind::Order0Adaptive)
         );
         assert_eq!(candidate_name_to_model_kind("ppm_z"), Some(ModelKind::PpmZ));
-        assert_eq!(
-            candidate_name_to_model_kind("lstm2"),
-            Some(ModelKind::Lstm2)
-        );
         assert_eq!(candidate_name_to_model_kind("unknown"), None);
     }
 

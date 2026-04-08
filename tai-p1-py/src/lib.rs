@@ -132,7 +132,6 @@ pub enum PyModelKind {
     Lz78 = 13,
     CMix = 15,
     FxCmix = 16,
-    Lstm2 = 17,
     GlibcRandByte = 18,
 }
 
@@ -155,7 +154,6 @@ impl From<PyModelKind> for ModelKind {
             PyModelKind::Lz78 => ModelKind::Lz78,
             PyModelKind::CMix => ModelKind::CMix,
             PyModelKind::FxCmix => ModelKind::FxCmix,
-            PyModelKind::Lstm2 => ModelKind::Lstm2,
             PyModelKind::GlibcRandByte => ModelKind::GlibcRandByte,
         }
     }

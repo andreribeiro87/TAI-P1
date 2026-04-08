@@ -21,7 +21,6 @@
 //! | [`PpmStarModel`]         | PPM* deterministic | Yes      | orders 0–16  |
 //! | [`Lz77Model`]            | LZ77 match coder   | Yes      | window 256 KB|
 //! | [`Lz78Model`]            | LZ78 trie coder    | Yes      | phrase trie  |
-//! | [`LstmModel`]            | LSTM (H=16, Adam)  | Yes      | full sequence|
 //! | [`CMixModel`]            | Context mixing     | Yes      | orders 0–4   |
 //! | [`FxCmixModel`]          | FxCmix (fx2-cmix)  | Yes      | orders+sparse+match|
 //! | [`BwtM03Model`]          | BWT + order-1      | Yes      | BWT block transform |
@@ -46,11 +45,9 @@
 pub mod cm;
 pub mod feature_vec;
 pub mod fenwick;
+pub mod gated_mlp;
 pub mod glibc_rand;
 pub mod knn;
-// pub mod lstm;
-pub mod gated_mlp;
-pub mod lstm2;
 pub mod lz;
 pub mod markov;
 pub mod mondrian_forest;
@@ -65,7 +62,6 @@ use arithmetic_coding::Model;
 use cm::{CMixModel, FxCmixModel};
 use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};
 use glibc_rand::GlibcRandByteModel;
-use lstm2::LstmModel as Lstm2Model;
 use lz::{Lz77Model, Lz78Model};
 use markov::{Order1Model, Order2Model, Order3Model};
 use order0::adaptive::AdaptiveOrder0Model;
@@ -228,22 +224,9 @@ impl_ppm_compress_model!(
     PpmStarModel => "PpmStar",
     Lz77Model    => "Lz77",
     Lz78Model    => "Lz78",
-    Lstm2Model   => "Lstm2",
     CMixModel    => "CMix",
     FxCmixModel  => "FxCmix",
 );
-
-// impl CompressModel for LstmModel {
-//     const HAS_FREQ_TABLE: bool = false;
-
-//     fn build_for_compress(_data: &[u8]) -> (Self, Option<[u32; ALPHABET_SIZE]>) {
-//         (Self::new(), None)
-//     }
-
-//     fn build_from_header(_frequencies: Option<&[u32; ALPHABET_SIZE]>) -> Self {
-//         Self::new()
-//     }
-// }
 
 // ── Single-source model registry ─────────────────────────────────────────────
 
@@ -404,11 +387,6 @@ define_models! {
     /// LZ78 trie model: phrase trie conditions the probability distribution;
     /// current trie node blended with global root fallback via Method D.
     Lz78 = 13, "lz78 (phrase-trie context, up to 500K nodes)", Lz78Model;
-    /// Online LSTM model: single-layer LSTM (H = 64) trained with Adam after
-    /// every symbol; pure Rust, no ML library required.
-    // Lstm = 14, "lstm (online LSTM H=16, Adam, grad-accum-8)", LstmModel;
-
-    Lstm2 = 17, "lstm (online LSTM H=16, Adam, grad-accum-8)", Lstm2Model;
     /// Context-mixing model: blends five order-(0–4) adaptive sub-models via
     /// online exponential weighting (PAQ-style mixer).
     CMix = 15, "cmix (context mixing, orders 0-4, exp-weight mixer)", CMixModel;
