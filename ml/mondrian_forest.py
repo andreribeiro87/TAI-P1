@@ -13,7 +13,7 @@ scratch, making them ideal for online compression scenarios.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING
 
@@ -66,6 +66,8 @@ class MondrianNode:
 
     def total_gap(self) -> float:
         """Compute total gap across all dimensions."""
+        if self.n_samples == 0:
+            return 0.0
         return float(np.sum(self.max_bounds - self.min_bounds))
 
 
@@ -104,8 +106,8 @@ class MondrianTree:
         neg_inf_bounds = np.full(feature_dim, -np.inf, dtype=np.float32)
 
         self.root = MondrianNode(
-            min_bounds=neg_inf_bounds.copy(),
-            max_bounds=inf_bounds.copy(),
+            min_bounds=inf_bounds.copy(),
+            max_bounds=neg_inf_bounds.copy(),
             counts=np.zeros(n_classes, dtype=np.int64),
         )
         self.stats = TreeStats()
@@ -140,6 +142,9 @@ class MondrianTree:
         parent_time: float,
     ) -> bool:
         """Determine if we should split before adding sample x."""
+        if node.n_samples == 0:
+            return False
+
         if node.depth >= self.max_depth:
             return False
 
@@ -275,8 +280,8 @@ class MondrianTree:
         neg_inf_bounds = np.full(self.feature_dim, -np.inf, dtype=np.float32)
 
         self.root = MondrianNode(
-            min_bounds=neg_inf_bounds.copy(),
-            max_bounds=inf_bounds.copy(),
+            min_bounds=inf_bounds.copy(),
+            max_bounds=neg_inf_bounds.copy(),
             counts=np.zeros(self.n_classes, dtype=np.int64),
         )
         self.stats = TreeStats()
@@ -430,7 +435,7 @@ class MondrianForestClassifier:
         self,
         X: NDArray[np.float32],
         y: NDArray[np.int64],
-    ) -> "MondrianForestClassifier":
+    ) -> MondrianForestClassifier:
         """Fit the forest on training data."""
         n_classes = len(np.unique(y))
         feature_dim = X.shape[1]
@@ -453,7 +458,7 @@ class MondrianForestClassifier:
         self,
         X: NDArray[np.float32],
         y: NDArray[np.int64],
-    ) -> "MondrianForestClassifier":
+    ) -> MondrianForestClassifier:
         """Incrementally fit the forest."""
         if self.forest is None:
             return self.fit(X, y)

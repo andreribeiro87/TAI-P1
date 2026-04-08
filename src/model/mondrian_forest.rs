@@ -14,15 +14,72 @@
 //! - Regime probability vector: `[p(text), p(binary), p(structured_binary), p(compressed)]`
 //! - Drift signal: `(drift_detected: bool, error_ema: f32)`
 
-use std::f32::consts::E;
+use std::{
+    f32::consts::E,
+    fs,
+    io::{self, Cursor, Read},
+    path::{Path, PathBuf},
+    sync::OnceLock,
+};
 
-use rand::prelude::*;
 use rand::Rng;
+use rand::prelude::*;
 
 use crate::model::feature_vec::FeatureVecBuilder;
 
 pub const REGIME_COUNT: usize = 4;
 pub const FEATURE_DIM: usize = 41;
+const MONDRIAN_BOOTSTRAP_MAGIC: &[u8; 4] = b"MNF1";
+const MONDRIAN_BOOTSTRAP_VERSION: u32 = 1;
+const DEFAULT_MONDRIAN_SEED: u64 = 0x4d4f_4e44_5249_414e;
+
+static MONDRIAN_WEIGHTS_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn mondrian_weights_dir() -> PathBuf {
+    MONDRIAN_WEIGHTS_DIR
+        .get_or_init(|| {
+            std::env::var("MONDRIAN_WEIGHTS_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| PathBuf::from("ml/weights/mondrian"))
+        })
+        .clone()
+}
+
+fn read_u8(cursor: &mut Cursor<&[u8]>) -> io::Result<u8> {
+    let mut buf = [0u8; 1];
+    cursor.read_exact(&mut buf)?;
+    Ok(buf[0])
+}
+
+fn read_u32(cursor: &mut Cursor<&[u8]>) -> io::Result<u32> {
+    let mut buf = [0u8; 4];
+    cursor.read_exact(&mut buf)?;
+    Ok(u32::from_le_bytes(buf))
+}
+
+fn read_u64(cursor: &mut Cursor<&[u8]>) -> io::Result<u64> {
+    let mut buf = [0u8; 8];
+    cursor.read_exact(&mut buf)?;
+    Ok(u64::from_le_bytes(buf))
+}
+
+fn read_i32(cursor: &mut Cursor<&[u8]>) -> io::Result<i32> {
+    let mut buf = [0u8; 4];
+    cursor.read_exact(&mut buf)?;
+    Ok(i32::from_le_bytes(buf))
+}
+
+fn read_i64(cursor: &mut Cursor<&[u8]>) -> io::Result<i64> {
+    let mut buf = [0u8; 8];
+    cursor.read_exact(&mut buf)?;
+    Ok(i64::from_le_bytes(buf))
+}
+
+fn read_f32(cursor: &mut Cursor<&[u8]>) -> io::Result<f32> {
+    let mut buf = [0u8; 4];
+    cursor.read_exact(&mut buf)?;
+    Ok(f32::from_le_bytes(buf))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegimeType {
@@ -63,8 +120,8 @@ struct MondrianNode {
 
 impl MondrianNode {
     fn new(feature_dim: usize, n_classes: usize) -> Self {
-        let min_bounds = vec![f32::NEG_INFINITY; feature_dim];
-        let max_bounds = vec![f32::INFINITY; feature_dim];
+        let min_bounds = vec![f32::INFINITY; feature_dim];
+        let max_bounds = vec![f32::NEG_INFINITY; feature_dim];
         let counts = vec![0i64; n_classes];
 
         Self {
@@ -92,6 +149,10 @@ impl MondrianNode {
     }
 
     fn total_gap(&self) -> f32 {
+        if self.n_samples == 0 {
+            return 0.0;
+        }
+
         self.max_bounds
             .iter()
             .zip(self.min_bounds.iter())
@@ -105,6 +166,51 @@ impl MondrianNode {
 struct TreeStats {
     n_samples: i64,
     n_nodes: i32,
+}
+
+#[derive(Debug, Clone)]
+struct FlatMondrianNode {
+    split_dim: i32,
+    split_value: f32,
+    left: i32,
+    right: i32,
+    n_samples: i64,
+    depth: i32,
+    min_bounds: Vec<f32>,
+    max_bounds: Vec<f32>,
+    counts: Vec<i64>,
+}
+
+fn rebuild_mondrian_node(nodes: &[FlatMondrianNode], index: usize) -> io::Result<MondrianNode> {
+    let Some(flat) = nodes.get(index) else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid Mondrian node index {index}"),
+        ));
+    };
+
+    let left = if flat.left >= 0 {
+        Some(Box::new(rebuild_mondrian_node(nodes, flat.left as usize)?))
+    } else {
+        None
+    };
+    let right = if flat.right >= 0 {
+        Some(Box::new(rebuild_mondrian_node(nodes, flat.right as usize)?))
+    } else {
+        None
+    };
+
+    Ok(MondrianNode {
+        min_bounds: flat.min_bounds.clone(),
+        max_bounds: flat.max_bounds.clone(),
+        split_dim: flat.split_dim,
+        split_value: flat.split_value,
+        left,
+        right,
+        counts: flat.counts.clone(),
+        n_samples: flat.n_samples,
+        depth: flat.depth,
+    })
 }
 
 fn sample_exponential(rng: &mut StdRng, rate: f32) -> f32 {
@@ -172,6 +278,10 @@ fn should_split(
     parent_time: f32,
     rng: &mut StdRng,
 ) -> bool {
+    if node.n_samples == 0 {
+        return false;
+    }
+
     if node.depth >= max_depth {
         return false;
     }
@@ -202,8 +312,10 @@ fn should_split(
 #[derive(Debug, Clone)]
 pub struct MondrianTree {
     n_classes: usize,
+    feature_dim: usize,
     discount_param: f32,
     max_depth: i32,
+    seed: u64,
     root: MondrianNode,
     stats: TreeStats,
     rng: StdRng,
@@ -211,16 +323,32 @@ pub struct MondrianTree {
 
 impl MondrianTree {
     pub fn new(n_classes: usize, feature_dim: usize) -> Self {
+        Self::with_params(n_classes, feature_dim, 10.0, 20, DEFAULT_MONDRIAN_SEED)
+    }
+
+    pub fn with_seed(n_classes: usize, feature_dim: usize, seed: u64) -> Self {
+        Self::with_params(n_classes, feature_dim, 10.0, 20, seed)
+    }
+
+    pub fn with_params(
+        n_classes: usize,
+        feature_dim: usize,
+        discount_param: f32,
+        max_depth: i32,
+        seed: u64,
+    ) -> Self {
         Self {
             n_classes,
-            discount_param: 10.0,
-            max_depth: 20,
+            feature_dim,
+            discount_param,
+            max_depth,
+            seed,
             root: MondrianNode::new(feature_dim, n_classes),
             stats: TreeStats {
                 n_samples: 0,
                 n_nodes: 1,
             },
-            rng: StdRng::from_entropy(),
+            rng: StdRng::seed_from_u64(seed),
         }
     }
 
@@ -231,15 +359,19 @@ impl MondrianTree {
         parent_time: f32,
         max_depth: i32,
         rng: &mut StdRng,
-    ) {
+    ) -> i32 {
         if node.is_leaf() {
             if should_split(node, x, max_depth, parent_time, rng) {
                 let (split_dim, split_value, split_time) = sample_split(node, rng);
 
                 if split_dim >= 0 {
-                    let left_counts = vec![0i64; 4];
-                    let right_counts = vec![0i64; 4];
+                    let n_classes = node.counts.len();
+                    let left_counts = vec![0i64; n_classes];
+                    let right_counts = vec![0i64; n_classes];
                     let depth = node.depth + 1;
+
+                    node.split_dim = split_dim;
+                    node.split_value = split_value;
 
                     let left_min = node.min_bounds.clone();
                     let mut left_max = node.max_bounds.clone();
@@ -275,19 +407,23 @@ impl MondrianTree {
 
                     if x[split_dim as usize] <= split_value {
                         if let Some(ref mut left) = node.left {
-                            Self::add_sample_recursive(left, x, y, split_time, max_depth, rng);
+                            let added =
+                                Self::add_sample_recursive(left, x, y, split_time, max_depth, rng);
+                            return 2 + added;
                         }
                     } else if let Some(ref mut right) = node.right {
-                        Self::add_sample_recursive(right, x, y, split_time, max_depth, rng);
+                        let added =
+                            Self::add_sample_recursive(right, x, y, split_time, max_depth, rng);
+                        return 2 + added;
                     }
-                    return;
+                    return 2;
                 }
             }
 
             node.update_bounds(x);
             node.counts[y] += 1;
             node.n_samples += 1;
-            return;
+            return 0;
         }
 
         let split_dim = node.split_dim as usize;
@@ -295,16 +431,20 @@ impl MondrianTree {
 
         if x[split_dim] <= split_value {
             if let Some(ref mut left) = node.left {
-                Self::add_sample_recursive(left, x, y, 0.0, max_depth, rng);
+                return Self::add_sample_recursive(left, x, y, 0.0, max_depth, rng);
             }
         } else if let Some(ref mut right) = node.right {
-            Self::add_sample_recursive(right, x, y, 0.0, max_depth, rng);
+            return Self::add_sample_recursive(right, x, y, 0.0, max_depth, rng);
         }
+
+        0
     }
 
     pub fn update(&mut self, x: &[f32], y: usize) {
-        Self::add_sample_recursive(&mut self.root, x, y, 0.0, self.max_depth, &mut self.rng);
+        let added_nodes =
+            Self::add_sample_recursive(&mut self.root, x, y, 0.0, self.max_depth, &mut self.rng);
         self.stats.n_samples += 1;
+        self.stats.n_nodes += added_nodes;
     }
 
     fn predict_proba_at(&self, node: &MondrianNode, x: &[f32]) -> Vec<f32> {
@@ -378,12 +518,17 @@ impl MondrianTree {
     }
 
     pub fn reset(&mut self) {
-        self.root = MondrianNode::new(41, self.n_classes);
+        self.reset_with_seed(self.seed);
+    }
+
+    fn reset_with_seed(&mut self, seed: u64) {
+        self.seed = seed;
+        self.root = MondrianNode::new(self.feature_dim, self.n_classes);
         self.stats = TreeStats {
             n_samples: 0,
             n_nodes: 1,
         };
-        self.rng = StdRng::from_entropy();
+        self.rng = StdRng::seed_from_u64(seed);
     }
 }
 
@@ -393,9 +538,14 @@ pub struct MondrianForest {
     n_classes: usize,
     #[allow(dead_code)]
     feature_dim: usize,
+    #[allow(dead_code)]
+    discount_param: f32,
+    #[allow(dead_code)]
+    max_depth: i32,
     drift_threshold: f32,
     ema_alpha: f32,
     min_samples_before_drift: usize,
+    rng_seed: u64,
     trees: Vec<MondrianTree>,
     error_ema: f32,
     total_samples: usize,
@@ -406,20 +556,37 @@ pub struct MondrianForest {
 
 impl MondrianForest {
     pub fn new(n_trees: usize) -> Self {
+        Self::with_seed(n_trees, DEFAULT_MONDRIAN_SEED)
+    }
+
+    pub fn with_seed(n_trees: usize, seed: u64) -> Self {
         let n_classes = REGIME_COUNT;
         let feature_dim = FEATURE_DIM;
+        let discount_param = 10.0;
+        let max_depth = 20;
 
         let trees: Vec<MondrianTree> = (0..n_trees)
-            .map(|_| MondrianTree::new(n_classes, feature_dim))
+            .map(|index| {
+                MondrianTree::with_params(
+                    n_classes,
+                    feature_dim,
+                    discount_param,
+                    max_depth,
+                    seed.wrapping_add(index as u64),
+                )
+            })
             .collect();
 
         Self {
             n_trees,
             n_classes,
             feature_dim,
+            discount_param,
+            max_depth,
             drift_threshold: 0.15,
             ema_alpha: 0.01,
             min_samples_before_drift: 100,
+            rng_seed: seed,
             trees,
             error_ema: 0.0,
             total_samples: 0,
@@ -429,12 +596,219 @@ impl MondrianForest {
         }
     }
 
+    fn seed_for_tree(&self, index: usize, salt: u64) -> u64 {
+        self.rng_seed
+            .wrapping_add(index as u64)
+            .wrapping_add(salt.rotate_left(13))
+    }
+
+    pub fn load_bootstrap(path: &Path) -> io::Result<Self> {
+        let bytes = fs::read(path)?;
+        let mut cursor = Cursor::new(bytes.as_slice());
+
+        let mut magic = [0u8; 4];
+        cursor.read_exact(&mut magic)?;
+        if &magic != MONDRIAN_BOOTSTRAP_MAGIC {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid Mondrian bootstrap magic in {}", path.display()),
+            ));
+        }
+
+        let version = read_u32(&mut cursor)?;
+        if version != MONDRIAN_BOOTSTRAP_VERSION {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "unsupported Mondrian bootstrap version {} in {}",
+                    version,
+                    path.display()
+                ),
+            ));
+        }
+
+        let n_trees = read_u32(&mut cursor)? as usize;
+        let n_classes = read_u32(&mut cursor)? as usize;
+        let feature_dim = read_u32(&mut cursor)? as usize;
+        if n_classes != REGIME_COUNT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unsupported Mondrian class count {}", n_classes),
+            ));
+        }
+        if feature_dim != FEATURE_DIM {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "Mondrian bootstrap feature dimension {} does not match runtime {}",
+                    feature_dim, FEATURE_DIM
+                ),
+            ));
+        }
+
+        let discount_param = read_f32(&mut cursor)?;
+        let max_depth = read_i32(&mut cursor)?;
+        let drift_threshold = read_f32(&mut cursor)?;
+        let ema_alpha = read_f32(&mut cursor)?;
+        let min_samples_before_drift = read_u32(&mut cursor)? as usize;
+        let error_ema = read_f32(&mut cursor)?;
+        let total_samples = read_u64(&mut cursor)? as usize;
+        let drift_detected = read_u8(&mut cursor)? != 0;
+        let rng_seed = read_u64(&mut cursor)?;
+
+        let mut trees = Vec::with_capacity(n_trees);
+        for index in 0..n_trees {
+            let stats_n_samples = read_i64(&mut cursor)?;
+            let stats_n_nodes = read_i32(&mut cursor)?;
+            let node_count = read_u32(&mut cursor)? as usize;
+
+            let mut flat_nodes = Vec::with_capacity(node_count);
+            for _ in 0..node_count {
+                let split_dim = read_i32(&mut cursor)?;
+                let split_value = read_f32(&mut cursor)?;
+                let left = read_i32(&mut cursor)?;
+                let right = read_i32(&mut cursor)?;
+                let n_samples = read_i64(&mut cursor)?;
+                let depth = read_i32(&mut cursor)?;
+
+                let mut min_bounds = vec![0.0f32; feature_dim];
+                for value in &mut min_bounds {
+                    *value = read_f32(&mut cursor)?;
+                }
+
+                let mut max_bounds = vec![0.0f32; feature_dim];
+                for value in &mut max_bounds {
+                    *value = read_f32(&mut cursor)?;
+                }
+
+                let mut counts = vec![0i64; n_classes];
+                for value in &mut counts {
+                    *value = read_i64(&mut cursor)?;
+                }
+
+                flat_nodes.push(FlatMondrianNode {
+                    split_dim,
+                    split_value,
+                    left,
+                    right,
+                    n_samples,
+                    depth,
+                    min_bounds,
+                    max_bounds,
+                    counts,
+                });
+            }
+
+            let seed = rng_seed.wrapping_add(index as u64);
+            let root = if flat_nodes.is_empty() {
+                MondrianNode::new(feature_dim, n_classes)
+            } else {
+                rebuild_mondrian_node(&flat_nodes, 0)?
+            };
+
+            trees.push(MondrianTree {
+                n_classes,
+                feature_dim,
+                discount_param,
+                max_depth,
+                seed,
+                root,
+                stats: TreeStats {
+                    n_samples: stats_n_samples,
+                    n_nodes: stats_n_nodes.max(node_count as i32),
+                },
+                rng: StdRng::seed_from_u64(seed),
+            });
+        }
+
+        Ok(Self {
+            n_trees,
+            n_classes,
+            feature_dim,
+            discount_param,
+            max_depth,
+            drift_threshold,
+            ema_alpha,
+            min_samples_before_drift,
+            rng_seed,
+            trees,
+            error_ema,
+            total_samples,
+            drift_detected,
+            feature_builder: FeatureVecBuilder::new(),
+            history: Vec::with_capacity(256),
+        })
+    }
+
+    pub fn load_default() -> io::Result<Self> {
+        Self::load_bootstrap(&mondrian_weights_dir().join("mondrian_bootstrap.bin"))
+    }
+
+    fn current_regime_label(&self) -> usize {
+        if self.history.is_empty() {
+            return RegimeType::Binary.as_usize();
+        }
+
+        let window = if self.history.len() > 256 {
+            &self.history[self.history.len() - 256..]
+        } else {
+            self.history.as_slice()
+        };
+
+        let text_bytes = window
+            .iter()
+            .filter(|&&byte| (32..127).contains(&byte) || matches!(byte, b'\n' | b'\r' | b'\t'))
+            .count();
+        let text_ratio = text_bytes as f32 / window.len() as f32;
+
+        let unique_ratio = {
+            let mut seen = [false; 256];
+            let mut unique = 0usize;
+            for &byte in window {
+                let slot = &mut seen[byte as usize];
+                if !*slot {
+                    *slot = true;
+                    unique += 1;
+                }
+            }
+            unique as f32 / 256.0
+        };
+
+        let run_density = if window.is_empty() {
+            0.0
+        } else {
+            let mut run_bytes = 0usize;
+            let mut run_start = 0usize;
+            while run_start < window.len() {
+                let byte = window[run_start];
+                let mut run_end = run_start + 1;
+                while run_end < window.len() && window[run_end] == byte {
+                    run_end += 1;
+                }
+                if run_end - run_start >= 4 {
+                    run_bytes += run_end - run_start;
+                }
+                run_start = run_end;
+            }
+            run_bytes as f32 / window.len() as f32
+        };
+
+        classify_regime(
+            self.feature_builder.entropy(),
+            text_ratio,
+            run_density,
+            unique_ratio,
+        )
+        .as_usize()
+    }
+
     pub fn predict_and_update(&mut self, byte: u8) -> [f32; REGIME_COUNT] {
         let feature =
             self.feature_builder
-                .build(&self.history, None, self.history.len(), 0, false, 0);
-        self.update(&feature, 0);
+                .build(&self.history, None, self.history.len(), 0, false, 0, 0);
         let probs = self.get_regime_vector(&feature);
+        let label = self.current_regime_label();
+        self.update(&feature, label);
         self.feature_builder.update(byte);
         self.history.push(byte);
         if self.history.len() > 256 {
@@ -444,8 +818,9 @@ impl MondrianForest {
     }
 
     pub fn reset(&mut self) {
-        for tree in &mut self.trees {
-            tree.reset();
+        let base_seed = self.rng_seed;
+        for (index, tree) in self.trees.iter_mut().enumerate() {
+            tree.reset_with_seed(base_seed.wrapping_add(index as u64));
         }
         self.error_ema = 0.0;
         self.total_samples = 0;
@@ -502,7 +877,8 @@ impl MondrianForest {
             .map(|(i, _)| i)
             .unwrap_or(0);
 
-        self.trees[worst_idx].reset();
+        let reset_seed = self.seed_for_tree(worst_idx, self.total_samples as u64);
+        self.trees[worst_idx].reset_with_seed(reset_seed);
     }
 
     pub fn predict_proba(&self, x: &[f32]) -> Vec<f32> {
@@ -582,6 +958,15 @@ pub fn classify_regime(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_path(name: &str) -> PathBuf {
+        let suffix = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock before unix epoch")
+            .as_nanos();
+        std::env::temp_dir().join(format!("{name}_{suffix}.bin"))
+    }
 
     #[test]
     fn test_regime_type_conversion() {
@@ -719,7 +1104,7 @@ mod tests {
 
         for i in 0..10 {
             let byte = (i * 17) as u8;
-            let feature = fb.build(&history, None, history.len(), 0, false, 0);
+            let feature = fb.build(&history, None, history.len(), 0, false, 0, 0);
             forest.update(&feature, i % 4);
             fb.update(byte);
             history.push(byte);
@@ -730,5 +1115,56 @@ mod tests {
 
         let sum: f32 = probs.iter().sum();
         assert!((sum - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_load_mondrian_bootstrap() {
+        let path = unique_temp_path("mondrian_bootstrap");
+
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(MONDRIAN_BOOTSTRAP_MAGIC);
+        bytes.extend_from_slice(&MONDRIAN_BOOTSTRAP_VERSION.to_le_bytes());
+        bytes.extend_from_slice(&(1u32).to_le_bytes());
+        bytes.extend_from_slice(&(REGIME_COUNT as u32).to_le_bytes());
+        bytes.extend_from_slice(&(FEATURE_DIM as u32).to_le_bytes());
+        bytes.extend_from_slice(&10.0f32.to_le_bytes());
+        bytes.extend_from_slice(&(20i32).to_le_bytes());
+        bytes.extend_from_slice(&0.15f32.to_le_bytes());
+        bytes.extend_from_slice(&0.01f32.to_le_bytes());
+        bytes.extend_from_slice(&(100u32).to_le_bytes());
+        bytes.extend_from_slice(&0.0f32.to_le_bytes());
+        bytes.extend_from_slice(&(3u64).to_le_bytes());
+        bytes.push(0);
+        bytes.extend_from_slice(&(123u64).to_le_bytes());
+
+        bytes.extend_from_slice(&(3i64).to_le_bytes());
+        bytes.extend_from_slice(&(1i32).to_le_bytes());
+        bytes.extend_from_slice(&(1u32).to_le_bytes());
+        bytes.extend_from_slice(&(-1i32).to_le_bytes());
+        bytes.extend_from_slice(&0.0f32.to_le_bytes());
+        bytes.extend_from_slice(&(-1i32).to_le_bytes());
+        bytes.extend_from_slice(&(-1i32).to_le_bytes());
+        bytes.extend_from_slice(&(3i64).to_le_bytes());
+        bytes.extend_from_slice(&(0i32).to_le_bytes());
+        for _ in 0..FEATURE_DIM {
+            bytes.extend_from_slice(&0.0f32.to_le_bytes());
+        }
+        for _ in 0..FEATURE_DIM {
+            bytes.extend_from_slice(&1.0f32.to_le_bytes());
+        }
+        for count in [2i64, 1, 0, 0] {
+            bytes.extend_from_slice(&count.to_le_bytes());
+        }
+
+        fs::write(&path, bytes).expect("failed to write Mondrian bootstrap fixture");
+
+        let forest = MondrianForest::load_bootstrap(&path).expect("failed to load bootstrap");
+        assert_eq!(forest.n_trees, 1);
+        assert_eq!(forest.total_samples, 3);
+
+        let probs = forest.predict_proba(&[0.5f32; FEATURE_DIM]);
+        assert_eq!(probs.len(), REGIME_COUNT);
+
+        let _ = fs::remove_file(path);
     }
 }

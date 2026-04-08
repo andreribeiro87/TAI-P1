@@ -32,18 +32,19 @@ impl FeatureVecBuilder {
 
     pub fn build(
         &self,
-        last_bytes: &[u8],
+        history: &[u8],
         ppm_logits: Option<&[f32; 8]>,
         position: usize,
         block_type: u8,
         bwt_applied: bool,
+        transform_flags: u8,
         sam_depth: usize,
     ) -> [f32; FEATURE_DIM] {
         let mut feat = [0.0f32; FEATURE_DIM];
         let mut idx = 0;
 
-        for i in 0..8 {
-            feat[idx + i] = last_bytes.get(i).copied().unwrap_or(0) as f32 / 255.0;
+        for (i, &byte) in history.iter().rev().take(8).enumerate() {
+            feat[idx + i] = byte as f32 / 255.0;
         }
         idx = 8;
 
@@ -73,15 +74,15 @@ impl FeatureVecBuilder {
         idx = 33;
 
         let pos = position as f32;
-        feat[idx] = (pos / 100.0).sin();
-        feat[idx + 1] = (pos / 100.0).cos();
-        feat[idx + 2] = (pos / 10000.0).sin();
-        feat[idx + 3] = (pos / 10000.0).cos();
+        feat[idx] = pos.sin();
+        feat[idx + 1] = pos.cos();
+        feat[idx + 2] = (pos / 100.0).sin();
+        feat[idx + 3] = (pos / 100.0).cos();
         idx = 37;
 
         feat[idx] = block_type as f32 / 4.0;
         feat[idx + 1] = if bwt_applied { 1.0 } else { 0.0 };
-        feat[idx + 2] = 0.0;
+        feat[idx + 2] = transform_flags as f32 / 255.0;
         idx = 40;
 
         feat[idx] = (sam_depth as f32 / 100.0).min(1.0);
@@ -131,10 +132,13 @@ mod tests {
             builder.update(byte);
         }
 
-        let feature = builder.build(&[0; 8], None, 11, 0, false, 0);
+        let history = b"hello world";
+        let feature = builder.build(history, None, 11, 0, false, 0, 0);
 
         assert_eq!(feature.len(), FEATURE_DIM);
         assert!(feature[0] >= 0.0 && feature[0] <= 1.0);
+        assert_eq!(feature[0], b'd' as f32 / 255.0);
+        assert_eq!(feature[1], b'l' as f32 / 255.0);
     }
 
     #[test]

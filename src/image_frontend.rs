@@ -7,16 +7,15 @@
 
 use std::{
     error::Error,
-    fmt,
-    fs,
+    fmt, fs,
     io::{self, BufReader, Cursor},
     path::{Path, PathBuf},
     time::Instant,
 };
 
 use image::{
-    ColorType, DynamicImage, GenericImageView, ImageBuffer, ImageFormat, ImageReader, Luma,
-    LumaA, Rgb, Rgba,
+    ColorType, DynamicImage, GenericImageView, ImageBuffer, ImageFormat, ImageReader, Luma, LumaA,
+    Rgb, Rgba,
 };
 use rayon::prelude::*;
 
@@ -230,12 +229,14 @@ pub fn dynamic_image_from_raw(
                     actual: pixels.len(),
                 })
         }
-        ColorType::Rgb8 => ImageBuffer::<Rgb<u8>, Vec<u8>>::from_raw(width, height, pixels.to_vec())
-            .map(DynamicImage::ImageRgb8)
-            .ok_or(ImageFrontEndError::InvalidPixelBuffer {
-                expected: pixels.len(),
-                actual: pixels.len(),
-            }),
+        ColorType::Rgb8 => {
+            ImageBuffer::<Rgb<u8>, Vec<u8>>::from_raw(width, height, pixels.to_vec())
+                .map(DynamicImage::ImageRgb8)
+                .ok_or(ImageFrontEndError::InvalidPixelBuffer {
+                    expected: pixels.len(),
+                    actual: pixels.len(),
+                })
+        }
         ColorType::Rgba8 => {
             ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, pixels.to_vec())
                 .map(DynamicImage::ImageRgba8)
@@ -389,7 +390,8 @@ pub fn evaluate_image_native_grid(
         .map(|actions| {
             let policy = TransformPolicy::new(actions.to_vec());
             let transforms = policy.to_transformations();
-            let refs: Vec<&dyn Transformation> = transforms.iter().map(|item| item.as_ref()).collect();
+            let refs: Vec<&dyn Transformation> =
+                transforms.iter().map(|item| item.as_ref()).collect();
             let (transformed, records) = apply_forward_chain(image.pixels.as_slice(), &refs);
             let transformed_len = transformed.len();
             let transformation_record_bytes = records
@@ -516,12 +518,8 @@ mod tests {
         let encoded = encode_rgba_fixture(ImageFormat::Png);
         let decoded = decode_still_image_bytes(&encoded).unwrap();
         let chains = default_image_native_chains();
-        let results = evaluate_image_native_grid(
-            &decoded,
-            &[ModelKind::Order0Adaptive],
-            &chains[..2],
-            true,
-        );
+        let results =
+            evaluate_image_native_grid(&decoded, &[ModelKind::Order0Adaptive], &chains[..2], true);
 
         assert_eq!(results.len(), 2);
         assert!(results.iter().any(|result| result.verified));

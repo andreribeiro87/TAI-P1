@@ -5,6 +5,8 @@ used in the compression system.
 
 Available commands:
 - train-reorder: Train transform policy MLP (--domain text|image)
+- train-knn: Build KNN bootstrap memory for Rust runtime
+- train-mondrian: Build Mondrian Forest bootstrap for Rust runtime
 - train-xgb: Train XGBoost meta-selector
 - train-maml: Train MAML meta-learning
 - train-bpe: Train BPE merge tables
@@ -33,7 +35,9 @@ from ml.sampler import (
     SKIP_TRAINING_ARTIFACT_SUFFIXES,
     corpus_file_is_candidate,
 )
+from ml.train_knn import train as train_knn_bootstrap
 from ml.train_learned_reorder import train as train_reorder_model
+from ml.train_mondrian import train as train_mondrian_bootstrap
 from ml.train_rwkv import RWKVPretrainConfig
 from ml.train_rwkv import train_rwkv_pretrain as _train_rwkv_pretrain
 from ml.train_rwkv_maml import RWKVMAMLConfig
@@ -175,6 +179,128 @@ def train_reorder(
         min_delta=min_delta,
         domain=domain,
         weight_cap=weight_cap,
+    )
+
+
+@app.command()
+def train_knn(
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    output_dir: Path = typer.Option(
+        Path("ml/weights/knn"), "--output-dir", "-o", help="Output directory"
+    ),
+    window_size: int = typer.Option(4096, "--window-size", help="Runtime/bootstrap window size"),
+    k: int = typer.Option(16, "--k", help="Base K value"),
+    adaptive_k: bool = typer.Option(True, "--adaptive-k/--fixed-k", help="Enable adaptive K"),
+    min_k: int = typer.Option(4, "--min-k", help="Minimum adaptive K"),
+    max_k: int = typer.Option(32, "--max-k", help="Maximum adaptive K"),
+    sample_stride: int = typer.Option(
+        32,
+        "--sample-stride",
+        help="Sample every Nth byte position while still updating context on all bytes",
+    ),
+    max_docs: int | None = typer.Option(
+        None,
+        "--max-docs",
+        help="Maximum number of source documents to scan",
+    ),
+    max_samples: int | None = typer.Option(
+        200_000,
+        "--max-samples",
+        help="Maximum sampled training positions",
+    ),
+    seed: int = typer.Option(0, "--seed", help="Reservoir sampling seed"),
+    wandb_project: str | None = typer.Option(
+        None,
+        "--wandb-project",
+        help="Weights & Biases project name",
+    ),
+    wandb_run_name: str | None = typer.Option(
+        None,
+        "--wandb-run-name",
+        help="Weights & Biases run name",
+    ),
+) -> None:
+    """Build and export a bootstrapped KNN memory bank for the Rust runtime."""
+    train_knn_bootstrap(
+        corpus_dir=corpus_dir,
+        output_dir=output_dir,
+        window_size=window_size,
+        k=k,
+        adaptive_k=adaptive_k,
+        min_k=min_k,
+        max_k=max_k,
+        sample_stride=sample_stride,
+        max_docs=max_docs,
+        max_samples=max_samples,
+        seed=seed,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+    )
+
+
+@app.command()
+def train_mondrian(
+    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    output_dir: Path = typer.Option(
+        Path("ml/weights/mondrian"), "--output-dir", "-o", help="Output directory"
+    ),
+    n_trees: int = typer.Option(10, "--n-trees", help="Number of trees in the forest"),
+    discount_param: float = typer.Option(
+        10.0, "--discount-param", help="Mondrian discount parameter"
+    ),
+    max_depth: int = typer.Option(20, "--max-depth", help="Maximum tree depth"),
+    drift_threshold: float = typer.Option(
+        0.15, "--drift-threshold", help="Drift detection threshold"
+    ),
+    ema_alpha: float = typer.Option(0.01, "--ema-alpha", help="Drift EMA smoothing factor"),
+    min_samples_before_drift: int = typer.Option(
+        100,
+        "--min-samples-before-drift",
+        help="Warm-up samples before drift detection can fire",
+    ),
+    sample_stride: int = typer.Option(
+        32,
+        "--sample-stride",
+        help="Sample every Nth byte position while still updating context on all bytes",
+    ),
+    max_docs: int | None = typer.Option(
+        None,
+        "--max-docs",
+        help="Maximum number of source documents to scan",
+    ),
+    max_samples: int | None = typer.Option(
+        200_000,
+        "--max-samples",
+        help="Maximum sampled training positions",
+    ),
+    seed: int = typer.Option(0, "--seed", help="Deterministic export/runtime seed"),
+    wandb_project: str | None = typer.Option(
+        None,
+        "--wandb-project",
+        help="Weights & Biases project name",
+    ),
+    wandb_run_name: str | None = typer.Option(
+        None,
+        "--wandb-run-name",
+        help="Weights & Biases run name",
+    ),
+) -> None:
+    """Build and export a bootstrapped Mondrian Forest for the Rust runtime."""
+    train_mondrian_bootstrap(
+        corpus_dir=corpus_dir,
+        output_dir=output_dir,
+        n_trees=n_trees,
+        discount_param=discount_param,
+        max_depth=max_depth,
+        drift_threshold=drift_threshold,
+        ema_alpha=ema_alpha,
+        min_samples_before_drift=min_samples_before_drift,
+        sample_stride=sample_stride,
+        max_docs=max_docs,
+        max_samples=max_samples,
+        seed=seed,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
     )
 
 
