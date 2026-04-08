@@ -13,7 +13,33 @@ use rayon::prelude::*;
 use crate::header::{Header, MAGIC_PARALLEL};
 
 use crate::model::{DynModel, ModelKind};
-use crate::transformation::{Transformation, apply_forward_chain};
+use crate::transformation::{Transformation, TransformationKind, apply_forward_chain, inverse_by_kind};
+
+fn archive_output_size(
+    original_input_len: usize,
+    encoded_data: &[u8],
+    transformation_records: &[(TransformationKind, Vec<u8>)],
+) -> io::Result<u32> {
+    let final_len = if transformation_records
+        .iter()
+        .any(|(kind, _)| *kind == TransformationKind::ImageNativeStill)
+    {
+        let mut reconstructed = encoded_data.to_vec();
+        for (kind, metadata) in transformation_records.iter().rev() {
+            reconstructed = inverse_by_kind(*kind, reconstructed, metadata)?;
+        }
+        reconstructed.len()
+    } else {
+        original_input_len
+    };
+
+    u32::try_from(final_len).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "output length does not fit in header original_size (u32)",
+        )
+    })
+}
 
 fn make_progress(len: u64, label: &str, show_progress: bool) -> ProgressBar {
     if !show_progress {
@@ -63,18 +89,12 @@ fn compress_impl(
     transformations: &[&dyn Transformation],
     show_progress: bool,
 ) -> io::Result<Vec<u8>> {
-    let original_size = u32::try_from(data.len()).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "input length does not fit in header original_size (u32)",
-        )
-    })?;
-
     let sp = make_spinner("transforms", show_progress);
     sp.set_message("applying pipeline...");
     sp.enable_steady_tick(std::time::Duration::from_millis(80));
     let (encode_cow, transformation_records) = apply_forward_chain(data, transformations);
     let encode_data = encode_cow.as_ref();
+    let original_size = archive_output_size(data.len(), encode_data, &transformation_records)?;
     finish_info(
         &sp,
         show_progress,

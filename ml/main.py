@@ -116,12 +116,12 @@ def train_reorder(
     max_chunks: int | None = typer.Option(
         None,
         "--max-chunks",
-        help="Maximum number of chunks to use for training",
+        help="Maximum number of chunks or decoded image samples to use for training",
     ),
     epoch_sample_ratio: float = typer.Option(
         0.7,
         "--epoch-sample-ratio",
-        help="Fraction of cached training chunks to sample each epoch (0-1).",
+        help="Fraction of cached training chunks or samples to use each epoch (0-1).",
     ),
     label_smoothing: float = typer.Option(
         0.05,
@@ -141,7 +141,7 @@ def train_reorder(
     domain: str = typer.Option(
         "text",
         "--domain",
-        help="Training domain: 'text' for text/binary, 'image' for image transforms",
+        help="Training domain: 'text' for text/binary, 'image' for decoded image-native transforms",
     ),
     weight_cap: float = typer.Option(
         3.0,

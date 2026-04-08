@@ -3,9 +3,12 @@ use std::{collections::HashSet, fs, path::PathBuf, time::Instant};
 use clap::{Parser, Subcommand, ValueEnum};
 
 use tai_p1::{
-    compress::{compress, compress_parallel},
+    compress::{compress, compress_parallel, compress_silent},
     decompress::decompress,
     heuristic::{HeuristicMode, InferredCompressionPlan, infer_compression_plan},
+    image_frontend::{
+        DecodedStillImage, decode_still_image_bytes, evaluate_image_native_grid,
+    },
     lcg::{create_lcg_with_seed, pack_u2},
     mmap::mmap_read,
     model::ModelKind,
@@ -17,6 +20,7 @@ use tai_p1::{
         byte_plane::BytePlaneTransform,
         color::ColorTransform,
         delta::DeltaTransformation,
+        image_native::ImageNativeStillTransform,
         learned_reorder::{TransformAction, select_transformations},
         mtf::MtfTransformation,
         predictor::RowPredictorTransformation,
@@ -51,6 +55,7 @@ enum CliTransform {
     Repair,
     Bpe,
     ColorYcocg,
+    ImageNativeStill,
     RowPredictor,
     BytePlane,
     StereoMidSide,
@@ -75,9 +80,32 @@ fn action_to_boxed(a: &TransformAction) -> Box<dyn Transformation> {
     }
 }
 
+fn cli_transform_to_action(transform: CliTransform) -> Option<TransformAction> {
+    match transform {
+        CliTransform::Auto | CliTransform::ImageNativeStill => None,
+        CliTransform::BwtM03 => Some(TransformAction::Bwt),
+        CliTransform::Mtf => Some(TransformAction::Mtf),
+        CliTransform::Rle => Some(TransformAction::Rle),
+        CliTransform::Delta1 => Some(TransformAction::DeltaFirstOrder),
+        CliTransform::Delta2 => Some(TransformAction::DeltaSecondOrder),
+        CliTransform::DeltaXor => Some(TransformAction::DeltaXor),
+        CliTransform::Repair => Some(TransformAction::Repair),
+        CliTransform::Bpe => Some(TransformAction::Bpe),
+        CliTransform::ColorYcocg => Some(TransformAction::ColorYCoCg),
+        CliTransform::RowPredictor => Some(TransformAction::RowPredictor),
+        CliTransform::BytePlane => Some(TransformAction::BytePlane),
+        CliTransform::StereoMidSide => Some(TransformAction::StereoMidSide),
+        CliTransform::Wavelet53 => Some(TransformAction::Wavelet53),
+    }
+}
+
 fn auto_transform_pipeline(data: &[u8]) -> (Vec<Box<dyn Transformation>>, Vec<String>) {
     let actions = select_transformations(data);
-    let names: Vec<String> = actions.iter().map(|a| format!("{a:?}")).collect();
+    let names: Vec<String> = if actions.is_empty() {
+        vec!["Identity".to_string()]
+    } else {
+        actions.iter().map(|a| format!("{a:?}")).collect()
+    };
     let chain = actions.iter().map(|a| action_to_boxed(a)).collect();
     (chain, names)
 }
@@ -109,6 +137,9 @@ fn boxed_transform_pipeline(spec: &[CliTransform]) -> Vec<Box<dyn Transformation
             CliTransform::ColorYcocg => {
                 Some(Box::new(ColorTransform {}) as Box<dyn Transformation>)
             }
+            CliTransform::ImageNativeStill => {
+                Some(Box::new(ImageNativeStillTransform {}) as Box<dyn Transformation>)
+            }
             CliTransform::RowPredictor => {
                 Some(Box::new(RowPredictorTransformation {}) as Box<dyn Transformation>)
             }
@@ -123,6 +154,22 @@ fn boxed_transform_pipeline(spec: &[CliTransform]) -> Vec<Box<dyn Transformation
             }
         })
         .collect()
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum ImageNativeGuard {
+    /// Warn and fall back to the normal byte-exact compressor when image-native loses.
+    Warn,
+    /// Abort instead of producing an archive when image-native loses to byte-exact compression.
+    Refuse,
+}
+
+struct PlannedCompression {
+    model: ModelKind,
+    shortlist_label: Option<(&'static str, Vec<ModelKind>)>,
+    chain: Vec<Box<dyn Transformation>>,
+    transform_names: Vec<String>,
+    estimated_archive_len: Option<usize>,
 }
 
 // Os comentarios fazem a CLI por isso nao remover
@@ -155,6 +202,15 @@ enum Command {
         /// When omitted, defaults to a single `bwt-m03` step.
         #[arg(long = "transform", value_enum, action = clap::ArgAction::Append)]
         transforms: Vec<CliTransform>,
+        /// Decode supported still-image files to raw pixels before transform selection.
+        /// The archive decompresses to a canonical PNG with the same decoded pixels,
+        /// not necessarily the original container bytes.
+        #[arg(long, default_value_t = false)]
+        image_native: bool,
+        /// What to do if the best image-native candidate is still worse than byte-exact compression.
+        /// `warn` falls back to normal byte-exact compression, while `refuse` exits with an error.
+        #[arg(long, value_enum, default_value_t = ImageNativeGuard::Warn)]
+        image_native_guard: ImageNativeGuard,
     },
     /// Decompress a file produced by the `compress` subcommand.
     ///
@@ -266,6 +322,167 @@ fn actions_to_pipeline(actions: &[TransformAction]) -> (Vec<Box<dyn Transformati
     (chain, names)
 }
 
+fn prepend_image_native_transform(
+    mut chain: Vec<Box<dyn Transformation>>,
+    mut names: Vec<String>,
+) -> (Vec<Box<dyn Transformation>>, Vec<String>) {
+    let mut prefixed = Vec::with_capacity(chain.len() + 1);
+    prefixed.push(Box::new(ImageNativeStillTransform {}) as Box<dyn Transformation>);
+    prefixed.append(&mut chain);
+
+    if names.len() == 1 && names[0] == "Identity" {
+        names.clear();
+    }
+    let mut prefixed_names = Vec::with_capacity(names.len() + 1);
+    prefixed_names.push("ImageNativeStill".to_string());
+    prefixed_names.append(&mut names);
+    (prefixed, prefixed_names)
+}
+
+fn contains_image_native_transform(spec: &[CliTransform]) -> bool {
+    spec.iter()
+        .any(|transform| matches!(transform, CliTransform::ImageNativeStill))
+}
+
+fn shortlist_text(shortlist: &[ModelKind]) -> String {
+    shortlist
+        .iter()
+        .map(|kind| kind.label())
+        .collect::<Vec<_>>()
+        .join(" | ")
+}
+
+fn uses_auto_model(requested: Option<ModelKind>) -> bool {
+    match requested {
+        None => true,
+        Some(
+            ModelKind::HeuristicFast
+            | ModelKind::HeuristicNormalFast
+            | ModelKind::HeuristicNormalAccurate
+            | ModelKind::HeuristicAccurate,
+        ) => true,
+        Some(_) => false,
+    }
+}
+
+fn default_image_native_model_shortlist() -> Vec<ModelKind> {
+    vec![
+        ModelKind::Order0Adaptive,
+        ModelKind::FenwickOrder0,
+        ModelKind::Order1,
+        ModelKind::FenwickOrder1,
+        ModelKind::Order2,
+        ModelKind::FenwickOrder2,
+        ModelKind::Order3,
+        ModelKind::PpmLite,
+        ModelKind::PpmZ,
+    ]
+}
+
+fn choose_best_image_native_result(
+    decoded: &DecodedStillImage,
+    candidate_models: &[ModelKind],
+    chains: &[&[TransformAction]],
+) -> Result<tai_p1::image_frontend::ImageNativeGridResult, String> {
+    evaluate_image_native_grid(decoded, candidate_models, chains, false)
+        .into_iter()
+        .find(|result| result.compressed_len.is_some())
+        .ok_or_else(|| {
+            "image-native auto mode found no valid model/transform combination".to_string()
+        })
+}
+
+const IMAGE_NATIVE_TRANSFORM_METADATA_SIZE: usize = 9;
+
+fn build_image_native_cli_plan(
+    requested_model: Option<ModelKind>,
+    data: &[u8],
+    manual_transforms: &[CliTransform],
+    auto_transforms: bool,
+) -> Result<PlannedCompression, String> {
+    let decoded = decode_still_image_bytes(data)
+        .map_err(|err| format!("image-native front end cannot decode input: {err}"))?;
+
+    let candidate_models = if uses_auto_model(requested_model) {
+        default_image_native_model_shortlist()
+    } else {
+        vec![requested_model.expect("non-auto model should be present")]
+    };
+
+    let selected_actions = if auto_transforms {
+        select_transformations(&decoded.pixels)
+    } else {
+        manual_transforms
+            .iter()
+            .filter_map(|transform| cli_transform_to_action(*transform))
+            .collect()
+    };
+
+    let best = choose_best_image_native_result(
+        &decoded,
+        &candidate_models,
+        &[selected_actions.as_slice()],
+    )?;
+
+    let (chain, names) = actions_to_pipeline(&best.transform_actions);
+    let (chain, names) = prepend_image_native_transform(chain, names);
+    Ok(PlannedCompression {
+        model: best.model,
+        shortlist_label: Some(("image-native shortlist", candidate_models)),
+        chain,
+        transform_names: names,
+        estimated_archive_len: best
+            .compressed_len_with_extra_metadata(IMAGE_NATIVE_TRANSFORM_METADATA_SIZE),
+    })
+}
+
+fn build_byte_exact_cli_plan(
+    requested_model: Option<ModelKind>,
+    input: &PathBuf,
+    data: &[u8],
+    transforms: &[CliTransform],
+    auto_transforms: bool,
+) -> PlannedCompression {
+    let plan = resolve_requested_plan(requested_model, input);
+    let model = plan.model;
+    let shortlist_label = if plan.used_empirical_selector {
+        Some(("empirical shortlist", plan.shortlist.clone()))
+    } else {
+        None
+    };
+
+    let (chain, transform_names) = if auto_transforms {
+        if let Some(actions) = &plan.transform_actions {
+            actions_to_pipeline(actions)
+        } else {
+            default_transform_pipeline_for_model(model, data)
+        }
+    } else {
+        let chain = boxed_transform_pipeline(transforms);
+        let names: Vec<String> = transforms.iter().map(|t| format!("{t:?}")).collect();
+        (chain, names)
+    };
+
+    PlannedCompression {
+        model,
+        shortlist_label,
+        chain,
+        transform_names,
+        estimated_archive_len: None,
+    }
+}
+
+fn measure_archive_len(
+    data: &[u8],
+    model: ModelKind,
+    chain: &[Box<dyn Transformation>],
+) -> Result<usize, String> {
+    let refs: Vec<&dyn Transformation> = chain.iter().map(|item| item.as_ref()).collect();
+    compress_silent(data, model, &refs)
+        .map(|compressed| compressed.len())
+        .map_err(|err| format!("compression planning failed: {err}"))
+}
+
 fn resolve_requested_plan(
     requested: Option<ModelKind>,
     input: &PathBuf,
@@ -304,50 +521,113 @@ fn main() {
             model,
             block_size,
             transforms,
+            image_native,
+            image_native_guard,
         } => {
             let data = mmap_read(&input).unwrap_or_else(|e| {
                 eprintln!("error: cannot read {}: {e}", input.display());
                 std::process::exit(1);
             });
+            let manual_transforms: Vec<CliTransform> = transforms
+                .iter()
+                .copied()
+                .filter(|transform| !matches!(transform, CliTransform::ImageNativeStill))
+                .collect();
 
-            let plan = resolve_requested_plan(model, &input);
-            let model = plan.model;
+            let explicit_image_native = contains_image_native_transform(&transforms);
+            if block_size.is_some() && (image_native || explicit_image_native) {
+                eprintln!(
+                    "error: image-native front end requires whole-file compression; do not combine it with --block-size"
+                );
+                std::process::exit(1);
+            }
 
-            let (chain, transform_names) = if transforms.is_empty()
-                || transforms.iter().any(|t| matches!(t, CliTransform::Auto))
-            {
-                if let Some(actions) = &plan.transform_actions {
-                    actions_to_pipeline(actions)
+            let auto_transforms =
+                transforms.is_empty() || transforms.iter().any(|t| matches!(t, CliTransform::Auto));
+
+            let selected_plan = if image_native {
+                let image_native_plan =
+                    build_image_native_cli_plan(model, &data, &manual_transforms, auto_transforms)
+                        .unwrap_or_else(|err| {
+                            eprintln!("error: {err}");
+                            std::process::exit(1);
+                        });
+
+                let byte_exact_plan = build_byte_exact_cli_plan(
+                    model,
+                    &input,
+                    &data,
+                    &manual_transforms,
+                    auto_transforms,
+                );
+
+                let image_native_len =
+                    image_native_plan.estimated_archive_len.unwrap_or_else(|| {
+                        measure_archive_len(
+                            &data,
+                            image_native_plan.model,
+                            &image_native_plan.chain,
+                        )
+                        .unwrap_or_else(|err| {
+                            eprintln!("error: {err}");
+                            std::process::exit(1);
+                        })
+                    });
+                let byte_exact_len =
+                    measure_archive_len(&data, byte_exact_plan.model, &byte_exact_plan.chain)
+                        .unwrap_or_else(|err| {
+                            eprintln!("error: {err}");
+                            std::process::exit(1);
+                        });
+
+                if image_native_len > byte_exact_len {
+                    let warning = format!(
+                        "best image-native candidate ({}; {}) would produce {:.3} MB, but byte-exact compression ({}; {}) produces {:.3} MB",
+                        image_native_plan.model.label(),
+                        image_native_plan.transform_names.join(" → "),
+                        image_native_len as f64 / 1_048_576.0,
+                        byte_exact_plan.model.label(),
+                        byte_exact_plan.transform_names.join(" → "),
+                        byte_exact_len as f64 / 1_048_576.0,
+                    );
+                    match image_native_guard {
+                        ImageNativeGuard::Warn => {
+                            eprintln!(
+                                "warning: {warning}; falling back to byte-exact compression and original container reconstruction"
+                            );
+                            byte_exact_plan
+                        }
+                        ImageNativeGuard::Refuse => {
+                            eprintln!("error: image-native mode refused: {warning}");
+                            std::process::exit(1);
+                        }
+                    }
                 } else {
-                    default_transform_pipeline_for_model(model, &data)
+                    image_native_plan
                 }
             } else {
-                let chain = boxed_transform_pipeline(&transforms);
-                let names: Vec<String> = transforms.iter().map(|t| format!("{t:?}")).collect();
-                (chain, names)
+                build_byte_exact_cli_plan(model, &input, &data, &transforms, auto_transforms)
             };
-            let transform_refs: Vec<&dyn Transformation> =
-                chain.iter().map(|b| b.as_ref()).collect();
 
-            println!("model: {}", model.label());
-            if plan.used_empirical_selector {
-                let shortlist = plan
-                    .shortlist
-                    .iter()
-                    .map(|kind| kind.label())
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                println!("empirical shortlist: {shortlist}");
+            let transform_refs: Vec<&dyn Transformation> =
+                selected_plan.chain.iter().map(|b| b.as_ref()).collect();
+
+            println!("model: {}", selected_plan.model.label());
+            if let Some((label, shortlist)) = &selected_plan.shortlist_label {
+                println!("{label}: {}", shortlist_text(shortlist));
             }
-            println!("transform pipeline: {}", transform_names.join(" → "));
+            println!(
+                "transform pipeline: {}",
+                selected_plan.transform_names.join(" → ")
+            );
             if let Some(bs) = block_size {
                 println!("parallel block size: {} bytes", bs);
             }
 
             let t0 = Instant::now();
             let compressed = match block_size {
-                Some(bs) => compress_parallel(&data, model, bs, &transform_refs),
-                None => compress(&data, model, &transform_refs),
+                Some(bs) => compress_parallel(&data, selected_plan.model, bs, &transform_refs),
+                None => compress(&data, selected_plan.model, &transform_refs),
             }
             .unwrap_or_else(|e| {
                 eprintln!("error: compression failed: {e}");

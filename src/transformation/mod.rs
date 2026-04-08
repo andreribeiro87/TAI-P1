@@ -15,6 +15,7 @@
 //! | [`repair::RepairTransformation`] | Re-Pair - grammar-based compression |
 //! | [`bpe::BpeTransformation`] | Byte-Pair Encoding - frequent pattern merging |
 //! | [`color::ColorTransform`] | Reversible YCoCg-R decorrelation for RGB/RGBA-like data |
+//! | [`image_native::ImageNativeStillTransform`] | Decode supported still images to raw pixels and emit canonical PNG on inverse |
 //! | [`predictor::RowPredictorTransformation`] | PNG-style row prediction for image-like blocks |
 //! | [`byte_plane::BytePlaneTransform`] | Byte-plane reordering for multi-byte sample streams |
 //! | [`stereo::StereoMidSideTransform`] | Mid/side decorrelation for stereo 16-bit data |
@@ -39,6 +40,7 @@ pub mod bwt;
 pub mod byte_plane;
 pub mod color;
 pub mod delta;
+pub mod image_native;
 pub mod learned_reorder;
 pub mod mtf;
 pub mod predictor;
@@ -133,6 +135,15 @@ pub fn inverse_by_kind(
             }
             Ok(color::ColorTransform {}.inverse(data, metadata))
         }
+        TransformationKind::ImageNativeStill => {
+            if metadata.len() < 9 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "ImageNativeStill transformation metadata must be at least 9 bytes",
+                ));
+            }
+            Ok(image_native::ImageNativeStillTransform {}.inverse(data, metadata))
+        }
         TransformationKind::RowPredictor => {
             if metadata.len() < 4 {
                 return Err(io::Error::new(
@@ -201,4 +212,5 @@ define_transformation_kind! {
     BytePlane = 10,
     StereoMidSide = 11,
     Wavelet53 = 12,
+    ImageNativeStill = 13,
 }

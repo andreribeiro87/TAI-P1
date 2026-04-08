@@ -47,7 +47,7 @@ class CacheMetadata(TypedDict):
     domain: str
 
 
-CACHE_VERSION = 6
+CACHE_VERSION = 7
 
 
 def compute_corpus_hash(

@@ -479,21 +479,25 @@ fn looks_like_iso_base_media(data: &[u8]) -> bool {
         || brand == b"msf1"
 }
 
-fn looks_like_media_container(data: &[u8]) -> bool {
+fn looks_like_precompressed_media_container(data: &[u8]) -> bool {
     data.starts_with(b"\x89PNG\r\n\x1a\n")
         || data.starts_with(b"\xff\xd8\xff")
         || data.starts_with(b"GIF87a")
         || data.starts_with(b"GIF89a")
-        || data.starts_with(b"BM")
         || data.starts_with(b"ID3")
         || data.starts_with(b"fLaC")
         || data.starts_with(b"OggS")
         || data.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
-        || looks_like_riff_form(data, b"WAVE")
         || looks_like_riff_form(data, b"AVI ")
         || looks_like_riff_form(data, b"WEBP")
-        || looks_like_form_aiff(data)
         || looks_like_iso_base_media(data)
+}
+
+fn looks_like_media_container(data: &[u8]) -> bool {
+    looks_like_precompressed_media_container(data)
+        || data.starts_with(b"BM")
+        || looks_like_riff_form(data, b"WAVE")
+        || looks_like_form_aiff(data)
 }
 
 fn detect_reorder_domain(data: &[u8]) -> ReorderDomain {
@@ -895,18 +899,6 @@ const CHAIN_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Mtf,
     TransformAction::Rle,
 ];
-const CHAIN_REPAIR: &[TransformAction] = &[TransformAction::Repair];
-const CHAIN_REPAIR_BWT_MTF: &[TransformAction] = &[
-    TransformAction::Repair,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-];
-const CHAIN_REPAIR_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Repair,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-    TransformAction::Rle,
-];
 const CHAIN_BPE: &[TransformAction] = &[TransformAction::Bpe];
 const CHAIN_BPE_BWT_MTF: &[TransformAction] = &[
     TransformAction::Bpe,
@@ -919,13 +911,7 @@ const CHAIN_BPE_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Mtf,
     TransformAction::Rle,
 ];
-const CHAIN_REPAIR_DELTA_FIRST_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Repair,
-    TransformAction::DeltaFirstOrder,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-    TransformAction::Rle,
-];
+
 const CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Bpe,
     TransformAction::DeltaFirstOrder,
@@ -940,36 +926,7 @@ const CHAIN_BPE_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Mtf,
     TransformAction::Rle,
 ];
-const CHAIN_REPAIR_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Repair,
-    TransformAction::DeltaXor,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-    TransformAction::Rle,
-];
-const CHAIN_BPE_REPAIR_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Bpe,
-    TransformAction::Repair,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-    TransformAction::Rle,
-];
-const CHAIN_BPE_REPAIR_DELTA_FIRST_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Bpe,
-    TransformAction::Repair,
-    TransformAction::DeltaFirstOrder,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-    TransformAction::Rle,
-];
-const CHAIN_BPE_REPAIR_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Bpe,
-    TransformAction::Repair,
-    TransformAction::DeltaXor,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-    TransformAction::Rle,
-];
+
 #[allow(dead_code)]
 const CHAIN_BWT: &[TransformAction] = &[TransformAction::Bwt];
 const CHAIN_BWT_MTF: &[TransformAction] = &[TransformAction::Bwt, TransformAction::Mtf];
@@ -1075,8 +1032,24 @@ fn media_chain_recipes() -> &'static [&'static [TransformAction]] {
     image_chain_recipes()
 }
 
+pub fn media_transform_chain_recipes() -> &'static [&'static [TransformAction]] {
+    media_chain_recipes()
+}
+
 fn reorder_chain_recipes() -> &'static [&'static [TransformAction]] {
     text_chain_recipes()
+}
+
+pub fn format_transform_actions(actions: &[TransformAction]) -> String {
+    if actions.is_empty() {
+        "Identity".to_string()
+    } else {
+        actions
+            .iter()
+            .map(|action| format!("{action:?}"))
+            .collect::<Vec<_>>()
+            .join(" → ")
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1147,6 +1120,12 @@ impl TransformPolicy {
     /// This is the primary selection method when trained weights are available.
     /// Falls back to heuristic if MLP weights are not loaded.
     pub fn select_from_data(data: &[u8], features: &BlockFeatures) -> Self {
+        if looks_like_precompressed_media_container(data) {
+            return Self {
+                actions: Vec::new(),
+            };
+        }
+
         let mlp_feats = compute_mlp_features(data);
 
         match detect_reorder_domain(data) {
@@ -1383,6 +1362,33 @@ mod tests {
         wav_like.extend_from_slice(b"WAVE");
         wav_like.extend(std::iter::repeat_n(0u8, 64));
         assert_eq!(detect_reorder_domain(&wav_like), ReorderDomain::Media);
+    }
+
+    #[test]
+    fn test_precompressed_media_bypass_does_not_match_bmp() {
+        let mut bmp_like = b"BM".to_vec();
+        bmp_like.extend(std::iter::repeat_n(0u8, 64));
+        assert!(!looks_like_precompressed_media_container(&bmp_like));
+    }
+
+    #[test]
+    fn test_select_transformations_png_signature_uses_identity() {
+        let mut png_like = b"\x89PNG\r\n\x1a\n".to_vec();
+        png_like.extend_from_slice(&[0, 0, 0, 13]);
+        png_like.extend_from_slice(b"IHDR");
+        png_like.extend(std::iter::repeat_n(0u8, 64));
+
+        assert!(select_transformations(&png_like).is_empty());
+    }
+
+    #[test]
+    fn test_select_transformations_webp_signature_uses_identity() {
+        let mut webp_like = b"RIFF".to_vec();
+        webp_like.extend_from_slice(&[0, 0, 0, 0]);
+        webp_like.extend_from_slice(b"WEBP");
+        webp_like.extend(std::iter::repeat_n(0u8, 64));
+
+        assert!(select_transformations(&webp_like).is_empty());
     }
 
     #[test]

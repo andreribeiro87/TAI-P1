@@ -243,10 +243,7 @@ def compute_entropy(data: bytes) -> float:
     return tai_p1_py.compute_entropy(data)
 
 
-def evaluate_transform_chain(data: bytes, actions: tuple[int, ...]) -> float:
-    if not actions:
-        return compute_entropy(data)
-
+def transform_kinds_for_actions(actions: tuple[int, ...]) -> list:
     if not RUST_BINDINGS_AVAILABLE:
         raise RuntimeError("Rust bindings not available")
 
@@ -264,9 +261,61 @@ def evaluate_transform_chain(data: bytes, actions: tuple[int, ...]) -> float:
         11: tai_p1_py.PyTransformKind.StereoMidSide,
         12: tai_p1_py.PyTransformKind.Wavelet53,
     }
+    return [kind_map[action] for action in actions]
 
-    kinds = [kind_map[a] for a in actions]
-    result = tai_p1_py.apply_transforms(data, kinds)
+
+def image_native_model_shortlist() -> list:
+    if not RUST_BINDINGS_AVAILABLE:
+        raise RuntimeError("Rust bindings not available")
+
+    return [
+        tai_p1_py.PyModelKind.Order0Adaptive,
+        tai_p1_py.PyModelKind.FenwickOrder0,
+        tai_p1_py.PyModelKind.Order1,
+        tai_p1_py.PyModelKind.FenwickOrder1,
+        tai_p1_py.PyModelKind.Order2,
+        tai_p1_py.PyModelKind.FenwickOrder2,
+        tai_p1_py.PyModelKind.Order3,
+        tai_p1_py.PyModelKind.PpmLite,
+        tai_p1_py.PyModelKind.PpmZ,
+    ]
+
+
+def decode_image_native_sample(data: bytes) -> bytes:
+    if not RUST_BINDINGS_AVAILABLE:
+        raise RuntimeError("Rust bindings not available")
+
+    result = tai_p1_py.apply_single_transform(data, tai_p1_py.PyTransformKind.ImageNativeStill)
+    metadata = bytes(result.metadata)
+    if not metadata:
+        raise ValueError("input is not a supported still image")
+    return bytes(result.data)
+
+
+def evaluate_image_native_chain(data: bytes, actions: tuple[int, ...]) -> int:
+    if not RUST_BINDINGS_AVAILABLE:
+        raise RuntimeError("Rust bindings not available")
+
+    results = tai_p1_py.evaluate_models(
+        data,
+        image_native_model_shortlist(),
+        transform_kinds_for_actions(actions),
+        False,
+    )
+    valid_sizes = [result.compressed_size for result in results if result.error is None]
+    if not valid_sizes:
+        raise RuntimeError("no valid model result for image-native chain")
+    return min(valid_sizes)
+
+
+def evaluate_transform_chain(data: bytes, actions: tuple[int, ...]) -> float:
+    if not actions:
+        return compute_entropy(data)
+
+    if not RUST_BINDINGS_AVAILABLE:
+        raise RuntimeError("Rust bindings not available")
+
+    result = tai_p1_py.apply_transforms(data, transform_kinds_for_actions(actions))
     return compute_entropy(bytes(result.data))
 
 
@@ -274,10 +323,27 @@ def optimal_chain_for_block_empirical(data: bytes, domain: str) -> int:
     if not RUST_BINDINGS_AVAILABLE:
         raise RuntimeError("Rust bindings not available. Install tai_p1_py first.")
 
+    normalized_domain = _normalize_domain(domain)
+
+    if normalized_domain == "image":
+        best_index = 0
+        best_score = evaluate_image_native_chain(data, ())
+
+        for chain_index, chain in enumerate(chain_recipes_for_domain(normalized_domain)):
+            try:
+                score = evaluate_image_native_chain(data, chain)
+                if score < best_score:
+                    best_score = score
+                    best_index = chain_index
+            except Exception:
+                continue
+
+        return best_index
+
     best_index = 0
     best_score = compute_entropy(data)
 
-    for chain_index, chain in enumerate(chain_recipes_for_domain(domain)):
+    for chain_index, chain in enumerate(chain_recipes_for_domain(normalized_domain)):
         try:
             score = evaluate_transform_chain(data, chain)
             if score < best_score:
@@ -447,8 +513,9 @@ class TransformPolicyDataset(Dataset):
     ):
         do_empirical = bool(use_empirical and RUST_BINDINGS_AVAILABLE)
         nw = num_workers if num_workers is not None else _default_parallel_workers(len(data_chunks))
+        unit_name = "samples" if domain == "image" else "chunks"
         print(
-            f"  Building policy dataset: {len(data_chunks)} chunks, "
+            f"  Building policy dataset: {len(data_chunks)} {unit_name}, "
             f"workers={max(1, min(nw, len(data_chunks)))}, "
             f"backend={_effective_dataset_parallel_mode(parallel_mode)}, "
             f"empirical_labels={do_empirical}"
@@ -570,6 +637,146 @@ def load_chunks_from_grouped_paths(
             all_groups.extend(groups)
 
     return all_chunks, np.asarray(all_groups, dtype=np.int32), group_names
+
+
+def _file_to_image_native_sample(file_path: Path) -> bytes | None:
+    try:
+        data = file_path.read_bytes()
+    except OSError:
+        return None
+
+    try:
+        sample = decode_image_native_sample(data)
+    except Exception:
+        return None
+
+    return sample if len(sample) >= 64 else None
+
+
+def load_image_native_samples_from_paths(
+    document_paths: list[Path],
+    skip_suffixes: frozenset[str] = SKIP_TRAINING_ARTIFACT_SUFFIXES,
+    io_workers: int | None = None,
+    desc: str = "Loading image-native samples",
+) -> list[bytes]:
+    files: list[Path] = []
+    for doc in document_paths:
+        files.extend(_iter_candidate_files_under_document(doc, skip_suffixes))
+    if not files:
+        return []
+    if io_workers is not None:
+        iw = max(1, min(io_workers, len(files)))
+    else:
+        iw = max(1, min(8, len(files), os.cpu_count() or 4))
+
+    if iw <= 1:
+        samples: list[bytes] = []
+        for fp in tqdm(files, desc=desc, unit="file"):
+            sample = _file_to_image_native_sample(fp)
+            if sample is not None:
+                samples.append(sample)
+        return samples
+
+    samples = []
+    with ThreadPoolExecutor(max_workers=iw) as ex:
+        for sample in tqdm(ex.map(_file_to_image_native_sample, files), total=len(files), desc=desc, unit="file"):
+            if sample is not None:
+                samples.append(sample)
+    return samples
+
+
+def load_image_native_samples_from_grouped_paths(
+    grouped_paths: list[GroupedDocumentPath],
+    skip_suffixes: frozenset[str] = SKIP_TRAINING_ARTIFACT_SUFFIXES,
+    io_workers: int | None = None,
+    desc: str = "Loading image-native samples",
+) -> tuple[list[bytes], np.ndarray, list[str]]:
+    files: list[tuple[Path, int]] = []
+    group_names = sorted({item.group for item in grouped_paths})
+    group_to_id = {name: idx for idx, name in enumerate(group_names)}
+
+    for item in grouped_paths:
+        group_id = group_to_id[item.group]
+        for file_path in _iter_candidate_files_under_document(item.path, skip_suffixes):
+            files.append((file_path, group_id))
+
+    if not files:
+        return [], np.zeros((0,), dtype=np.int32), group_names
+
+    if io_workers is not None:
+        iw = max(1, min(io_workers, len(files)))
+    else:
+        iw = max(1, min(8, len(files), os.cpu_count() or 4))
+
+    def read_one(item: tuple[Path, int]) -> tuple[bytes, int] | None:
+        file_path, group_id = item
+        sample = _file_to_image_native_sample(file_path)
+        if sample is None:
+            return None
+        return sample, group_id
+
+    all_samples: list[bytes] = []
+    all_groups: list[int] = []
+    if iw <= 1:
+        for item in tqdm(files, desc=desc, unit="file"):
+            loaded = read_one(item)
+            if loaded is None:
+                continue
+            sample, group_id = loaded
+            all_samples.append(sample)
+            all_groups.append(group_id)
+        return all_samples, np.asarray(all_groups, dtype=np.int32), group_names
+
+    with ThreadPoolExecutor(max_workers=iw) as ex:
+        for loaded in tqdm(ex.map(read_one, files), total=len(files), desc=desc, unit="file"):
+            if loaded is None:
+                continue
+            sample, group_id = loaded
+            all_samples.append(sample)
+            all_groups.append(group_id)
+
+    return all_samples, np.asarray(all_groups, dtype=np.int32), group_names
+
+
+def load_image_native_corpus_files(
+    corpus_dir: Path,
+    max_files: int = 100,
+    io_workers: int | None = None,
+) -> list[bytes]:
+    files: list[Path] = []
+    file_count = 0
+    for file_path in sorted(corpus_dir.rglob("*")):
+        if corpus_file_is_candidate(file_path, SKIP_TRAINING_ARTIFACT_SUFFIXES):
+            if file_count >= max_files:
+                break
+            files.append(file_path)
+            file_count += 1
+    if not files:
+        return []
+    if io_workers is not None:
+        iw = max(1, min(io_workers, len(files)))
+    else:
+        iw = max(1, min(8, len(files), os.cpu_count() or 4))
+
+    if iw <= 1:
+        samples: list[bytes] = []
+        for fp in tqdm(files, desc="Loading image-native corpus files", unit="file"):
+            sample = _file_to_image_native_sample(fp)
+            if sample is not None:
+                samples.append(sample)
+        return samples
+
+    samples = []
+    with ThreadPoolExecutor(max_workers=iw) as ex:
+        for sample in tqdm(
+            ex.map(_file_to_image_native_sample, files),
+            total=len(files),
+            desc="Loading image-native corpus files",
+            unit="file",
+        ):
+            if sample is not None:
+                samples.append(sample)
+    return samples
 
 
 def load_corpus_files(
@@ -859,6 +1066,10 @@ def train(
     corpus_dir = _resolve_domain_corpus_dir(corpus_dir, domain)
     output_dir = output_dir / "reorder"
     output_dir.mkdir(parents=True, exist_ok=True)
+    if domain == "image" and not RUST_BINDINGS_AVAILABLE:
+        print("Error: image-domain training requires tai_p1_py. Install it first:")
+        print("  cd tai-p1-py && PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 maturin develop --release")
+        return
     if use_empirical and not RUST_BINDINGS_AVAILABLE:
         print("Error: Empirical training requires tai_p1_py. Install it first:")
         print("  cd tai-p1-py && PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 maturin develop --release")
@@ -984,11 +1195,12 @@ def train(
         if loaded:
             chunks, all_features, all_labels, all_groups = cache.get_data()
             group_names = cache._group_names
-            print(f"  Loaded {len(chunks)} chunks from cache")
+            unit_name = "samples" if domain == "image" else "chunks"
+            print(f"  Loaded {len(chunks)} {unit_name} from cache")
 
             # Apply max_chunks limit if specified (for cache, we subsample the loaded data)
             if max_chunks is not None and len(chunks) > max_chunks:
-                print(f"  Limiting to {max_chunks} chunks (from {len(chunks)})")
+                print(f"  Limiting to {max_chunks} {unit_name} (from {len(chunks)})")
                 indices = np.random.RandomState(42).permutation(len(chunks))[:max_chunks]
                 chunks = [chunks[i] for i in indices]
                 all_features = all_features[indices]
@@ -1022,10 +1234,10 @@ def train(
                 )
             else:
                 print(f"\nSampling image epoch 0: {len(grouped_paths)} documents")
-            chunks, chunk_groups, group_names = load_chunks_from_grouped_paths(
+            chunks, chunk_groups, group_names = load_image_native_samples_from_grouped_paths(
                 grouped_paths,
                 io_workers=io_workers,
-                desc="Loading image chunks (epoch 0)",
+                desc="Loading image-native samples (epoch 0)",
             )
         elif epoch_sampler is not None:
             paths = epoch_sampler.sample_epoch(0)
@@ -1034,33 +1246,49 @@ def train(
                 print(f"\nSampling epoch 0: {len(paths)} documents (limited to {max_docs})")
             else:
                 print(f"\nSampling epoch 0: {len(paths)} documents")
-            chunks = load_chunks_from_paths(
-                paths,
-                io_workers=io_workers,
-                desc="Loading chunks (epoch 0)",
-            )
+            if domain == "image":
+                chunks = load_image_native_samples_from_paths(
+                    paths,
+                    io_workers=io_workers,
+                    desc="Loading image-native samples (epoch 0)",
+                )
+            else:
+                chunks = load_chunks_from_paths(
+                    paths,
+                    io_workers=io_workers,
+                    desc="Loading chunks (epoch 0)",
+                )
         else:
             print(f"Loading corpus from {corpus_dir} (flat scan)...")
             # For flat scan, max_docs controls how many files to process
             effective_max_files = max_docs if max_docs is not None else max_files
-            chunks = load_corpus_files(
-                corpus_dir, max_files=effective_max_files, io_workers=io_workers
-            )
+            if domain == "image":
+                chunks = load_image_native_corpus_files(
+                    corpus_dir,
+                    max_files=effective_max_files,
+                    io_workers=io_workers,
+                )
+            else:
+                chunks = load_corpus_files(
+                    corpus_dir, max_files=effective_max_files, io_workers=io_workers
+                )
 
         if not chunks:
-            print("Error: No chunks loaded. Check corpus directory.")
+            print("Error: No training samples loaded. Check corpus directory.")
             return
 
         # Apply max_chunks limit if specified (before expensive label computation)
         if max_chunks is not None and len(chunks) > max_chunks:
-            print(f"\nLimiting to {max_chunks} chunks (from {len(chunks)})")
+            unit_name = "samples" if domain == "image" else "chunks"
+            print(f"\nLimiting to {max_chunks} {unit_name} (from {len(chunks)})")
             rng = np.random.RandomState(42)
             selected_indices = rng.permutation(len(chunks))[:max_chunks]
             chunks = [chunks[i] for i in selected_indices]
             if chunk_groups is not None:
                 chunk_groups = chunk_groups[selected_indices]
 
-        print(f"\nTotal chunks: {len(chunks)}")
+        unit_name = "samples" if domain == "image" else "chunks"
+        print(f"\nTotal {unit_name}: {len(chunks)}")
         print(f"Creating {domain} dataset with empirical={use_empirical}...")
 
         # Build dataset with progress bar
@@ -1345,8 +1573,20 @@ def train(
         "hidden_dim": hidden_dim,
         "num_classes": num_classes,
         "domain": domain,
+        "sample_representation": "decoded_image_native_raw" if domain == "image" else "file_bytes_chunks",
         "chain_names": chain_names,
         "chain_recipes": chain_recipe_names_for_domain(domain),
+        "image_native_model_shortlist": [
+            "order0-adaptive",
+            "fenwick-order0",
+            "order1",
+            "fenwick-order1",
+            "order2",
+            "fenwick-order2",
+            "order3",
+            "ppm-lite",
+            "ppmz",
+        ] if domain == "image" else [],
         "present_class_indices": present_class_indices,
         "temperature": 1.0,
         "class_counts": class_counts.tolist(),
