@@ -3,7 +3,6 @@
 This package provides the machine learning components for the
 NEXUS-COMPRESS lossless compression system:
 
-- Neural Models: Mamba3 (arXiv:2603.15569v1), RWKV, Gated MLP Mixer, Neural APM
 - Classical ML: KNN with VP-tree, Mondrian Forest
 - Training: MAML meta-learning, XGBoost meta-selector
 - Feature Extraction: Block and position-level features
@@ -17,7 +16,6 @@ Mamba-3 Architecture (arXiv:2603.15569v1):
 
 Usage:
     from ml import (
-        Mamba3Tiny,
         RWKVTiny,
         GatedMLPMixer,
         NeuralAPM,
@@ -67,8 +65,6 @@ from ml.models import (
     CompressionModelEnsemble,
     GatedMLPMixer,
     LearnedReorderMLP,
-    Mamba3Block,
-    Mamba3Tiny,
     NeuralAPM,
     RotaryEncoding,
     RWKVChannelMixing,
@@ -123,8 +119,6 @@ __all__ = [
     "CompressionModelEnsemble",
     "GatedMLPMixer",
     "LearnedReorderMLP",
-    "Mamba3Block",
-    "Mamba3Tiny",
     "NeuralAPM",
     "RotaryEncoding",
     "RWKVChannelMixing",

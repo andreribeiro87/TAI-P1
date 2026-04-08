@@ -25,7 +25,7 @@
 //! Weights are baked in as `f32` arrays; inference is a small forward pass
 //! over the extracted feature vector.
 
-use std::sync::OnceLock;
+use std::{path::Path, sync::OnceLock};
 
 use crate::transformation::{
     Transformation, bpe::BpeTransformation, bwt::BwtM03Transformation,
@@ -55,8 +55,14 @@ struct ReorderMlpWeights {
 }
 
 static REORDER_MLP: OnceLock<Option<ReorderMlpWeights>> = OnceLock::new();
-static TEXT_MLP: OnceLock<Option<ReorderMlpWeights>> = OnceLock::new();
-static IMAGE_MLP: OnceLock<Option<ReorderMlpWeights>> = OnceLock::new();
+static TEXT_BIN_MLP: OnceLock<Option<ReorderMlpWeights>> = OnceLock::new();
+static MEDIA_MLP: OnceLock<Option<ReorderMlpWeights>> = OnceLock::new();
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReorderDomain {
+    TextBinary,
+    Media,
+}
 
 fn load_present_class_mask(path: &str, num_chains: usize) -> Vec<f32> {
     let bytes = match std::fs::read(path) {
@@ -93,18 +99,34 @@ fn load_f32_bin(path: &str) -> Vec<f32> {
         .collect()
 }
 
-fn init_reorder_mlp() -> Option<ReorderMlpWeights> {
-    let dir = std::env::var("REORDER_WEIGHTS_DIR").unwrap_or_else(|_| "weights/bin".to_string());
-    let base = format!("{dir}/text_reorder_layer");
+fn reorder_weights_dir() -> String {
+    std::env::var("REORDER_WEIGHTS_DIR").unwrap_or_else(|_| "ml/weights/reorder/bin".to_string())
+}
+
+fn try_load_mlp_from_stem(
+    stem: &str,
+    mask_stem: Option<&str>,
+    num_chains: usize,
+) -> Option<ReorderMlpWeights> {
+    let dir = reorder_weights_dir();
+    let base = format!("{dir}/{stem}");
     let l1w_path = format!("{base}1_weight.bin");
-    if !std::path::Path::new(&l1w_path).exists() {
+    if !Path::new(&l1w_path).exists() {
         return None;
     }
-    let num_chains = reorder_chain_recipes().len();
+
     let mut weights = load_mlp_weights(&base, num_chains)?;
-    let mask_path = format!("{dir}/text_reorder_present_classes.bin");
-    weights.logit_mask = load_present_class_mask(&mask_path, num_chains);
+    if let Some(mask_stem) = mask_stem {
+        let mask_path = format!("{dir}/{mask_stem}.bin");
+        weights.logit_mask = load_present_class_mask(&mask_path, num_chains);
+    }
     Some(weights)
+}
+
+fn init_reorder_mlp() -> Option<ReorderMlpWeights> {
+    let num_chains = reorder_chain_recipes().len();
+    try_load_mlp_from_stem("reorder_layer", None, num_chains)
+        .or_else(|| try_load_mlp_from_stem("learned_reorder_layer", None, num_chains))
 }
 
 fn load_mlp_weights(base: &str, num_chains: usize) -> Option<ReorderMlpWeights> {
@@ -145,29 +167,44 @@ fn load_mlp_weights(base: &str, num_chains: usize) -> Option<ReorderMlpWeights> 
     Some(weights)
 }
 
-fn init_domain_mlp(domain: &str, num_chains: usize) -> Option<ReorderMlpWeights> {
-    let dir = std::env::var("REORDER_WEIGHTS_DIR").unwrap_or_else(|_| "weights/bin".to_string());
-    let base = format!("{dir}/{domain}_reorder_layer");
-    let l1w_path = format!("{base}1_weight.bin");
-    if !std::path::Path::new(&l1w_path).exists() {
-        return None;
-    }
-    let mut weights = load_mlp_weights(&base, num_chains)?;
-    let mask_path = format!("{dir}/{domain}_reorder_present_classes.bin");
-    weights.logit_mask = load_present_class_mask(&mask_path, num_chains);
-    Some(weights)
+fn init_named_domain_mlp(
+    stems: &[(&str, Option<&str>)],
+    num_chains: usize,
+) -> Option<ReorderMlpWeights> {
+    stems
+        .iter()
+        .find_map(|(stem, mask_stem)| try_load_mlp_from_stem(stem, *mask_stem, num_chains))
 }
 
 fn get_reorder_mlp() -> &'static Option<ReorderMlpWeights> {
     REORDER_MLP.get_or_init(init_reorder_mlp)
 }
 
-fn get_text_mlp() -> &'static Option<ReorderMlpWeights> {
-    TEXT_MLP.get_or_init(|| init_domain_mlp("text", text_chain_recipes().len()))
+fn get_text_bin_mlp() -> &'static Option<ReorderMlpWeights> {
+    TEXT_BIN_MLP.get_or_init(|| {
+        init_named_domain_mlp(
+            &[
+                (
+                    "text_bin_reorder_layer",
+                    Some("text_bin_reorder_present_classes"),
+                ),
+                ("text_reorder_layer", Some("text_reorder_present_classes")),
+            ],
+            text_chain_recipes().len(),
+        )
+    })
 }
 
-fn get_image_mlp() -> &'static Option<ReorderMlpWeights> {
-    IMAGE_MLP.get_or_init(|| init_domain_mlp("image", image_chain_recipes().len()))
+fn get_media_mlp() -> &'static Option<ReorderMlpWeights> {
+    MEDIA_MLP.get_or_init(|| {
+        init_named_domain_mlp(
+            &[
+                ("media_reorder_layer", Some("media_reorder_present_classes")),
+                ("image_reorder_layer", Some("image_reorder_present_classes")),
+            ],
+            media_chain_recipes().len(),
+        )
+    })
 }
 
 /// Compute 32-dimensional feature vector for the trained MLP.
@@ -399,6 +436,93 @@ fn mlp_predict(features: &[f32; REORDER_INPUT_DIM], mlp: &ReorderMlpWeights) -> 
     logits
 }
 
+fn select_actions_from_mlp(
+    features: &[f32; REORDER_INPUT_DIM],
+    mlp: &ReorderMlpWeights,
+    recipes: &'static [&'static [TransformAction]],
+) -> Vec<TransformAction> {
+    let best_index = mlp_predict(features, mlp)
+        .iter()
+        .enumerate()
+        .max_by(|(_, left), (_, right)| left.total_cmp(right))
+        .map(|(index, _)| index)
+        .unwrap_or(0);
+    recipes[best_index].to_vec()
+}
+
+fn looks_like_riff_form(data: &[u8], form_type: &[u8]) -> bool {
+    data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == form_type
+}
+
+fn looks_like_form_aiff(data: &[u8]) -> bool {
+    data.len() >= 12 && &data[0..4] == b"FORM" && &data[8..12] == b"AIFF"
+}
+
+fn looks_like_iso_base_media(data: &[u8]) -> bool {
+    if data.len() < 12 || &data[4..8] != b"ftyp" {
+        return false;
+    }
+
+    let brand = &data[8..12];
+    brand == b"isom"
+        || brand == b"iso2"
+        || brand == b"mp41"
+        || brand == b"mp42"
+        || brand == b"M4A "
+        || brand == b"M4V "
+        || brand == b"qt  "
+        || brand == b"avif"
+        || brand == b"heic"
+        || brand == b"heix"
+        || brand == b"hevc"
+        || brand == b"mif1"
+        || brand == b"msf1"
+}
+
+fn looks_like_precompressed_media_container(data: &[u8]) -> bool {
+    data.starts_with(b"\x89PNG\r\n\x1a\n")
+        || data.starts_with(b"\xff\xd8\xff")
+        || data.starts_with(b"GIF87a")
+        || data.starts_with(b"GIF89a")
+        || data.starts_with(b"ID3")
+        || data.starts_with(b"fLaC")
+        || data.starts_with(b"OggS")
+        || data.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+        || looks_like_riff_form(data, b"AVI ")
+        || looks_like_riff_form(data, b"WEBP")
+        || looks_like_iso_base_media(data)
+}
+
+fn looks_like_media_container(data: &[u8]) -> bool {
+    looks_like_precompressed_media_container(data)
+        || data.starts_with(b"BM")
+        || looks_like_riff_form(data, b"WAVE")
+        || looks_like_form_aiff(data)
+}
+
+fn detect_reorder_domain(data: &[u8]) -> ReorderDomain {
+    if looks_like_media_container(data) {
+        return ReorderDomain::Media;
+    }
+
+    let features = BlockFeatures::extract(data);
+    if matches!(features.block_type, BlockType::Text) && features.text_ratio >= 0.75 {
+        return ReorderDomain::TextBinary;
+    }
+
+    let image_like =
+        ColorTransform::should_apply(data) || RowPredictorTransformation::should_apply(data);
+    let audio_like = StereoMidSideTransform::should_apply(data)
+        && (Wavelet53Transformation::should_apply(data)
+            || DeltaTransformation::should_apply_first_order(data));
+
+    if image_like || audio_like {
+        ReorderDomain::Media
+    } else {
+        ReorderDomain::TextBinary
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockType {
     Text,
@@ -621,6 +745,7 @@ const CHAIN_ROW_PREDICTOR_BP_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Mtf,
     TransformAction::Rle,
 ];
+#[allow(dead_code)]
 const CHAIN_COLOR: &[TransformAction] = &[TransformAction::ColorYCoCg];
 const CHAIN_COLOR_ROW: &[TransformAction] =
     &[TransformAction::ColorYCoCg, TransformAction::RowPredictor];
@@ -774,18 +899,6 @@ const CHAIN_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Mtf,
     TransformAction::Rle,
 ];
-const CHAIN_REPAIR: &[TransformAction] = &[TransformAction::Repair];
-const CHAIN_REPAIR_BWT_MTF: &[TransformAction] = &[
-    TransformAction::Repair,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-];
-const CHAIN_REPAIR_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Repair,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-    TransformAction::Rle,
-];
 const CHAIN_BPE: &[TransformAction] = &[TransformAction::Bpe];
 const CHAIN_BPE_BWT_MTF: &[TransformAction] = &[
     TransformAction::Bpe,
@@ -798,13 +911,7 @@ const CHAIN_BPE_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Mtf,
     TransformAction::Rle,
 ];
-const CHAIN_REPAIR_DELTA_FIRST_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Repair,
-    TransformAction::DeltaFirstOrder,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-    TransformAction::Rle,
-];
+
 const CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Bpe,
     TransformAction::DeltaFirstOrder,
@@ -812,36 +919,15 @@ const CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Mtf,
     TransformAction::Rle,
 ];
-const CHAIN_REPAIR_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Repair,
+const CHAIN_BPE_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Bpe,
     TransformAction::DeltaXor,
     TransformAction::Bwt,
     TransformAction::Mtf,
     TransformAction::Rle,
 ];
-const CHAIN_BPE_REPAIR_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Bpe,
-    TransformAction::Repair,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-    TransformAction::Rle,
-];
-const CHAIN_BPE_REPAIR_DELTA_FIRST_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Bpe,
-    TransformAction::Repair,
-    TransformAction::DeltaFirstOrder,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-    TransformAction::Rle,
-];
-const CHAIN_BPE_REPAIR_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Bpe,
-    TransformAction::Repair,
-    TransformAction::DeltaXor,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-    TransformAction::Rle,
-];
+
+#[allow(dead_code)]
 const CHAIN_BWT: &[TransformAction] = &[TransformAction::Bwt];
 const CHAIN_BWT_MTF: &[TransformAction] = &[TransformAction::Bwt, TransformAction::Mtf];
 const CHAIN_BWT_MTF_RLE: &[TransformAction] = &[
@@ -849,18 +935,23 @@ const CHAIN_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Mtf,
     TransformAction::Rle,
 ];
+#[allow(dead_code)]
 const CHAIN_STEREO: &[TransformAction] = &[TransformAction::StereoMidSide];
+#[allow(dead_code)]
 const CHAIN_STEREO_DELTA_FIRST: &[TransformAction] = &[
     TransformAction::StereoMidSide,
     TransformAction::DeltaFirstOrder,
 ];
+#[allow(dead_code)]
 const CHAIN_STEREO_DELTA_FIRST_BYTE_PLANE: &[TransformAction] = &[
     TransformAction::StereoMidSide,
     TransformAction::DeltaFirstOrder,
     TransformAction::BytePlane,
 ];
+#[allow(dead_code)]
 const CHAIN_STEREO_WAVELET: &[TransformAction] =
     &[TransformAction::StereoMidSide, TransformAction::Wavelet53];
+#[allow(dead_code)]
 const CHAIN_STEREO_WAVELET_BYTE_PLANE: &[TransformAction] = &[
     TransformAction::StereoMidSide,
     TransformAction::Wavelet53,
@@ -878,30 +969,24 @@ const CHAIN_COLOR_ROW_DELTA_FIRST_BP_BWT_MTF_RLE: &[TransformAction] = &[
 
 fn text_chain_recipes() -> &'static [&'static [TransformAction]] {
     &[
-        CHAIN_IDENTITY,                           // 0: identity
-        CHAIN_BWT_MTF,                            // 1: bwt → mtf
-        CHAIN_BWT_MTF_RLE,                        // 2: bwt → mtf → rle
-        CHAIN_DELTA_FIRST,                        // 3: delta 1st
-        CHAIN_DELTA_FIRST_BWT_MTF,                // 4: delta 1st → bwt → mtf
-        CHAIN_DELTA_FIRST_BWT_MTF_RLE,            // 5: delta 1st → bwt → mtf → rle
-        CHAIN_DELTA_XOR,                          // 6: delta XOR
-        CHAIN_DELTA_XOR_BWT_MTF,                  // 7: delta XOR → bwt → mtf
-        CHAIN_DELTA_XOR_BWT_MTF_RLE,              // 8: delta XOR → bwt → mtf → rle
-        CHAIN_DELTA_SECOND,                       // 9: delta 2nd
-        CHAIN_DELTA_SECOND_BWT_MTF,               // 10: delta 2nd → bwt → mtf
-        CHAIN_DELTA_SECOND_BWT_MTF_RLE,           // 11: delta 2nd → bwt → mtf → rle
-        CHAIN_REPAIR,                             // 12: repair
-        CHAIN_REPAIR_BWT_MTF,                     // 13: repair → bwt → mtf
-        CHAIN_REPAIR_BWT_MTF_RLE,                 // 14: repair → bwt → mtf → rle
-        CHAIN_BPE,                                // 15: bpe
-        CHAIN_BPE_BWT_MTF,                        // 16: bpe → bwt → mtf
-        CHAIN_BPE_BWT_MTF_RLE,                    // 17: bpe → bwt → mtf → rle
-        CHAIN_REPAIR_DELTA_FIRST_BWT_MTF_RLE,     // 18: repair → delta → bwt chain (5)
-        CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE,        // 19: bpe → delta → bwt chain (5)
-        CHAIN_REPAIR_DELTA_XOR_BWT_MTF_RLE,       // 20: repair → delta XOR → bwt chain (5)
-        CHAIN_BPE_REPAIR_BWT_MTF_RLE,             // 21: bpe → repair → bwt chain (5)
-        CHAIN_BPE_REPAIR_DELTA_FIRST_BWT_MTF_RLE, // 22: bpe → repair → delta → bwt (6)
-        CHAIN_BPE_REPAIR_DELTA_XOR_BWT_MTF_RLE,   // 23: bpe → repair → delta XOR → bwt (6)
+        CHAIN_IDENTITY,                    // 0: identity
+        CHAIN_BWT_MTF,                     // 1: bwt → mtf
+        CHAIN_BWT_MTF_RLE,                 // 2: bwt → mtf → rle
+        CHAIN_DELTA_FIRST,                 // 3: delta 1st
+        CHAIN_DELTA_FIRST_BWT_MTF,         // 4: delta 1st → bwt → mtf
+        CHAIN_DELTA_FIRST_BWT_MTF_RLE,     // 5: delta 1st → bwt → mtf → rle
+        CHAIN_DELTA_XOR,                   // 6: delta XOR
+        CHAIN_DELTA_XOR_BWT_MTF,           // 7: delta XOR → bwt → mtf
+        CHAIN_DELTA_XOR_BWT_MTF_RLE,       // 8: delta XOR → bwt → mtf → rle
+        CHAIN_DELTA_SECOND,                // 9: delta 2nd
+        CHAIN_DELTA_SECOND_BWT_MTF,        // 10: delta 2nd → bwt → mtf
+        CHAIN_DELTA_SECOND_BWT_MTF_RLE,    // 11: delta 2nd → bwt → mtf → rle
+        CHAIN_BPE,                         // 12: bpe
+        CHAIN_BPE_BWT_MTF,                 // 13: bpe → bwt → mtf
+        CHAIN_BPE_BWT_MTF_RLE,             // 14: bpe → bwt → mtf → rle
+        CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE, // 15: bpe → delta → bwt → mtf → rle
+        CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE, // 17: bpe → delta → bwt → mtf → rle (maps same as 15)
+        CHAIN_BPE_DELTA_XOR_BWT_MTF_RLE,   // 18: bpe → delta XOR → bwt → mtf → rle
     ]
 }
 
@@ -943,8 +1028,28 @@ fn image_chain_recipes() -> &'static [&'static [TransformAction]] {
     ]
 }
 
+fn media_chain_recipes() -> &'static [&'static [TransformAction]] {
+    image_chain_recipes()
+}
+
+pub fn media_transform_chain_recipes() -> &'static [&'static [TransformAction]] {
+    media_chain_recipes()
+}
+
 fn reorder_chain_recipes() -> &'static [&'static [TransformAction]] {
     text_chain_recipes()
+}
+
+pub fn format_transform_actions(actions: &[TransformAction]) -> String {
+    if actions.is_empty() {
+        "Identity".to_string()
+    } else {
+        actions
+            .iter()
+            .map(|action| format!("{action:?}"))
+            .collect::<Vec<_>>()
+            .join(" → ")
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1015,58 +1120,36 @@ impl TransformPolicy {
     /// This is the primary selection method when trained weights are available.
     /// Falls back to heuristic if MLP weights are not loaded.
     pub fn select_from_data(data: &[u8], features: &BlockFeatures) -> Self {
-        let is_image = ColorTransform::should_apply(data)
-            || RowPredictorTransformation::should_apply(data)
-            || Wavelet53Transformation::should_apply(data);
-
-        if is_image {
-            if let Some(mlp) = get_image_mlp() {
-                let mlp_feats = compute_mlp_features(data);
-                let logits = mlp_predict(&mlp_feats, mlp);
-                let recipes = image_chain_recipes();
-                let mut best_index = 0usize;
-                let mut best_logit = f32::NEG_INFINITY;
-                for (chain_index, &logit) in logits.iter().enumerate() {
-                    if logit > best_logit {
-                        best_logit = logit;
-                        best_index = chain_index;
-                    }
-                }
-                return Self {
-                    actions: recipes[best_index].to_vec(),
-                };
-            }
-        } else if let Some(mlp) = get_text_mlp() {
-            let mlp_feats = compute_mlp_features(data);
-            let logits = mlp_predict(&mlp_feats, mlp);
-            let recipes = text_chain_recipes();
-            let mut best_index = 0usize;
-            let mut best_logit = f32::NEG_INFINITY;
-            for (chain_index, &logit) in logits.iter().enumerate() {
-                if logit > best_logit {
-                    best_logit = logit;
-                    best_index = chain_index;
-                }
-            }
+        if looks_like_precompressed_media_container(data) {
             return Self {
-                actions: recipes[best_index].to_vec(),
+                actions: Vec::new(),
             };
+        }
+
+        let mlp_feats = compute_mlp_features(data);
+
+        match detect_reorder_domain(data) {
+            ReorderDomain::Media => {
+                if let Some(mlp) = get_media_mlp() {
+                    return Self {
+                        actions: select_actions_from_mlp(&mlp_feats, mlp, media_chain_recipes()),
+                    };
+                }
+            }
+            ReorderDomain::TextBinary => {
+                if let Some(mlp) = get_text_bin_mlp() {
+                    return Self {
+                        actions: select_actions_from_mlp(&mlp_feats, mlp, text_chain_recipes()),
+                    };
+                }
+            }
         }
 
         if let Some(mlp) = get_reorder_mlp() {
             let mlp_feats = compute_mlp_features(data);
-            let logits = mlp_predict(&mlp_feats, mlp);
-            let mut best_index = 0usize;
-            let mut best_logit = f32::NEG_INFINITY;
-            for (chain_index, &logit) in logits.iter().enumerate() {
-                if logit > best_logit {
-                    best_logit = logit;
-                    best_index = chain_index;
-                }
-            }
-            Self {
-                actions: reorder_chain_recipes()[best_index].to_vec(),
-            }
+            return Self {
+                actions: select_actions_from_mlp(&mlp_feats, mlp, reorder_chain_recipes()),
+            };
         } else {
             Self::select_heuristic_from_data(data, features)
         }
@@ -1179,6 +1262,12 @@ pub fn select_transformations(data: &[u8]) -> Vec<TransformAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{compress::compress_silent, decompress::decompress_silent, model::ModelKind};
+    use std::{fs, path::PathBuf};
+
+    fn fixture_path(relative: &str) -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(relative)
+    }
 
     #[test]
     fn test_feature_extraction_text() {
@@ -1258,5 +1347,99 @@ mod tests {
             actions.contains(&TransformAction::ColorYCoCg)
                 || actions.contains(&TransformAction::RowPredictor)
         );
+    }
+
+    #[test]
+    fn test_detect_reorder_domain_text_binary() {
+        let text = b"the quick brown fox jumps over the lazy dog";
+        assert_eq!(detect_reorder_domain(text), ReorderDomain::TextBinary);
+    }
+
+    #[test]
+    fn test_detect_reorder_domain_media_signature() {
+        let mut wav_like = b"RIFF".to_vec();
+        wav_like.extend_from_slice(&[0, 0, 0, 0]);
+        wav_like.extend_from_slice(b"WAVE");
+        wav_like.extend(std::iter::repeat_n(0u8, 64));
+        assert_eq!(detect_reorder_domain(&wav_like), ReorderDomain::Media);
+    }
+
+    #[test]
+    fn test_precompressed_media_bypass_does_not_match_bmp() {
+        let mut bmp_like = b"BM".to_vec();
+        bmp_like.extend(std::iter::repeat_n(0u8, 64));
+        assert!(!looks_like_precompressed_media_container(&bmp_like));
+    }
+
+    #[test]
+    fn test_select_transformations_png_signature_uses_identity() {
+        let mut png_like = b"\x89PNG\r\n\x1a\n".to_vec();
+        png_like.extend_from_slice(&[0, 0, 0, 13]);
+        png_like.extend_from_slice(b"IHDR");
+        png_like.extend(std::iter::repeat_n(0u8, 64));
+
+        assert!(select_transformations(&png_like).is_empty());
+    }
+
+    #[test]
+    fn test_select_transformations_webp_signature_uses_identity() {
+        let mut webp_like = b"RIFF".to_vec();
+        webp_like.extend_from_slice(&[0, 0, 0, 0]);
+        webp_like.extend_from_slice(b"WEBP");
+        webp_like.extend(std::iter::repeat_n(0u8, 64));
+
+        assert!(select_transformations(&webp_like).is_empty());
+    }
+
+    #[test]
+    fn test_detect_reorder_domain_stereo_audio_like() {
+        let audio_like: Vec<u8> = (0i16..128)
+            .flat_map(|sample| {
+                let left = sample.wrapping_mul(4).to_le_bytes();
+                let right = sample.wrapping_mul(4).wrapping_add(1).to_le_bytes();
+                [left[0], left[1], right[0], right[1]]
+            })
+            .collect();
+        assert_eq!(detect_reorder_domain(&audio_like), ReorderDomain::Media);
+    }
+
+    #[test]
+    #[ignore = "smoke test against real text and media corpus inputs"]
+    fn smoke_two_head_routing_roundtrip_real_inputs() {
+        let text_path = fixture_path("train-data/dickens");
+        let media_path = fixture_path("train-data-images/images/kodak/24.png");
+
+        let text = fs::read(&text_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", text_path.display()));
+        let media = fs::read(&media_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", media_path.display()));
+
+        let text_features = BlockFeatures::extract(&text);
+        let media_features = BlockFeatures::extract(&media);
+
+        assert_eq!(detect_reorder_domain(&text), ReorderDomain::TextBinary);
+        assert_eq!(detect_reorder_domain(&media), ReorderDomain::Media);
+
+        let text_policy = TransformPolicy::select_from_data(&text, &text_features);
+        let media_policy = TransformPolicy::select_from_data(&media, &media_features);
+
+        eprintln!("text sample: {}", text_path.display());
+        eprintln!("text actions: {:?}", text_policy.actions);
+        eprintln!("media sample: {}", media_path.display());
+        eprintln!("media actions: {:?}", media_policy.actions);
+
+        for (label, data, actions) in [
+            ("text", text.as_slice(), text_policy.actions.as_slice()),
+            ("media", media.as_slice(), media_policy.actions.as_slice()),
+        ] {
+            let policy = TransformPolicy::new(actions.to_vec());
+            let boxed = policy.to_transformations();
+            let refs: Vec<&dyn Transformation> = boxed.iter().map(|t| t.as_ref()).collect();
+            let compressed = compress_silent(data, ModelKind::Order0Adaptive, &refs)
+                .unwrap_or_else(|e| panic!("{label} compression failed: {e}"));
+            let decompressed = decompress_silent(&compressed)
+                .unwrap_or_else(|e| panic!("{label} decompression failed: {e}"));
+            assert_eq!(decompressed, data, "{label} roundtrip mismatch");
+        }
     }
 }

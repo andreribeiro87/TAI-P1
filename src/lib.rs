@@ -35,6 +35,7 @@ pub mod compress;
 pub mod decompress;
 pub mod header;
 pub mod heuristic;
+pub mod image_frontend;
 pub mod lcg;
 pub mod meta;
 pub mod mmap;

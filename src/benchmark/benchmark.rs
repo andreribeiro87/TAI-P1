@@ -41,7 +41,7 @@ use rayon::prelude::*;
 use crate::{
     compress::compress,
     decompress::decompress,
-    heuristic::{HeuristicMode, infer_model_by_file},
+    heuristic::{HeuristicMode, InferredCompressionPlan, infer_compression_plan},
     mmap::mmap_read,
     model::ModelKind,
     transformation::learned_reorder::{TransformPolicy, select_transformations},
@@ -198,19 +198,22 @@ pub fn run_benchmarks(
                     continue;
                 }
 
-                let kind2 = match model_name {
+                let plan = match model_name {
                     &"heuristic-fast"
                     | &"heuristic-normal-fast"
                     | &"heuristic-normal-accurate"
-                    | &"heuristic-accurate" => {
-                        let model = infer_model_by_file(
-                            path.to_str().unwrap(),
-                            HeuristicMode::from_str(model_name),
-                        );
-                        model
-                    }
-                    _ => *kind,
+                    | &"heuristic-accurate" => infer_compression_plan(
+                        path.to_str().unwrap(),
+                        HeuristicMode::from_str(model_name),
+                    ),
+                    _ => InferredCompressionPlan {
+                        model: *kind,
+                        transform_actions: None,
+                        shortlist: vec![*kind],
+                        used_empirical_selector: false,
+                    },
                 };
+                let kind2 = plan.model;
 
                 print!("  {model_name:8} × {file_name} … ");
 
@@ -225,7 +228,21 @@ pub fn run_benchmarks(
                 let original_bytes = data.len() as u64;
 
                 let t0 = Instant::now();
-                let (chain, transforms_str) = if kind2.prefers_identity_transform() {
+                let (chain, transforms_str) = if let Some(actions) = &plan.transform_actions {
+                    let transforms_str = if actions.is_empty() {
+                        "Identity".to_string()
+                    } else {
+                        actions
+                            .iter()
+                            .map(|action| format!("{action:?}"))
+                            .collect::<Vec<_>>()
+                            .join(" → ")
+                    };
+                    (
+                        TransformPolicy::new(actions.clone()).to_transformations(),
+                        transforms_str,
+                    )
+                } else if kind2.prefers_identity_transform() {
                     (
                         Vec::<Box<dyn crate::transformation::Transformation>>::new(),
                         "Identity".to_string(),

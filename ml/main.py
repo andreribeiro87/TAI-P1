@@ -8,8 +8,6 @@ Available commands:
 - train-xgb: Train XGBoost meta-selector
 - train-maml: Train MAML meta-learning
 - train-bpe: Train BPE merge tables
-- train-mamba3-pretrain: Pre-train Mamba3 on next-byte prediction
-- train-mamba3-maml: MAML meta-training for Mamba3
 - train-rwkv-pretrain: Pre-train RWKV on next-byte prediction
 - train-rwkv-maml: MAML meta-training for RWKV
 - export: Export weights to Rust format
@@ -27,6 +25,7 @@ import torch.nn.functional as F
 import typer
 from tqdm import tqdm
 
+from ml.export_weights import export_checkpoint
 from ml.features import extract_features, extract_reorder_feature_vector
 from ml.maml import MAMLConfig, train_maml_for_compression
 from ml.models import LearnedReorderMLP
@@ -35,10 +34,6 @@ from ml.sampler import (
     corpus_file_is_candidate,
 )
 from ml.train_learned_reorder import train as train_reorder_model
-from ml.train_mamba3 import Mamba3PretrainConfig
-from ml.train_mamba3 import train_mamba3_pretrain as _train_mamba3_pretrain
-from ml.train_mamba3_maml import Mamba3MAMLConfig
-from ml.train_mamba3_maml import train_mamba3_maml as _train_mamba3_maml
 from ml.train_rwkv import RWKVPretrainConfig
 from ml.train_rwkv import train_rwkv_pretrain as _train_rwkv_pretrain
 from ml.train_rwkv_maml import RWKVMAMLConfig
@@ -121,12 +116,12 @@ def train_reorder(
     max_chunks: int | None = typer.Option(
         None,
         "--max-chunks",
-        help="Maximum number of chunks to use for training",
+        help="Maximum number of chunks or decoded image samples to use for training",
     ),
     epoch_sample_ratio: float = typer.Option(
         0.7,
         "--epoch-sample-ratio",
-        help="Fraction of cached training chunks to sample each epoch (0-1).",
+        help="Fraction of cached training chunks or samples to use each epoch (0-1).",
     ),
     label_smoothing: float = typer.Option(
         0.05,
@@ -146,7 +141,7 @@ def train_reorder(
     domain: str = typer.Option(
         "text",
         "--domain",
-        help="Training domain: 'text' for text/binary, 'image' for image transforms",
+        help="Training domain: 'text' for text/binary, 'image' for decoded image-native transforms",
     ),
     weight_cap: float = typer.Option(
         3.0,
@@ -299,36 +294,37 @@ def export(
     output_dir: Path = typer.Option(
         Path("./weights"), "--output-dir", "-o", help="Output directory"
     ),
-    model_name: str = typer.Option(..., "--name", "-n", help="Model name prefix"),
+    model_name: str | None = typer.Option(
+        None,
+        "--name",
+        "-n",
+        help="Output name prefix; defaults to the checkpoint stem, or domain_learned_reorder for learned reorder",
+    ),
+    model_kind: str = typer.Option(
+        "auto",
+        "--kind",
+        help="Export mode: auto, generic, or learned-reorder",
+    ),
+    metadata_path: Path | None = typer.Option(
+        None,
+        "--metadata",
+        help="Optional learned-reorder metadata JSON with present_class_indices",
+    ),
+    domain: str | None = typer.Option(
+        None,
+        "--domain",
+        help="Optional learned-reorder domain override: text or image",
+    ),
 ) -> None:
     """Export PyTorch weights to Rust-compatible format."""
-    checkpoint = torch.load(input_file, map_location="cpu")
-
-    if hasattr(checkpoint, "state_dict"):
-        state_dict = checkpoint.state_dict()
-    else:
-        state_dict = checkpoint
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-
-    weights = {}
-    for key, tensor in state_dict.items():
-        safe_key = key.replace(".", "_")
-        weights[safe_key] = tensor.numpy()
-
-    weights_path = output_dir / f"{model_name}_weights.npz"
-    np.savez(weights_path, **weights)
-    typer.echo(f"Saved weights to {weights_path}")
-
-    metadata = {
-        "model_name": model_name,
-        "num_parameters": sum(t.numel() for t in state_dict.values()),
-        "layer_shapes": {k: list(v.shape) for k, v in state_dict.items()},
-    }
-    metadata_path = output_dir / f"{model_name}_metadata.json"
-    with open(metadata_path, "w") as f:
-        json.dump(metadata, f, indent=2)
-    typer.echo(f"Saved metadata to {metadata_path}")
+    export_checkpoint(
+        input_file,
+        output_dir,
+        model_name=model_name,
+        model_kind=model_kind,
+        metadata_path=metadata_path,
+        domain=domain,
+    )
 
 
 @app.command()
@@ -378,9 +374,19 @@ def inference(
 
     # Resolve metadata: prefer domain-prefixed file, fall back to legacy name
     metadata_path = model_path.parent / "learned_reorder_metadata.json"
-    domain_meta_candidates = sorted(model_path.parent.glob("*_learned_reorder_metadata.json"))
-    if domain_meta_candidates:
-        metadata_path = domain_meta_candidates[0]
+    model_domain = None
+    for candidate_domain in ("text", "image"):
+        if model_path.stem.startswith(f"{candidate_domain}_"):
+            model_domain = candidate_domain
+            break
+    if model_domain is not None:
+        domain_metadata = model_path.parent / f"{model_domain}_learned_reorder_metadata.json"
+        if domain_metadata.exists():
+            metadata_path = domain_metadata
+    else:
+        domain_meta_candidates = sorted(model_path.parent.glob("*_learned_reorder_metadata.json"))
+        if domain_meta_candidates:
+            metadata_path = domain_meta_candidates[0]
 
     chain_names = [f"chain_{idx}" for idx in range(num_chains)]
     chain_recipes: list[list[str]] = [[] for _ in range(num_chains)]
@@ -544,14 +550,18 @@ def train_xgb(
     sample_rate: float = typer.Option(
         0.1, "--sample-rate", help="Sampling rate for legacy simulated training examples"
     ),
-    max_files: int = typer.Option(100, "--max-files", help="Maximum number of corpus files"),
+    max_files: int | None = typer.Option(
+        None,
+        "--max-files",
+        help="Maximum number of corpus files to load (default: all)",
+    ),
     mode: str = typer.Option(
         "empirical-models",
         "--mode",
         help="empirical-models or legacy-simulated-bytes",
     ),
     block_size: int = typer.Option(
-        65_536,
+        32_768,
         "--block-size",
         help="Chunk size for empirical model training",
     ),
@@ -580,10 +590,22 @@ def train_xgb(
         "--top-k",
         help="Top-k hit-rate to report on validation data",
     ),
+    transform_mode: str = typer.Option(
+        "learned-reorder",
+        "--transform-mode",
+        help="Transform stage for empirical training: learned-reorder or raw",
+    ),
+    device: str = typer.Option(
+        "auto",
+        "--device",
+        help="XGBoost training device: auto, cpu, or cuda",
+    ),
     io_workers: int | None = typer.Option(None, "--io-workers", help="Parallel workers for I/O"),
     parallel_mode: str = typer.Option("auto", "--parallel-mode", help="auto, thread, or process"),
     cache_dir: Path = typer.Option(Path("./cache"), "--cache-dir", help="Directory for caching"),
-    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
+    wandb_project: str | None = typer.Option(
+        "nexus-compress", "--wandb-project", help="W&B project name"
+    ),
     wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
 ) -> None:
     """Train XGBoost meta-selector for model confidence weighting."""
@@ -602,70 +624,11 @@ def train_xgb(
         objective=objective,
         validation_ratio=validation_ratio,
         top_k=top_k,
+        transform_mode=transform_mode,
+        device=device,
         io_workers=io_workers,
         parallel_mode=parallel_mode,
         cache_dir=cache_dir,
-        wandb_project=wandb_project,
-        wandb_run_name=wandb_run_name,
-    )
-
-
-@app.command()
-def train_mamba3_pretrain(
-    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
-    output_dir: Path = typer.Option(
-        Path("./weights"), "--output-dir", "-o", help="Output directory"
-    ),
-    d_model: int = typer.Option(128, "--d-model", help="Model dimension"),
-    d_state: int = typer.Option(16, "--d-state", help="State dimension"),
-    n_layers: int = typer.Option(2, "--n-layers", help="Number of Mamba layers"),
-    head_dim: int = typer.Option(64, "--head-dim", help="Head dimension"),
-    expand_factor: float = typer.Option(2.0, "--expand-factor", help="Expansion factor"),
-    use_mimo: bool = typer.Option(True, "--mimo/--no-mimo", help="Enable MIMO"),
-    use_complex: bool = typer.Option(
-        True, "--complex/--no-complex", help="Enable complex-valued state"
-    ),
-    use_trapezoidal: bool = typer.Option(
-        True, "--trapezoidal/--no-trapezoidal", help="Enable trapezoidal discretization"
-    ),
-    batch_size: int = typer.Option(64, "--batch-size", "-b", help="Batch size"),
-    seq_len: int = typer.Option(256, "--seq-len", help="Sequence length"),
-    learning_rate: float = typer.Option(1e-4, "--lr", help="Learning rate"),
-    num_epochs: int = typer.Option(10, "--epochs", help="Number of epochs"),
-    log_interval: int = typer.Option(100, "--log-interval", help="Log every N steps"),
-    device: str = typer.Option("auto", "--device", "-d", help="PyTorch device"),
-    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
-    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
-    patience: int = typer.Option(
-        0, "--patience", help="Early stopping patience in steps (0 = disabled)"
-    ),
-    min_delta: float = typer.Option(
-        1e-4, "--min-delta", help="Minimum EMA improvement for early stopping"
-    ),
-) -> None:
-    """Pre-train Mamba3 on next-byte prediction."""
-    config = Mamba3PretrainConfig(
-        d_model=d_model,
-        d_state=d_state,
-        n_layer_pairs=n_layers,
-        head_dim=head_dim,
-        expand_factor=expand_factor,
-        use_mimo=use_mimo,
-        use_complex=use_complex,
-        use_trapezoidal=use_trapezoidal,
-        batch_size=batch_size,
-        seq_len=seq_len,
-        learning_rate=learning_rate,
-        num_epochs=num_epochs,
-        log_interval=log_interval,
-        patience=patience,
-        min_delta=min_delta,
-    )
-
-    _train_mamba3_pretrain(
-        corpus_dir=corpus_dir,
-        output_dir=output_dir,
-        config=config,
         wandb_project=wandb_project,
         wandb_run_name=wandb_run_name,
     )
@@ -716,54 +679,6 @@ def train_rwkv_pretrain(
         config=config,
         wandb_project=wandb_project,
         wandb_run_name=wandb_run_name,
-    )
-
-
-@app.command()
-def train_mamba3_maml(
-    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
-    pretrained: Path | None = typer.Option(None, "--pretrained", help="Pre-trained checkpoint"),
-    output_dir: Path = typer.Option(
-        Path("./weights"), "--output-dir", "-o", help="Output directory"
-    ),
-    inner_lr: float = typer.Option(1e-3, "--inner-lr", help="Inner loop learning rate"),
-    outer_lr: float = typer.Option(1e-4, "--outer-lr", help="Outer loop learning rate"),
-    inner_steps: int = typer.Option(5, "--inner-steps", help="Number of inner loop steps"),
-    meta_batch_size: int = typer.Option(4, "--meta-batch-size", help="Meta batch size"),
-    num_epochs: int = typer.Option(50, "--epochs", help="Number of meta-training epochs"),
-    io_workers: int | None = typer.Option(None, "--io-workers", help="Parallel workers"),
-    parallel_mode: str = typer.Option("auto", "--parallel-mode", help="auto/thread/process"),
-    wandb_project: str | None = typer.Option(None, "--wandb-project", help="W&B project name"),
-    wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
-    log_interval: int = typer.Option(10, "--log-interval", help="Log every N epochs"),
-    patience: int = typer.Option(
-        0, "--patience", help="Early stopping patience in meta-steps (0 = disabled)"
-    ),
-    min_delta: float = typer.Option(
-        1e-4, "--min-delta", help="Minimum EMA improvement for early stopping"
-    ),
-) -> None:
-    """MAML meta-training for Mamba3 selective gates."""
-    config = Mamba3MAMLConfig(
-        inner_lr=inner_lr,
-        outer_lr=outer_lr,
-        inner_steps=inner_steps,
-        meta_batch_size=meta_batch_size,
-        num_epochs=num_epochs,
-        patience=patience,
-        min_delta=min_delta,
-    )
-
-    _train_mamba3_maml(
-        corpus_dir=corpus_dir,
-        pretrained_path=pretrained,
-        output_dir=output_dir,
-        config=config,
-        io_workers=io_workers,
-        parallel_mode=parallel_mode,
-        wandb_project=wandb_project,
-        wandb_run_name=wandb_run_name,
-        log_interval=log_interval,
     )
 
 

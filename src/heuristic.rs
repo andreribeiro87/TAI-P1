@@ -1,5 +1,13 @@
-use crate::model::ModelKind;
-use crate::prng::analyze_glibc_random_bytes;
+use crate::{
+    compress::compress_silent,
+    model::{ModelKind, xgboost::EmpiricalXgbSelector},
+    prng::analyze_glibc_random_bytes,
+    transformation::{
+        Transformation,
+        learned_reorder::{TransformAction, TransformPolicy},
+    },
+};
+use rayon::prelude::*;
 use std::fs::File;
 use std::io::Read;
 
@@ -23,7 +31,7 @@ use std::io::Read;
 //     }
 // }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeuristicMode {
     Fast,
     NormalFast,
@@ -43,10 +51,127 @@ impl HeuristicMode {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct InferredCompressionPlan {
+    pub model: ModelKind,
+    pub transform_actions: Option<Vec<TransformAction>>,
+    pub shortlist: Vec<ModelKind>,
+    pub used_empirical_selector: bool,
+}
+
+pub fn infer_compression_plan(path: &str, mode: HeuristicMode) -> InferredCompressionPlan {
+    if let Some(plan) = infer_with_empirical_selector(path, mode) {
+        return plan;
+    }
+
+    let model = infer_model_by_file_legacy(path, mode);
+    InferredCompressionPlan {
+        model,
+        transform_actions: None,
+        shortlist: vec![model],
+        used_empirical_selector: false,
+    }
+}
+
 pub fn infer_model_by_file(path: &str, mode: HeuristicMode) -> ModelKind {
-    let mut f = File::open(path).unwrap();
-    let mut sample = Vec::with_capacity(4096);
-    f.by_ref().take(4096).read_to_end(&mut sample).unwrap();
+    infer_compression_plan(path, mode).model
+}
+
+fn infer_with_empirical_selector(
+    path: &str,
+    mode: HeuristicMode,
+) -> Option<InferredCompressionPlan> {
+    let selector = EmpiricalXgbSelector::maybe_load()?;
+    let sample_budget = sample_budget_for_mode(&selector, mode);
+    let sample = read_file_prefix(path, sample_budget).ok()?;
+    if sample.is_empty() {
+        return None;
+    }
+
+    let recommendation = selector.recommend_for_data(&sample).ok()?;
+    let shortlist_len = shortlist_len_for_mode(&selector, mode);
+    let shortlist = recommendation
+        .ranked_models
+        .iter()
+        .take(shortlist_len)
+        .map(|candidate| candidate.model_kind)
+        .collect::<Vec<_>>();
+
+    let ranked_candidates = recommendation
+        .ranked_models
+        .iter()
+        .take(shortlist_len)
+        .map(|candidate| (candidate.model_kind, candidate.predicted_cost))
+        .collect::<Vec<_>>();
+
+    let model = match mode {
+        HeuristicMode::Fast | HeuristicMode::NormalFast => shortlist.first().copied()?,
+        HeuristicMode::NormalAccurate | HeuristicMode::Accurate => evaluate_shortlist(
+            &sample,
+            &recommendation.transform_actions,
+            &ranked_candidates,
+        )
+        .unwrap_or_else(|| shortlist.first().copied().unwrap()),
+    };
+
+    Some(InferredCompressionPlan {
+        model,
+        transform_actions: Some(recommendation.transform_actions),
+        shortlist,
+        used_empirical_selector: true,
+    })
+}
+
+fn sample_budget_for_mode(selector: &EmpiricalXgbSelector, mode: HeuristicMode) -> usize {
+    let base = selector.block_size().max(4096);
+    match mode {
+        HeuristicMode::Fast => (base / 4).clamp(4096, 16 * 1024),
+        HeuristicMode::NormalFast => base,
+        HeuristicMode::NormalAccurate => base.max(32 * 1024),
+        HeuristicMode::Accurate => base.saturating_mul(2).max(64 * 1024),
+    }
+}
+
+fn shortlist_len_for_mode(selector: &EmpiricalXgbSelector, mode: HeuristicMode) -> usize {
+    match mode {
+        HeuristicMode::Fast => 1,
+        HeuristicMode::NormalFast => 1,
+        HeuristicMode::NormalAccurate => selector.top_k().max(2).min(selector.candidate_count()),
+        HeuristicMode::Accurate => selector.top_k().max(5).min(selector.candidate_count()),
+    }
+}
+
+fn read_file_prefix(path: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+    let mut f = File::open(path)?;
+    let mut sample = Vec::with_capacity(max_bytes.min(64 * 1024));
+    f.by_ref().take(max_bytes as u64).read_to_end(&mut sample)?;
+    Ok(sample)
+}
+
+fn evaluate_shortlist(
+    sample: &[u8],
+    transform_actions: &[TransformAction],
+    ranked_candidates: &[(ModelKind, f32)],
+) -> Option<ModelKind> {
+    let chain = TransformPolicy::new(transform_actions.to_vec()).to_transformations();
+    let transform_refs: Vec<&dyn Transformation> = chain.iter().map(|item| item.as_ref()).collect();
+
+    ranked_candidates
+        .par_iter()
+        .filter_map(|&(model_kind, predicted_cost)| {
+            let compressed = compress_silent(sample, model_kind, &transform_refs).ok()?;
+            Some((model_kind, compressed.len(), predicted_cost))
+        })
+        .min_by(|left, right| {
+            left.1
+                .cmp(&right.1)
+                .then_with(|| left.2.total_cmp(&right.2))
+        })
+        .map(|(model_kind, _, _)| model_kind)
+}
+
+fn infer_model_by_file_legacy(path: &str, mode: HeuristicMode) -> ModelKind {
+    let sample = read_file_prefix(path, 4096).unwrap();
 
     if analyze_glibc_random_bytes(&sample).is_confident_glibc_like() {
         return ModelKind::GlibcRandByte;

@@ -26,7 +26,6 @@ from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from ml.models import RWKVMedium, RWKVTiny
-from ml.train_mamba3 import ByteSequenceDataset, cosine_decay_with_warmup
 
 try:
     import wandb
@@ -150,11 +149,8 @@ def train_rwkv_pretrain(
     print("LOADING DATASET")
     print(f"{'=' * 70}")
 
-    dataset = ByteSequenceDataset(
-        corpus_dir=corpus_dir,
-        seq_len=config.seq_len,
-        shuffle=True,
-    )
+    dataset = None  # TODO
+    raise NotImplementedError("Dataset loading not implemented yet")
 
     num_samples = len(dataset)
     print(f"Samples per epoch: {num_samples:,}")

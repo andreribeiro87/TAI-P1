@@ -2,9 +2,10 @@
 
 use crate::transformation::{Transformation, TransformationKind};
 
-const BPP_CANDIDATES: [usize; 4] = [1, 2, 3, 4];
-const WIDTH_CANDIDATES: [usize; 20] = [
+const BPP_CANDIDATES: [usize; 6] = [1, 2, 3, 4, 6, 8];
+const WIDTH_CANDIDATES: [usize; 35] = [
     8, 12, 16, 24, 32, 40, 48, 64, 80, 96, 128, 160, 192, 256, 320, 384, 512, 640, 768, 1024,
+    1152, 1280, 1366, 1440, 1536, 1600, 1920, 2048, 2560, 3072, 3840, 4096, 5120, 7680, 8192,
 ];
 const MIN_ROWS: usize = 2;
 
@@ -312,6 +313,35 @@ mod tests {
         };
         let transformed = RowPredictorTransformation::transform_with_config(&data, config);
         let recovered = RowPredictorTransformation::inverse_with_config(&transformed, config);
+        assert_eq!(recovered, data);
+    }
+
+    #[test]
+    fn roundtrip_predictor_rgb16() {
+        let width = 8usize;
+        let height = 8usize;
+        let mut data = Vec::with_capacity(width * height * 6);
+        for y in 0..height as u16 {
+            for x in 0..width as u16 {
+                data.extend_from_slice(&(x.wrapping_mul(257)).to_le_bytes());
+                data.extend_from_slice(&(x.wrapping_add(y).wrapping_mul(129)).to_le_bytes());
+                data.extend_from_slice(&(y.wrapping_mul(513)).to_le_bytes());
+            }
+        }
+
+        let config = PredictorConfig {
+            predictor: PredictorKind::Paeth,
+            bytes_per_pixel: 6,
+            width_pixels: width as u16,
+        };
+        let transformed = RowPredictorTransformation::transform_with_config(&data, config);
+        let recovered = RowPredictorTransformation::inverse_with_config(&transformed, config);
+        assert_eq!(recovered, data);
+
+        let predictor = RowPredictorTransformation {};
+        let (transformed, meta) = predictor.transform(&data);
+        let transformed = transformed.expect("predictor should activate for 16-bit RGB rows");
+        let recovered = predictor.inverse(transformed, &meta);
         assert_eq!(recovered, data);
     }
 }

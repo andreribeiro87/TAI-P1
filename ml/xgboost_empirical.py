@@ -2,7 +2,9 @@
 
 This module trains XGBoost regressors on chunk-level features extracted from
 real data and labels derived from actual Rust-side compression outcomes via
-the `tai_p1_py` bindings.
+the `tai_p1_py` bindings. By default, each chunk is first routed through the
+learned reorder policy backed by `weights/bin`, and the selector is trained on
+the transformed bytes that the compression models will actually see.
 """
 
 from __future__ import annotations
@@ -64,9 +66,80 @@ EMPIRICAL_MODEL_SPECS: list[tuple[str, str]] = [
     ("lz78", "Lz78"),
     ("cmix", "CMix"),
     ("fxcmix", "FxCmix"),
-    ("lstm2", "Lstm2"),
+    # ("lstm2", "Lstm2"),
     ("glibc_rand_byte", "GlibcRandByte"),
 ]
+
+_EMPIRICAL_TRANSFORM_MODES = frozenset({"learned-reorder", "raw"})
+
+
+def _normalize_transform_mode(mode: str) -> str:
+    normalized = mode.strip().lower().replace("_", "-")
+    if normalized in ("learned-reorder", "reorder", "auto", "selected-chain"):
+        return "learned-reorder"
+    if normalized in ("raw", "identity", "none", "no-transform"):
+        return "raw"
+    raise ValueError(
+        f"Unsupported transform mode: {mode}. Expected one of: {sorted(_EMPIRICAL_TRANSFORM_MODES)}"
+    )
+
+
+def _normalize_xgb_device(device: str) -> str:
+    normalized = device.strip().lower()
+    if normalized in ("", "auto"):
+        return "auto"
+    if normalized in ("cpu",):
+        return "cpu"
+    if normalized in ("cuda", "gpu"):
+        return "cuda"
+    raise ValueError("XGBoost device must be one of: auto, cpu, cuda")
+
+
+def _resolve_xgb_training_backend(device: str) -> dict[str, object]:
+    normalized = _normalize_xgb_device(device)
+    if normalized == "cpu":
+        return {"tree_method": "hist"}
+
+    probe_x = np.asarray(
+        [[0.0, 0.0], [0.2, 0.1], [0.4, 0.2], [0.6, 0.3], [0.8, 0.4], [1.0, 0.5]],
+        dtype=np.float32,
+    )
+    probe_y = np.asarray([0.0, 0.1, 0.2, 0.3, 0.4, 0.5], dtype=np.float32)
+    candidate_params: list[dict[str, object]] = [
+        {"tree_method": "hist", "device": "cuda"},
+        {"tree_method": "gpu_hist"},
+        {"tree_method": "hist"},
+    ]
+    if normalized == "auto":
+        probe_candidates = candidate_params
+    else:
+        probe_candidates = candidate_params[:-1] + [{"tree_method": "hist"}]
+
+    last_error: Exception | None = None
+    for params in probe_candidates:
+        try:
+            model = XGBRegressor(
+                n_estimators=4,
+                max_depth=2,
+                learning_rate=0.3,
+                objective="reg:squarederror",
+                n_jobs=1,
+                random_state=0,
+                verbosity=0,
+                **params,
+            )
+            model.fit(probe_x, probe_y)
+            if normalized == "auto" and params == {"tree_method": "hist"}:
+                print("  XGBoost GPU backend unavailable; falling back to CPU hist.")
+            elif normalized == "cuda" and params == {"tree_method": "hist"}:
+                print(
+                    "  Requested CUDA training, but GPU XGBoost is unavailable; falling back to CPU hist."
+                )
+            return params
+        except Exception as exc:  # pragma: no cover - depends on local XGBoost build/runtime
+            last_error = exc
+
+    raise RuntimeError(f"Unable to initialize an XGBoost training backend: {last_error}")
 
 
 def _gil_enabled() -> bool:
@@ -101,7 +174,7 @@ def _read_file(path: Path) -> bytes | None:
 
 def _load_corpus_files(
     corpus_dir: Path,
-    max_files: int,
+    max_files: int | None,
     max_docs: int | None,
     io_workers: int | None,
     parallel_mode: str,
@@ -111,7 +184,7 @@ def _load_corpus_files(
     for path in corpus_dir.rglob("*"):
         if corpus_file_is_candidate(path, SKIP_TRAINING_ARTIFACT_SUFFIXES):
             file_paths.append(path)
-            if len(file_paths) >= file_limit:
+            if file_limit is not None and len(file_paths) >= file_limit:
                 break
 
     if not file_paths:
@@ -177,11 +250,13 @@ def _cache_path(
     corpus_dir: Path,
     cache_dir: Path,
     block_size: int,
-    max_files: int,
+    max_files: int | None,
     max_docs: int | None,
     max_chunks: int | None,
     objective: str,
     candidate_names: list[str],
+    transform_mode: str,
+    reorder_weights_signature: str,
 ) -> Path:
     payload = json.dumps(
         {
@@ -192,11 +267,69 @@ def _cache_path(
             "max_chunks": max_chunks,
             "objective": objective,
             "candidate_names": candidate_names,
+            "transform_mode": transform_mode,
+            "reorder_weights_signature": reorder_weights_signature,
         },
         sort_keys=True,
     ).encode("utf-8")
     digest = hashlib.sha256(payload).hexdigest()[:16]
     return cache_dir / f"xgb_empirical_{digest}.pkl"
+
+
+def _reorder_weights_dir() -> Path:
+    return Path(os.environ.get("REORDER_WEIGHTS_DIR", "weights/bin"))
+
+
+def _reorder_weights_signature(transform_mode: str) -> str:
+    if transform_mode == "raw":
+        return "raw"
+
+    weights_dir = _reorder_weights_dir()
+    if not weights_dir.exists():
+        return f"missing:{weights_dir}"
+
+    relevant = sorted(weights_dir.glob("*reorder*.bin"))
+    if not relevant:
+        return f"empty:{weights_dir}"
+
+    payload = json.dumps(
+        [
+            {
+                "name": path.name,
+                "size": path.stat().st_size,
+                "mtime_ns": path.stat().st_mtime_ns,
+            }
+            for path in relevant
+        ],
+        sort_keys=True,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()[:16]
+
+
+def _transform_chain_name(transform_kinds: list[object]) -> str:
+    if not transform_kinds:
+        return "identity"
+    return "->".join(getattr(kind, "name", str(kind)) for kind in transform_kinds)
+
+
+def _select_chunk_payload(
+    local_tai_p1_py: object,
+    chunk: bytes,
+    transform_mode: str,
+) -> tuple[bytes, list[object] | None, str]:
+    if transform_mode == "raw":
+        return chunk, None, "identity"
+
+    if not hasattr(local_tai_p1_py, "select_transform_chain"):
+        raise RuntimeError(
+            "tai_p1_py.select_transform_chain is required for learned-reorder XGBoost training. "
+            "Rebuild the bindings with maturin develop."
+        )
+
+    selected = local_tai_p1_py.select_transform_chain(chunk)
+    transformed_chunk = bytes(selected.data)
+    transform_kinds = list(selected.transform_kinds)
+    return transformed_chunk, transform_kinds or None, _transform_chain_name(transform_kinds)
 
 
 def _normalize_minmax(values: NDArray[np.float32]) -> NDArray[np.float32]:
@@ -246,24 +379,29 @@ def _score_results(results: list[object], objective: str) -> NDArray[np.float32]
 
 
 def _evaluate_chunk(
-    args: tuple[bytes, list[str], str],
-) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+    args: tuple[bytes, list[str], str, str],
+) -> tuple[NDArray[np.float32], NDArray[np.float32], str]:
     if not RUST_BINDINGS_AVAILABLE:
         raise RuntimeError("tai_p1_py is required for empirical XGBoost training")
 
-    chunk, candidate_attr_names, objective = args
+    chunk, candidate_attr_names, objective, transform_mode = args
     local_tai_p1_py = __import__("tai_p1_py")
     kinds = [getattr(local_tai_p1_py.PyModelKind, name) for name in candidate_attr_names]
-    features = np.asarray(local_tai_p1_py.compute_mlp_features(chunk), dtype=np.float32)
-    results = local_tai_p1_py.evaluate_models(chunk, kinds, None, True)
+    transformed_chunk, transform_kinds, transform_name = _select_chunk_payload(
+        local_tai_p1_py,
+        chunk,
+        transform_mode,
+    )
+    features = np.asarray(local_tai_p1_py.compute_mlp_features(transformed_chunk), dtype=np.float32)
+    results = local_tai_p1_py.evaluate_models(chunk, kinds, transform_kinds, True)
     costs = _score_results(results, objective)
-    return features, costs
+    return features, costs, transform_name
 
 
 def _prepare_empirical_training_data(
     corpus_dir: Path,
     block_size: int,
-    max_files: int,
+    max_files: int | None,
     max_docs: int | None,
     max_chunks: int | None,
     objective: str,
@@ -272,7 +410,9 @@ def _prepare_empirical_training_data(
     io_workers: int | None,
     parallel_mode: str,
     cache_dir: Path,
-) -> tuple[NDArray[np.float32], NDArray[np.float32], dict[str, int]]:
+    transform_mode: str,
+) -> tuple[NDArray[np.float32], NDArray[np.float32], dict[str, int], dict[str, int]]:
+    reorder_signature = _reorder_weights_signature(transform_mode)
     cache_path = _cache_path(
         corpus_dir,
         cache_dir,
@@ -282,11 +422,18 @@ def _prepare_empirical_training_data(
         max_chunks,
         objective,
         candidate_names,
+        transform_mode,
+        reorder_signature,
     )
     if cache_path.exists():
         with cache_path.open("rb") as handle:
             cached = pickle.load(handle)
-        return cached["features"], cached["costs"], cached["winner_histogram"]
+        return (
+            cached["features"],
+            cached["costs"],
+            cached["winner_histogram"],
+            cached.get("transform_histogram", {}),
+        )
 
     documents = _load_corpus_files(
         corpus_dir=corpus_dir,
@@ -299,13 +446,19 @@ def _prepare_empirical_training_data(
     if not chunks:
         raise ValueError("No chunks available for empirical XGBoost training")
 
+    print(
+        "  Loaded "
+        f"{len(documents):,} documents into {len(chunks):,} chunk(s) "
+        f"with block size {block_size:,} bytes"
+    )
+
     if io_workers is None:
         io_workers = _default_parallel_workers(len(chunks))
 
     worker_count = max(1, min(io_workers, len(chunks)))
     backend = _effective_parallel_mode(parallel_mode)
     chunksize = max(1, len(chunks) // (worker_count * 4))
-    tasks = [(chunk, candidate_attr_names, objective) for chunk in chunks]
+    tasks = [(chunk, candidate_attr_names, objective, transform_mode) for chunk in chunks]
 
     if worker_count <= 1:
         rows = [
@@ -339,6 +492,9 @@ def _prepare_empirical_training_data(
         candidate_names[index]: int(np.sum(winners == index))
         for index in range(len(candidate_names))
     }
+    transform_histogram: dict[str, int] = {}
+    for _, _, transform_name in rows:
+        transform_histogram[transform_name] = transform_histogram.get(transform_name, 0) + 1
 
     cache_dir.mkdir(parents=True, exist_ok=True)
     with cache_path.open("wb") as handle:
@@ -347,12 +503,13 @@ def _prepare_empirical_training_data(
                 "features": features,
                 "costs": costs,
                 "winner_histogram": winner_histogram,
+                "transform_histogram": transform_histogram,
             },
             handle,
             protocol=pickle.HIGHEST_PROTOCOL,
         )
 
-    return features, costs, winner_histogram
+    return features, costs, winner_histogram, transform_histogram
 
 
 def _split_train_validation(
@@ -412,13 +569,15 @@ def train_empirical_xgboost_selector(
     n_estimators: int = 200,
     max_depth: int = 6,
     learning_rate: float = 0.1,
-    max_files: int = 100,
-    block_size: int = 65_536,
+    max_files: int | None = None,
+    block_size: int = 32_768,
     max_docs: int | None = None,
     max_chunks: int | None = None,
     objective: str = "balanced",
     validation_ratio: float = 0.2,
     top_k: int = 3,
+    transform_mode: str = "learned-reorder",
+    device: str = "auto",
     io_workers: int | None = None,
     parallel_mode: str = "auto",
     cache_dir: Path = Path("./cache"),
@@ -437,6 +596,8 @@ def train_empirical_xgboost_selector(
 
     candidate_names = [name for name, _ in EMPIRICAL_MODEL_SPECS]
     candidate_attr_names = [attr for _, attr in EMPIRICAL_MODEL_SPECS]
+    transform_mode = _normalize_transform_mode(transform_mode)
+    xgb_backend = _resolve_xgb_training_backend(device)
     model_base_name = _build_model_base_name(
         n_estimators=n_estimators,
         max_depth=max_depth,
@@ -462,6 +623,9 @@ def train_empirical_xgboost_selector(
                 "objective": objective,
                 "validation_ratio": validation_ratio,
                 "top_k": top_k,
+                "transform_mode": transform_mode,
+                "xgb_device_request": _normalize_xgb_device(device),
+                "xgb_training_backend": xgb_backend,
                 "candidate_names": candidate_names,
             },
         )
@@ -469,7 +633,9 @@ def train_empirical_xgboost_selector(
         print("Warning: wandb requested but not installed. Skipping W&B logging.")
 
     print(f"Preparing empirical XGBoost data from {corpus_dir}...")
-    features, costs, winner_histogram = _prepare_empirical_training_data(
+    print(f"  Transform mode: {transform_mode}")
+    print(f"  XGBoost backend: {xgb_backend}")
+    features, costs, winner_histogram, transform_histogram = _prepare_empirical_training_data(
         corpus_dir=corpus_dir,
         block_size=block_size,
         max_files=max_files,
@@ -481,6 +647,7 @@ def train_empirical_xgboost_selector(
         io_workers=io_workers,
         parallel_mode=parallel_mode,
         cache_dir=cache_dir,
+        transform_mode=transform_mode,
     )
 
     x_train, y_train, x_val, y_val = _split_train_validation(features, costs, validation_ratio)
@@ -496,10 +663,10 @@ def train_empirical_xgboost_selector(
             max_depth=max_depth,
             learning_rate=learning_rate,
             objective="reg:squarederror",
-            tree_method="hist",
             n_jobs=-1,
             random_state=42,
             verbosity=0,
+            **xgb_backend,
         )
         model.fit(x_train, y_train[:, index])
 
@@ -548,6 +715,11 @@ def train_empirical_xgboost_selector(
         "objective": objective,
         "validation_ratio": validation_ratio,
         "top_k": top_k,
+        "transform_mode": transform_mode,
+        "transform_weights_signature": _reorder_weights_signature(transform_mode),
+        "transform_histogram": transform_histogram,
+        "xgb_device_request": _normalize_xgb_device(device),
+        "xgb_training_backend": xgb_backend,
         "num_samples": int(len(features)),
         "winner_histogram": winner_histogram,
         "validation_metrics": validation_metrics,
@@ -560,6 +732,7 @@ def train_empirical_xgboost_selector(
         wandb.log(
             {
                 "num_samples": len(features),
+                "num_transform_chains": len(transform_histogram),
                 **validation_metrics,
             }
         )

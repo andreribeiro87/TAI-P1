@@ -3,7 +3,7 @@
 This module provides persistent caching of:
 1. Raw data chunks extracted from corpus files
 2. Feature vectors extracted from chunks
-3. Empirical labels computed by testing transform combinations
+3. Domain-specific transform-chain class labels
 
 The cache is indexed by a hash of corpus configuration and chunk parameters,
 ensuring cache invalidation when inputs change.
@@ -28,7 +28,7 @@ class ChunkCacheEntry(TypedDict):
 
     chunk_data: bytes
     feature_vec: NDArray[np.float32]
-    label_vec: NDArray[np.float32]
+    label_id: np.int64
     group_id: int
     source_file: str
     chunk_index: int
@@ -47,7 +47,7 @@ class CacheMetadata(TypedDict):
     domain: str
 
 
-CACHE_VERSION = 5
+CACHE_VERSION = 7
 
 
 def compute_corpus_hash(
@@ -107,7 +107,7 @@ class ChunkCache:
     This cache stores:
     - Raw chunk data (bytes)
     - Precomputed feature vectors (32-dim)
-    - Precomputed empirical labels (multi-hot transform actions)
+    - Precomputed transform-chain class labels
 
     The cache is saved to disk after the first epoch and reused for
     subsequent epochs, dramatically speeding up training.
@@ -124,7 +124,7 @@ class ChunkCache:
 
         self._chunks: list[bytes] = []
         self._features: NDArray[np.float32] | None = None
-        self._labels: NDArray[np.float32] | None = None
+        self._labels: NDArray[np.int64] | None = None
         self._groups: NDArray[np.int32] | None = None
         self._group_names: list[str] = []
         self._metadata: CacheMetadata | None = None
@@ -237,7 +237,7 @@ class ChunkCache:
         skip_suffixes: frozenset[str],
         chunks: list[bytes],
         features: NDArray[np.float32],
-        labels: NDArray[np.float32],
+        labels: NDArray[np.int64],
         groups: NDArray[np.int32] | None = None,
         group_names: list[str] | None = None,
         domain: str = "text",
@@ -269,7 +269,7 @@ class ChunkCache:
 
     def get_data(
         self,
-    ) -> tuple[list[bytes], NDArray[np.float32], NDArray[np.float32], NDArray[np.int32] | None]:
+    ) -> tuple[list[bytes], NDArray[np.float32], NDArray[np.int64], NDArray[np.int32] | None]:
         """Get cached data as (chunks, features, labels, groups)."""
         if self._features is None or self._labels is None:
             raise RuntimeError("Cache not loaded or initialized")
@@ -304,10 +304,11 @@ class ChunkCache:
 def build_cached_dataset(
     chunks: list[bytes],
     use_empirical: bool,
+    domain: str,
     num_workers: int,
     parallel_mode: str,
     desc: str = "Building dataset",
-) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
+) -> tuple[NDArray[np.float32], NDArray[np.int64]]:
     """Build dataset with progress bar and optional caching.
 
     This is a thin wrapper around _parallel_map_policy_rows that adds progress.
@@ -315,6 +316,8 @@ def build_cached_dataset(
     from ml.train_learned_reorder import _parallel_map_policy_rows
 
     # Process with progress bar
-    feats, labs = _parallel_map_policy_rows(chunks, use_empirical, num_workers, parallel_mode)
+    feats, labs = _parallel_map_policy_rows(
+        chunks, use_empirical, domain, num_workers, parallel_mode
+    )
 
     return feats, labs

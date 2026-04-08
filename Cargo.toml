@@ -26,6 +26,19 @@ plotters = { version = "0.3.7", features = [
 ] }
 rayon = "1.11.0"
 indicatif = "0.17.11"
+image = { version = "0.25.10", default-features = false, features = [
+    "bmp",
+    "ff",
+    "gif",
+    "ico",
+    "jpeg",
+    "png",
+    "pnm",
+    "qoi",
+    "tga",
+    "tiff",
+    "webp",
+] }
 rand = "0.8"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
