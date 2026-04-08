@@ -72,6 +72,10 @@ TRANSFORM_ACTIONS = {
 
 ACTION_NAMES: dict[int, str] = {v: k for k, v in TRANSFORM_ACTIONS.items()}
 
+RANDOM_CHAIN_RECIPES: list[tuple[int, ...]] = [
+    (),  # identity — always used for near-random / high-entropy data
+]
+
 TEXT_CHAIN_RECIPES: list[tuple[int, ...]] = [
     (),
     (0, 1),
@@ -132,13 +136,16 @@ IMAGE_CHAIN_RECIPES: list[tuple[int, ...]] = [
 DOMAIN_CHAIN_RECIPES = {
     "text": TEXT_CHAIN_RECIPES,
     "image": IMAGE_CHAIN_RECIPES,
+    "random": RANDOM_CHAIN_RECIPES,
 }
 
 
 def _normalize_domain(domain: str) -> str:
     normalized = domain.strip().lower()
     if normalized not in DOMAIN_CHAIN_RECIPES:
-        raise ValueError(f"Unsupported domain: {domain}")
+        raise ValueError(
+            f"Unsupported domain: {domain}. Choose one of: {', '.join(sorted(DOMAIN_CHAIN_RECIPES))}"
+        )
     return normalized
 
 
@@ -205,6 +212,8 @@ def rust_reorder_prefixes(domain: str) -> tuple[str, ...]:
     normalized = _normalize_domain(domain)
     if normalized == "image":
         return ("media_reorder", "image_reorder")
+    if normalized == "random":
+        return ("random_reorder",)
     return ("text_bin_reorder", "text_reorder")
 
 

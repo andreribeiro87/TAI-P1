@@ -145,7 +145,7 @@ def train_reorder(
     domain: str = typer.Option(
         "text",
         "--domain",
-        help="Training domain: 'text' for text/binary, 'image' for decoded image-native transforms",
+        help="Training domain: 'text' for text/binary, 'image' for decoded image-native transforms, 'random' for near-random/high-entropy data (always identity transform)",
     ),
     weight_cap: float = typer.Option(
         3.0,

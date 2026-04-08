@@ -27,6 +27,7 @@
 
 use std::{path::Path, sync::OnceLock};
 
+use crate::prng::analyze_glibc_random_bytes;
 use crate::transformation::{
     Transformation, bpe::BpeTransformation, bwt::BwtM03Transformation,
     byte_plane::BytePlaneTransform, color::ColorTransform, delta::DeltaTransformation,
@@ -448,6 +449,39 @@ fn select_actions_from_mlp(
         .map(|(index, _)| index)
         .unwrap_or(0);
     recipes[best_index].to_vec()
+}
+
+/// Returns `true` when `data` is very likely near-random or encrypted:
+///
+/// - Detected as a glibc-style PRNG stream via the lagged recurrence check, or
+/// - Byte entropy exceeds `7.9` bits/byte with a nearly flat histogram.
+///
+/// In both cases no transform can reduce entropy, so the identity chain is
+/// always optimal.
+fn is_likely_random_or_encrypted(data: &[u8]) -> bool {
+    if data.len() < 64 {
+        return false;
+    }
+
+    if analyze_glibc_random_bytes(data).is_confident_glibc_like() {
+        return true;
+    }
+
+    let mut hist = [0u32; 256];
+    for &b in data {
+        hist[b as usize] += 1;
+    }
+    let n = data.len() as f64;
+    let entropy: f64 = hist
+        .iter()
+        .filter(|&&c| c > 0)
+        .map(|&c| {
+            let p = c as f64 / n;
+            -p * p.log2()
+        })
+        .sum();
+
+    entropy > 7.9
 }
 
 fn looks_like_riff_form(data: &[u8], form_type: &[u8]) -> bool {
@@ -1121,6 +1155,12 @@ impl TransformPolicy {
     /// Falls back to heuristic if MLP weights are not loaded.
     pub fn select_from_data(data: &[u8], features: &BlockFeatures) -> Self {
         if looks_like_precompressed_media_container(data) {
+            return Self {
+                actions: Vec::new(),
+            };
+        }
+
+        if is_likely_random_or_encrypted(data) {
             return Self {
                 actions: Vec::new(),
             };
