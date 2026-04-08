@@ -270,7 +270,7 @@ fn resolve_requested_plan(
     requested: Option<ModelKind>,
     input: &PathBuf,
 ) -> InferredCompressionPlan {
-    let selected = requested.unwrap_or(ModelKind::HeuristicNormalFast);
+    let selected = requested.unwrap_or(ModelKind::HeuristicAccurate);
 
     match selected {
         ModelKind::HeuristicFast => {

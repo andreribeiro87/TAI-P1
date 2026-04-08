@@ -7,6 +7,7 @@ use crate::{
         learned_reorder::{TransformAction, TransformPolicy},
     },
 };
+use rayon::prelude::*;
 use std::fs::File;
 use std::io::Read;
 
@@ -155,21 +156,18 @@ fn evaluate_shortlist(
     let chain = TransformPolicy::new(transform_actions.to_vec()).to_transformations();
     let transform_refs: Vec<&dyn Transformation> = chain.iter().map(|item| item.as_ref()).collect();
 
-    let mut best: Option<(ModelKind, usize, f32)> = None;
-    for &(model_kind, predicted_cost) in ranked_candidates {
-        let Ok(compressed) = compress_silent(sample, model_kind, &transform_refs) else {
-            continue;
-        };
-        let compressed_size = compressed.len();
-        match best {
-            Some((_, best_size, best_cost))
-                if compressed_size > best_size
-                    || (compressed_size == best_size && predicted_cost >= best_cost) => {}
-            _ => best = Some((model_kind, compressed_size, predicted_cost)),
-        }
-    }
-
-    best.map(|(model_kind, _, _)| model_kind)
+    ranked_candidates
+        .par_iter()
+        .filter_map(|&(model_kind, predicted_cost)| {
+            let compressed = compress_silent(sample, model_kind, &transform_refs).ok()?;
+            Some((model_kind, compressed.len(), predicted_cost))
+        })
+        .min_by(|left, right| {
+            left.1
+                .cmp(&right.1)
+                .then_with(|| left.2.total_cmp(&right.2))
+        })
+        .map(|(model_kind, _, _)| model_kind)
 }
 
 fn infer_model_by_file_legacy(path: &str, mode: HeuristicMode) -> ModelKind {
