@@ -100,7 +100,7 @@ fn load_f32_bin(path: &str) -> Vec<f32> {
 }
 
 fn reorder_weights_dir() -> String {
-    std::env::var("REORDER_WEIGHTS_DIR").unwrap_or_else(|_| "ml/weights/bin".to_string())
+    std::env::var("REORDER_WEIGHTS_DIR").unwrap_or_else(|_| "ml/weights/reorder/bin".to_string())
 }
 
 fn try_load_mlp_from_stem(
@@ -933,6 +933,13 @@ const CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Mtf,
     TransformAction::Rle,
 ];
+const CHAIN_BPE_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Bpe,
+    TransformAction::DeltaXor,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
 const CHAIN_REPAIR_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Repair,
     TransformAction::DeltaXor,
@@ -1005,30 +1012,24 @@ const CHAIN_COLOR_ROW_DELTA_FIRST_BP_BWT_MTF_RLE: &[TransformAction] = &[
 
 fn text_chain_recipes() -> &'static [&'static [TransformAction]] {
     &[
-        CHAIN_IDENTITY,                           // 0: identity
-        CHAIN_BWT_MTF,                            // 1: bwt → mtf
-        CHAIN_BWT_MTF_RLE,                        // 2: bwt → mtf → rle
-        CHAIN_DELTA_FIRST,                        // 3: delta 1st
-        CHAIN_DELTA_FIRST_BWT_MTF,                // 4: delta 1st → bwt → mtf
-        CHAIN_DELTA_FIRST_BWT_MTF_RLE,            // 5: delta 1st → bwt → mtf → rle
-        CHAIN_DELTA_XOR,                          // 6: delta XOR
-        CHAIN_DELTA_XOR_BWT_MTF,                  // 7: delta XOR → bwt → mtf
-        CHAIN_DELTA_XOR_BWT_MTF_RLE,              // 8: delta XOR → bwt → mtf → rle
-        CHAIN_DELTA_SECOND,                       // 9: delta 2nd
-        CHAIN_DELTA_SECOND_BWT_MTF,               // 10: delta 2nd → bwt → mtf
-        CHAIN_DELTA_SECOND_BWT_MTF_RLE,           // 11: delta 2nd → bwt → mtf → rle
-        CHAIN_REPAIR,                             // 12: repair
-        CHAIN_REPAIR_BWT_MTF,                     // 13: repair → bwt → mtf
-        CHAIN_REPAIR_BWT_MTF_RLE,                 // 14: repair → bwt → mtf → rle
-        CHAIN_BPE,                                // 15: bpe
-        CHAIN_BPE_BWT_MTF,                        // 16: bpe → bwt → mtf
-        CHAIN_BPE_BWT_MTF_RLE,                    // 17: bpe → bwt → mtf → rle
-        CHAIN_REPAIR_DELTA_FIRST_BWT_MTF_RLE,     // 18: repair → delta → bwt chain (5)
-        CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE,        // 19: bpe → delta → bwt chain (5)
-        CHAIN_REPAIR_DELTA_XOR_BWT_MTF_RLE,       // 20: repair → delta XOR → bwt chain (5)
-        CHAIN_BPE_REPAIR_BWT_MTF_RLE,             // 21: bpe → repair → bwt chain (5)
-        CHAIN_BPE_REPAIR_DELTA_FIRST_BWT_MTF_RLE, // 22: bpe → repair → delta → bwt (6)
-        CHAIN_BPE_REPAIR_DELTA_XOR_BWT_MTF_RLE,   // 23: bpe → repair → delta XOR → bwt (6)
+        CHAIN_IDENTITY,                    // 0: identity
+        CHAIN_BWT_MTF,                     // 1: bwt → mtf
+        CHAIN_BWT_MTF_RLE,                 // 2: bwt → mtf → rle
+        CHAIN_DELTA_FIRST,                 // 3: delta 1st
+        CHAIN_DELTA_FIRST_BWT_MTF,         // 4: delta 1st → bwt → mtf
+        CHAIN_DELTA_FIRST_BWT_MTF_RLE,     // 5: delta 1st → bwt → mtf → rle
+        CHAIN_DELTA_XOR,                   // 6: delta XOR
+        CHAIN_DELTA_XOR_BWT_MTF,           // 7: delta XOR → bwt → mtf
+        CHAIN_DELTA_XOR_BWT_MTF_RLE,       // 8: delta XOR → bwt → mtf → rle
+        CHAIN_DELTA_SECOND,                // 9: delta 2nd
+        CHAIN_DELTA_SECOND_BWT_MTF,        // 10: delta 2nd → bwt → mtf
+        CHAIN_DELTA_SECOND_BWT_MTF_RLE,    // 11: delta 2nd → bwt → mtf → rle
+        CHAIN_BPE,                         // 12: bpe
+        CHAIN_BPE_BWT_MTF,                 // 13: bpe → bwt → mtf
+        CHAIN_BPE_BWT_MTF_RLE,             // 14: bpe → bwt → mtf → rle
+        CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE, // 15: bpe → delta → bwt → mtf → rle
+        CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE, // 17: bpe → delta → bwt → mtf → rle (maps same as 15)
+        CHAIN_BPE_DELTA_XOR_BWT_MTF_RLE,   // 18: bpe → delta XOR → bwt → mtf → rle
     ]
 }
 
