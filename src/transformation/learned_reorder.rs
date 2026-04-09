@@ -41,6 +41,9 @@ pub const REORDER_INPUT_DIM: usize = 34;
 
 struct ReorderMlpWeights {
     hidden_dim: usize,
+    /// Actual input dimension the weights were trained with.
+    /// May differ from `REORDER_INPUT_DIM`; runtime features are zero-padded to match.
+    input_dim: usize,
     input_w: Vec<f32>,
     input_b: Vec<f32>,
     gate_w: Vec<f32>,
@@ -126,8 +129,16 @@ fn try_load_mlp_from_stem(
 
 fn init_reorder_mlp() -> Option<ReorderMlpWeights> {
     let num_chains = reorder_chain_recipes().len();
-    try_load_mlp_from_stem("reorder_layer", None, num_chains)
-        .or_else(|| try_load_mlp_from_stem("learned_reorder_layer", None, num_chains))
+    let dir = reorder_weights_dir();
+    let result = try_load_mlp_from_stem("reorder_layer", None, num_chains)
+        .or_else(|| try_load_mlp_from_stem("learned_reorder_layer", None, num_chains));
+    match &result {
+        Some(_) => eprintln!("[reorder] generic reorder MLP loaded from '{dir}'"),
+        None => eprintln!(
+            "[reorder] generic reorder MLP not found in '{dir}' (looked for reorder_layer / learned_reorder_layer weights)"
+        ),
+    }
+    result
 }
 
 fn load_mlp_weights(base: &str, num_chains: usize) -> Option<ReorderMlpWeights> {
@@ -141,8 +152,35 @@ fn load_mlp_weights(base: &str, num_chains: usize) -> Option<ReorderMlpWeights> 
     let output_b = load_f32_bin(&format!("{base}4_bias.bin"));
 
     let hidden_dim = input_b.len();
+    if hidden_dim == 0 {
+        return None;
+    }
+
+    // Derive the actual input dimension from the weight matrix shape rather than
+    // hardcoding REORDER_INPUT_DIM. This allows loading weights trained with a
+    // different (e.g. 34) feature dimension; the runtime feature vector is then
+    // zero-padded to match during inference.
+    let input_dim = if input_w.len() % hidden_dim == 0 {
+        input_w.len() / hidden_dim
+    } else {
+        return None;
+    };
+
+    if input_dim < REORDER_INPUT_DIM {
+        eprintln!(
+            "[reorder] WARNING: weight input_dim={input_dim} < REORDER_INPUT_DIM={REORDER_INPUT_DIM} — cannot load"
+        );
+        return None;
+    }
+    if input_dim != REORDER_INPUT_DIM {
+        eprintln!(
+            "[reorder] WARNING: weight input_dim={input_dim} != REORDER_INPUT_DIM={REORDER_INPUT_DIM} — will zero-pad runtime features"
+        );
+    }
+
     let weights = ReorderMlpWeights {
         hidden_dim,
+        input_dim,
         input_w,
         input_b,
         gate_w,
@@ -154,12 +192,11 @@ fn load_mlp_weights(base: &str, num_chains: usize) -> Option<ReorderMlpWeights> 
         logit_mask: Vec::new(),
     };
 
-    if weights.input_w.len() != weights.hidden_dim * REORDER_INPUT_DIM
-        || weights.gate_w.len() != weights.hidden_dim * REORDER_INPUT_DIM
-        || weights.gate_b.len() != weights.hidden_dim
-        || weights.hidden_w.len() != weights.hidden_dim * weights.hidden_dim
-        || weights.hidden_b.len() != weights.hidden_dim
-        || weights.output_w.len() != num_chains * weights.hidden_dim
+    if weights.gate_w.len() != hidden_dim * input_dim
+        || weights.gate_b.len() != hidden_dim
+        || weights.hidden_w.len() != hidden_dim * hidden_dim
+        || weights.hidden_b.len() != hidden_dim
+        || weights.output_w.len() != num_chains * hidden_dim
         || weights.output_b.len() != num_chains
     {
         return None;
@@ -183,7 +220,8 @@ fn get_reorder_mlp() -> &'static Option<ReorderMlpWeights> {
 
 fn get_text_bin_mlp() -> &'static Option<ReorderMlpWeights> {
     TEXT_BIN_MLP.get_or_init(|| {
-        init_named_domain_mlp(
+        let dir = reorder_weights_dir();
+        let result = init_named_domain_mlp(
             &[
                 (
                     "text_bin_reorder_layer",
@@ -192,19 +230,30 @@ fn get_text_bin_mlp() -> &'static Option<ReorderMlpWeights> {
                 ("text_reorder_layer", Some("text_reorder_present_classes")),
             ],
             text_chain_recipes().len(),
-        )
+        );
+        match &result {
+            Some(_) => eprintln!("[reorder] text/bin MLP loaded from '{dir}'"),
+            None => eprintln!("[reorder] text/bin MLP not found in '{dir}' (looked for text_bin_reorder_layer / text_reorder_layer weights)"),
+        }
+        result
     })
 }
 
 fn get_media_mlp() -> &'static Option<ReorderMlpWeights> {
     MEDIA_MLP.get_or_init(|| {
-        init_named_domain_mlp(
+        let dir = reorder_weights_dir();
+        let result = init_named_domain_mlp(
             &[
                 ("media_reorder_layer", Some("media_reorder_present_classes")),
                 ("image_reorder_layer", Some("image_reorder_present_classes")),
             ],
             media_chain_recipes().len(),
-        )
+        );
+        match &result {
+            Some(_) => eprintln!("[reorder] media MLP loaded from '{dir}'"),
+            None => eprintln!("[reorder] media MLP not found in '{dir}' (looked for media_reorder_layer / image_reorder_layer weights)"),
+        }
+        result
     })
 }
 
@@ -459,13 +508,15 @@ fn mlp_predict(features: &[f32; REORDER_INPUT_DIM], mlp: &ReorderMlpWeights) -> 
     for row_idx in 0..mlp.hidden_dim {
         let mut input_acc = mlp.input_b[row_idx];
         let mut gate_acc = mlp.gate_b[row_idx];
-        let input_row =
-            &mlp.input_w[row_idx * REORDER_INPUT_DIM..(row_idx + 1) * REORDER_INPUT_DIM];
-        let gate_row = &mlp.gate_w[row_idx * REORDER_INPUT_DIM..(row_idx + 1) * REORDER_INPUT_DIM];
+        let input_row = &mlp.input_w[row_idx * mlp.input_dim..(row_idx + 1) * mlp.input_dim];
+        let gate_row = &mlp.gate_w[row_idx * mlp.input_dim..(row_idx + 1) * mlp.input_dim];
         for col_idx in 0..REORDER_INPUT_DIM {
             input_acc += input_row[col_idx] * features[col_idx];
             gate_acc += gate_row[col_idx] * features[col_idx];
         }
+        // Weights at indices REORDER_INPUT_DIM..input_dim correspond to the
+        // extra training features that don't exist at runtime — they are
+        // effectively multiplied by 0.0 (zero-padded), so we skip them.
         hidden[row_idx] = silu(input_acc);
         gated[row_idx] = hidden[row_idx] * sigmoid(gate_acc);
     }
@@ -1217,44 +1268,57 @@ impl TransformPolicy {
     /// Falls back to heuristic if MLP weights are not loaded.
     pub fn select_from_data(data: &[u8], features: &BlockFeatures) -> Self {
         if looks_like_precompressed_media_container(data) {
+            eprintln!("[reorder] precompressed media container detected — using Identity");
             return Self {
                 actions: Vec::new(),
             };
         }
 
         if is_likely_random_or_encrypted(data) {
+            eprintln!(
+                "[reorder] near-random / encrypted data detected (entropy>{:.2}) — using Identity",
+                features.entropy
+            );
             return Self {
                 actions: Vec::new(),
             };
         }
 
         let mlp_feats = compute_mlp_features(data);
+        let domain = detect_reorder_domain(data);
+        eprintln!(
+            "[reorder] domain={:?}, block_type={:?}, entropy={:.3}, text_ratio={:.3}",
+            domain, features.block_type, features.entropy, features.text_ratio
+        );
 
-        match detect_reorder_domain(data) {
+        match domain {
             ReorderDomain::Media => {
                 if let Some(mlp) = get_media_mlp() {
-                    return Self {
-                        actions: select_actions_from_mlp(&mlp_feats, mlp, media_chain_recipes()),
-                    };
+                    let actions = select_actions_from_mlp(&mlp_feats, mlp, media_chain_recipes());
+                    eprintln!("[reorder] media MLP selected: {:?}", actions);
+                    return Self { actions };
                 }
+                eprintln!("[reorder] media MLP weights not found — will try fallback");
             }
             ReorderDomain::TextBinary => {
                 if let Some(mlp) = get_text_bin_mlp() {
-                    return Self {
-                        actions: select_actions_from_mlp(&mlp_feats, mlp, text_chain_recipes()),
-                    };
+                    let actions = select_actions_from_mlp(&mlp_feats, mlp, text_chain_recipes());
+                    eprintln!("[reorder] text/bin MLP selected: {:?}", actions);
+                    return Self { actions };
                 }
+                eprintln!("[reorder] text/bin MLP weights not found — will try fallback");
             }
         }
 
         if let Some(mlp) = get_reorder_mlp() {
             let mlp_feats = compute_mlp_features(data);
-            return Self {
-                actions: select_actions_from_mlp(&mlp_feats, mlp, reorder_chain_recipes()),
-            };
-        } else {
-            Self::select_heuristic_from_data(data, features)
+            let actions = select_actions_from_mlp(&mlp_feats, mlp, reorder_chain_recipes());
+            eprintln!("[reorder] generic reorder MLP selected: {:?}", actions);
+            return Self { actions };
         }
+
+        eprintln!("[reorder] no MLP weights available — using heuristic fallback");
+        Self::select_heuristic_from_data(data, features)
     }
 
     /// Select transforms using heuristic rules (no trained model).

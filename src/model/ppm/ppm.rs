@@ -54,17 +54,10 @@ use std::collections::HashMap;
 pub const MAX_ORDER: usize = 3;
 
 use super::{build_alphabet, scale_blend_to_cumul, LaplaceEntry};
-use super::{ALPHABET_SIZE, NUM_SLOTS};
+use super::ALPHABET_SIZE;
 
-/// Denominator cap shared with all other models in this crate.
-///
-/// The `arithmetic-coding` crate's 32-bit range coder keeps its working range
-/// above `2^16` after renormalisation; `2^14 = 16 384` leaves comfortable
-/// headroom for even the largest (257-slot) alphabet while fitting in a `u32`.
 pub const MAX_DENOM: u32 = 1 << 14;
 
-/// Maximum entries kept in the order-3 context map before new contexts are
-/// silently dropped (both encoder and decoder skip them identically).
 const MAX_CONTEXTS_ORDER3: usize = 500_000;
 
 // ── PPM-lite model ────────────────────────────────────────────────────────────
@@ -123,8 +116,8 @@ impl PpmModel {
     /// `active[i] == true` means byte value `i` is part of the alphabet.  Both
     /// the encoder and the decoder must be constructed with the same mask so
     /// their internal states remain identical.
-    pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
-        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(active);
+    pub fn new_with_alphabet(alphabet: &[u8]) -> Self {
+        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(alphabet);
 
         let entries1: Box<[LaplaceEntry]> = (0..ALPHABET_SIZE)
             .map(|_| LaplaceEntry::new(num_slots))
@@ -149,13 +142,9 @@ impl PpmModel {
         model
     }
 
-    /// Creates a model covering all 256 byte values plus EOF (`num_slots = 257`).
-    ///
-    /// Intended for unit tests.  For compression or decompression use
-    /// [`new_with_active`](Self::new_with_active) to avoid wasting probability
-    /// mass on byte values absent from the input.
     pub fn new() -> Self {
-        Self::new_with_active(&[true; ALPHABET_SIZE])
+        let alphabet: Vec<u8> = (0..=255).collect();
+        Self::new_with_alphabet(&alphabet)
     }
 
     /// Rebuilds `self.cumul` by blending the matching context entries.
@@ -165,7 +154,7 @@ impl PpmModel {
     fn rebuild_cumul(&mut self) {
         let ns = self.num_slots;
 
-        let mut blend_arr = [0u64; NUM_SLOTS];
+        let mut blend_arr = [0u64; ALPHABET_SIZE];
         let blend = &mut blend_arr[..ns];
 
         for (b, &c) in blend.iter_mut().zip(self.entry0.counts.iter()) {
@@ -208,10 +197,8 @@ impl PpmModel {
 
     /// Updates all matching context tables then advances the incremental keys.
     fn update_tables_and_advance(&mut self, symbol: Option<&u8>) {
-        let slot = match symbol {
-            None => self.num_slots - 1,
-            Some(&b) => self.byte_to_slot[b as usize] as usize,
-        };
+        let b = *symbol.expect("EOF not supported");
+        let slot = self.byte_to_slot[b as usize] as usize;
 
         self.entry0.update(slot);
 
@@ -241,12 +228,10 @@ impl PpmModel {
             }
         }
 
-        if let Some(&b) = symbol {
-            self.ctx3 = (self.ctx3 << 8) | b as u32;
-            self.ctx2 = (self.ctx2 << 8) | b as u16;
-            self.ctx1 = b;
-            self.seen = (self.seen + 1).min(MAX_ORDER);
-        }
+        self.ctx3 = (self.ctx3 << 8) | b as u32;
+        self.ctx2 = (self.ctx2 << 8) | b as u16;
+        self.ctx1 = b;
+        self.seen = (self.seen + 1).min(MAX_ORDER);
     }
 }
 

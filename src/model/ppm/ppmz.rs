@@ -68,28 +68,21 @@ use std::collections::HashMap;
 
 use super::{build_alphabet, scale_blend_to_cumul, ContextEntry, LaplaceEntry};
 
-/// Maximum context order used by [`PpmzModel`].
 pub const MAX_ORDER: usize = 3;
 
-/// Denominator cap shared with all models in this crate.
 pub const MAX_DENOM: u32 = 1 << 14;
 
-/// Maximum entries in the order-3 context map before new entries are dropped.
 const MAX_CONTEXTS_ORDER3: usize = 500_000;
 
-/// Number of unique-count rows in each SEE table.
 const SEE_U: usize = 8;
 
-/// Number of ratio columns in each SEE table.
 const SEE_R: usize = 8;
 
-/// Fixed-point fractional bits used for weight blending (24-bit precision).
 const FP_BITS: u32 = 24;
 
-/// 1.0 in fixed-point representation.
 const FP_ONE: u64 = 1u64 << FP_BITS;
 
-use super::{ALPHABET_SIZE, NUM_SLOTS};
+use super::ALPHABET_SIZE;
 
 // ── SEE (Secondary Escape Estimation) ───────────────────────────────────────
 
@@ -182,8 +175,8 @@ pub struct PpmzModel {
 impl PpmzModel {
     /// Creates a model covering only the bytes flagged `true` in `active`,
     /// plus the EOF sentinel.
-    pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
-        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(active);
+    pub fn new_with_alphabet(alphabet: &[u8]) -> Self {
+        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(alphabet);
 
         let entries1: Box<[ContextEntry]> = (0..ALPHABET_SIZE)
             .map(|_| ContextEntry::new_empty(num_slots))
@@ -213,12 +206,9 @@ impl PpmzModel {
         model
     }
 
-    /// Creates a model covering all `NUM_SLOTS` byte values plus EOF (`num_slots = NUM_SLOTS + 1`).
-    ///
-    /// Intended for unit tests.  For real compression use
-    /// [`new_with_active`](Self::new_with_active).
     pub fn new() -> Self {
-        Self::new_with_active(&[true; ALPHABET_SIZE])
+        let alphabet: Vec<u8> = (0..=255).collect();
+        Self::new_with_alphabet(&alphabet)
     }
 
     /// Recomputes the cumulative distribution using the PPMZ cascade.
@@ -229,10 +219,10 @@ impl PpmzModel {
     fn rebuild_cumul(&mut self) {
         let ns = self.num_slots;
 
-        let mut blend_arr = [0u64; NUM_SLOTS];
+        let mut blend_arr = [0u64; ALPHABET_SIZE];
         let blend = &mut blend_arr[..ns];
 
-        let mut excl_arr = [false; NUM_SLOTS];
+        let mut excl_arr = [false; ALPHABET_SIZE];
         let excl = &mut excl_arr[..ns];
 
         let mut weight: u64 = FP_ONE;
@@ -331,10 +321,8 @@ impl PpmzModel {
     /// Updates SEE tables and context tables for `symbol`, then advances
     /// the incremental context keys.
     fn update_tables_and_advance(&mut self, symbol: Option<&u8>) {
-        let slot = match symbol {
-            None => self.num_slots - 1,
-            Some(&b) => self.byte_to_slot[b as usize] as usize,
-        };
+        let b = *symbol.expect("EOF not supported");
+        let slot = self.byte_to_slot[b as usize] as usize;
 
         // Update SEE tables first (based on pre-update context state) then
         // update context tables so both steps observe the same counts.
@@ -410,12 +398,10 @@ impl PpmzModel {
         }
 
         // Advance incremental context keys.
-        if let Some(&b) = symbol {
-            self.ctx3 = (self.ctx3 << 8) | b as u32;
-            self.ctx2 = (self.ctx2 << 8) | b as u16;
-            self.ctx1 = b;
-            self.seen = (self.seen + 1).min(MAX_ORDER);
-        }
+        self.ctx3 = (self.ctx3 << 8) | b as u32;
+        self.ctx2 = (self.ctx2 << 8) | b as u16;
+        self.ctx1 = b;
+        self.seen = (self.seen + 1).min(MAX_ORDER);
     }
 }
 

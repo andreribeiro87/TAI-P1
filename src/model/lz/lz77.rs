@@ -75,7 +75,6 @@ use std::collections::HashMap;
 
 use super::{
     apply_method_d, build_alphabet, scale_blend_to_cumul, ALPHABET_SIZE, FP_ONE, MAX_DENOM,
-    NUM_SLOTS,
 };
 
 // ── Window / hash parameters ─────────────────────────────────────────────────
@@ -251,10 +250,9 @@ pub struct Lz77Model {
 }
 
 impl Lz77Model {
-    /// Constructs a model covering only the bytes flagged `true` in `active`
-    /// plus the EOF sentinel.
-    pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
-        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(active);
+    /// Constructs a model covering only the bytes listed in `alphabet`.
+    pub fn new_with_alphabet(alphabet: &[u8]) -> Self {
+        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(alphabet);
 
         let entries1_counts = vec![0u16; ALPHABET_SIZE * num_slots].into_boxed_slice();
         let entries1_unique = vec![0u16; ALPHABET_SIZE].into_boxed_slice();
@@ -285,12 +283,13 @@ impl Lz77Model {
         model
     }
 
-    /// Constructs a model covering all 256 byte values plus EOF.
+    /// Constructs a model covering all 256 byte values.
     ///
     /// Intended for unit tests.  For compression / decompression use
-    /// [`new_with_active`](Self::new_with_active).
+    /// [`new_with_alphabet`](Self::new_with_alphabet).
     pub fn new() -> Self {
-        Self::new_with_active(&[true; ALPHABET_SIZE])
+        let alphabet: Vec<u8> = (0u8..=255).collect();
+        Self::new_with_alphabet(&alphabet)
     }
 
     // ── Hash helpers ─────────────────────────────────────────────────────────
@@ -397,10 +396,10 @@ impl Lz77Model {
     fn rebuild_cumul(&mut self) {
         let ns = self.num_slots;
 
-        let mut blend_arr = [0u64; NUM_SLOTS];
+        let mut blend_arr = [0u64; ALPHABET_SIZE];
         let blend = &mut blend_arr[..ns];
 
-        let mut excl_arr = [false; NUM_SLOTS];
+        let mut excl_arr = [false; ALPHABET_SIZE];
         let excl = &mut excl_arr[..ns];
 
         let mut weight: u64 = FP_ONE;
@@ -456,10 +455,8 @@ impl Lz77Model {
 
     /// Updates frequency tables, advances the window, and refreshes the hash chain.
     fn update_tables_and_advance(&mut self, symbol: Option<&u8>) {
-        let slot = match symbol {
-            None => self.num_slots - 1,
-            Some(&b) => self.byte_to_slot[b as usize] as usize,
-        };
+        let b = *symbol.expect("EOF not supported");
+        let slot = self.byte_to_slot[b as usize] as usize;
 
         // Update frequency tables.
         self.entry0.update(slot);
@@ -482,7 +479,7 @@ impl Lz77Model {
         }
 
         // Advance the window and update hash chains.
-        if let Some(&b) = symbol {
+        {
             let wpos = self.window_pos;
 
             // 3-byte hash: the context ending here is (buf[wpos-2], buf[wpos-1], b).

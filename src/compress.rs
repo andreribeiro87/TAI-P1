@@ -12,7 +12,7 @@ use rayon::prelude::*;
 
 use crate::header::{Header, MAGIC_PARALLEL};
 
-use crate::model::{DynModel, ModelKind};
+use crate::model::{DynModel, ModelKind, alphabet_from_data};
 use crate::transformation::{
     Transformation, TransformationKind, apply_forward_chain, inverse_by_kind,
 };
@@ -106,15 +106,17 @@ fn compress_impl(
     let sp2 = make_spinner("model", show_progress);
     sp2.set_message(format!("initializing {model_kind:?}..."));
     sp2.enable_steady_tick(std::time::Duration::from_millis(80));
-    let (model, opt_freq) = DynModel::for_compress(model_kind, encode_data);
+    let alphabet = alphabet_from_data(encode_data);
+    let (model, model_metadata) = DynModel::for_compress(model_kind, encode_data, &alphabet);
     finish_info(&sp2, show_progress, "ready");
 
-    let header = match opt_freq {
-        Some(freq) => {
-            Header::new_with_freq(model_kind, original_size, freq, transformation_records)
-        }
-        None => Header::new_adaptive(model_kind, original_size, transformation_records),
-    };
+    let header = Header::new(
+        model_kind,
+        original_size,
+        transformation_records,
+        alphabet,
+        model_metadata,
+    );
 
     let pb = make_progress(encode_data.len() as u64, "encoding", show_progress);
     let mut bitwriter = BitWriter::endian(Vec::new(), BigEndian);
@@ -122,15 +124,12 @@ fn compress_impl(
     let update_every = (encode_data.len() / 200).max(1);
     for (i, &byte) in encode_data.iter().enumerate() {
         encoder
-            .encode(Some(&byte))
+            .encode(Some(&byte), i as u32)
             .expect("in-memory arithmetic encode should never fail");
         if i % update_every == 0 {
             pb.set_position(i as u64 + 1);
         }
     }
-    encoder
-        .encode(None)
-        .expect("in-memory arithmetic encode should never fail");
     pb.set_position(encode_data.len() as u64);
     pb.finish_with_message("done");
     encoder

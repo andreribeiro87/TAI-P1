@@ -83,7 +83,7 @@ const ETA: f64 = 0.03;
 /// internal state stays identical.
 use super::{
     blend_f64_to_cumul, build_alphabet, normalize_log_weights, softmax_into, SubEntry,
-    ALPHABET_SIZE, MAX_DENOM, MAX_O3, MAX_O4, NUM_SLOTS,
+    ALPHABET_SIZE, MAX_DENOM, MAX_O3, MAX_O4,
 };
 
 pub struct CMixModel {
@@ -140,12 +140,11 @@ pub struct CMixModel {
 }
 
 impl CMixModel {
-    /// Creates a model covering only the byte values flagged in `active`, plus
-    /// the EOF sentinel.
+    /// Creates a model covering only the byte values listed in `alphabet`.
     ///
-    /// Both encoder and decoder must be constructed with the identical mask.
-    pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
-        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(active);
+    /// Both encoder and decoder must be constructed with the identical alphabet.
+    pub fn new_with_alphabet(alphabet: &[u8]) -> Self {
+        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(alphabet);
 
         let e1: Box<[SubEntry]> = (0..ALPHABET_SIZE)
             .map(|_| SubEntry::new_laplace(num_slots))
@@ -175,11 +174,12 @@ impl CMixModel {
         model
     }
 
-    /// Creates a model covering all 256 byte values plus EOF (`num_slots = 257`).
+    /// Creates a model covering all 256 byte values.
     ///
     /// Intended for unit tests.
     pub fn new() -> Self {
-        Self::new_with_active(&[true; ALPHABET_SIZE])
+        let alphabet: Vec<u8> = (0u8..=255).collect();
+        Self::new_with_alphabet(&alphabet)
     }
 
     // ── Mixer helper ─────────────────────────────────────────────────────────
@@ -232,7 +232,7 @@ impl CMixModel {
         let ns = self.num_slots;
 
         // Stack accumulators to avoid per-symbol heap allocation.
-        let mut blend_arr = [0f64; NUM_SLOTS];
+        let mut blend_arr = [0f64; ALPHABET_SIZE];
         let blend = &mut blend_arr[..ns];
 
         let alpha = self.mixing_weights();
@@ -349,51 +349,45 @@ impl Model for CMixModel {
     type Symbol = u8;
     type ValueError = std::convert::Infallible;
 
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let slot = match symbol {
-            Some(&b) => {
+    fn probability(&mut self, symbol: Option<&u8>, _index: u32) -> Result<Range<u32>, Self::ValueError> {
+        let slot = symbol
+            .map(|&b| {
                 let s = self.byte_to_slot[b as usize];
                 if s == u16::MAX {
-                    return Ok(0..0); // inactive byte — zero probability
+                    panic!("inactive byte in CMixModel::probability");
                 }
                 s as usize
-            }
-            None => self.num_slots - 1, // EOF sentinel
-        };
+            })
+            .expect("EOF not supported");
         Ok(self.cumul[slot]..self.cumul[slot + 1])
     }
 
-    fn symbol(&self, value: u32) -> Option<u8> {
+    fn symbol(&mut self, value: u32, _index: u32) -> Option<u8> {
         let ns = self.num_slots;
         let slot = self.cumul[..=ns]
             .partition_point(|&c| c <= value)
             .saturating_sub(1);
-        if slot == ns - 1 {
-            None // EOF sentinel
-        } else {
-            Some(self.slot_to_byte[slot])
-        }
+        Some(self.slot_to_byte[slot])
     }
 
-    fn max_denominator(&self) -> u32 {
+    fn max_denominator(&mut self) -> u32 {
         MAX_DENOM
     }
 
-    fn denominator(&self) -> u32 {
+    fn denominator(&mut self) -> u32 {
         self.cumul[self.num_slots]
     }
 
-    fn update(&mut self, symbol: Option<&u8>) {
-        let slot = match symbol {
-            Some(&b) => {
+    fn update(&mut self, symbol: Option<&u8>, _index: u32) {
+        let slot = symbol
+            .map(|&b| {
                 let s = self.byte_to_slot[b as usize];
                 if s == u16::MAX {
-                    return;
+                    panic!("inactive byte in CMixModel::update");
                 }
                 s as usize
-            }
-            None => self.num_slots - 1,
-        };
+            })
+            .expect("EOF not supported");
 
         self.update_mixer(slot);
         self.update_sub_models(slot);
@@ -403,5 +397,15 @@ impl Model for CMixModel {
         }
 
         self.rebuild_cumul();
+    }
+
+    fn alphabet(&mut self) -> Vec<u8> {
+        self.slot_to_byte.clone()
+    }
+
+    fn add_symbol_to_alphabet(&mut self, _symbol: u8, _index: u32) {}
+
+    fn alphabet_additions(&mut self) -> std::collections::HashMap<u32, u8> {
+        std::collections::HashMap::new()
     }
 }

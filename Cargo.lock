@@ -70,7 +70,7 @@ dependencies = [
 [[package]]
 name = "arithmetic-coding"
 version = "0.6.0"
-source = "git+https://github.com/andreribeiro87/arithmetic-coding.git?rev=7ccc64e#7ccc64e6f9b6692709312f1835612257edae5bcc"
+source = "git+https://github.com/andreribeiro87/arithmetic-coding.git#c9520b71b33632d03857d6e36b6f2c4ea0352984"
 dependencies = [
  "arithmetic-coding-core",
  "bitstream-io",
@@ -80,7 +80,7 @@ dependencies = [
 [[package]]
 name = "arithmetic-coding-core"
 version = "0.4.3"
-source = "git+https://github.com/andreribeiro87/arithmetic-coding.git?rev=7ccc64e#7ccc64e6f9b6692709312f1835612257edae5bcc"
+source = "git+https://github.com/andreribeiro87/arithmetic-coding.git#c9520b71b33632d03857d6e36b6f2c4ea0352984"
 dependencies = [
  "thiserror",
 ]
