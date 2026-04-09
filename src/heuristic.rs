@@ -60,11 +60,19 @@ pub struct InferredCompressionPlan {
 }
 
 pub fn infer_compression_plan(path: &str, mode: HeuristicMode) -> InferredCompressionPlan {
+    eprintln!("[heuristic] planning compression for '{}' (mode={:?})", path, mode);
     if let Some(plan) = infer_with_empirical_selector(path, mode) {
+        eprintln!(
+            "[heuristic] empirical XGBoost selected model='{}', transform_actions={:?}",
+            plan.model.label(),
+            plan.transform_actions.as_deref().unwrap_or(&[])
+        );
         return plan;
     }
 
+    eprintln!("[heuristic] falling back to legacy file-signature heuristic");
     let model = infer_model_by_file_legacy(path, mode);
+    eprintln!("[heuristic] legacy heuristic selected model='{}'", model.label());
     InferredCompressionPlan {
         model,
         transform_actions: None,
@@ -83,10 +91,13 @@ fn infer_with_empirical_selector(
 ) -> Option<InferredCompressionPlan> {
     let selector = EmpiricalXgbSelector::maybe_load()?;
     let sample_budget = sample_budget_for_mode(&selector, mode);
+    eprintln!("[xgb] sampling {} bytes from '{}'", sample_budget, path);
     let sample = read_file_prefix(path, sample_budget).ok()?;
     if sample.is_empty() {
+        eprintln!("[xgb] sample is empty — skipping empirical selector");
         return None;
     }
+    eprintln!("[xgb] running recommend_for_data on {} bytes", sample.len());
 
     let recommendation = selector.recommend_for_data(&sample).ok()?;
     let shortlist_len = shortlist_len_for_mode(&selector, mode);

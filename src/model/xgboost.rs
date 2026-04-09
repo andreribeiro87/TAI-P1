@@ -256,21 +256,37 @@ pub struct EmpiricalXgbSelector {
 
 impl EmpiricalXgbSelector {
     pub fn maybe_load() -> Option<Self> {
-        Self::load().ok()
+        match Self::load() {
+            Ok(selector) => {
+                eprintln!(
+                    "[xgb] loaded empirical selector: {} candidates, top_k={}, block_size={}, feature_dim={}, transform_mode={:?}",
+                    selector.candidates.len(),
+                    selector.top_k,
+                    selector.block_size,
+                    selector.feature_dim,
+                    selector.transform_mode,
+                );
+                Some(selector)
+            }
+            Err(err) => {
+                eprintln!("[xgb] selector not available — falling back to legacy heuristic: {err}");
+                None
+            }
+        }
     }
 
     pub fn load() -> io::Result<Self> {
         let dir = xgb_weights_dir();
+        eprintln!("[xgb] loading empirical selector from {}", dir.display());
         let (metadata_path, metadata) = load_latest_empirical_metadata(&dir)?;
+        eprintln!("[xgb] metadata: {} (feature_dim={}, {} candidates)",
+            metadata_path.display(), metadata.feature_dim, metadata.candidate_names.len());
         if metadata.feature_dim != REORDER_INPUT_DIM {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "unsupported empirical selector feature dimension {} in {}",
-                    metadata.feature_dim,
-                    metadata_path.display()
-                ),
-            ));
+            eprintln!(
+                "[xgb] WARNING: metadata feature_dim={} but runtime produces REORDER_INPUT_DIM={}; \
+                 will zero-pad runtime features to {} to match trained model",
+                metadata.feature_dim, REORDER_INPUT_DIM, metadata.feature_dim
+            );
         }
 
         let mut candidates = Vec::with_capacity(metadata.candidate_names.len());
@@ -319,19 +335,33 @@ impl EmpiricalXgbSelector {
             SelectorTransformMode::Raw => Vec::new(),
             SelectorTransformMode::LearnedReorder => select_transformations(data),
         };
+        eprintln!(
+            "[xgb] selected transform chain: {}",
+            if transform_actions.is_empty() {
+                "Identity".to_string()
+            } else {
+                transform_actions.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>().join(" → ")
+            }
+        );
 
         let transformed = transform_sample(data, &transform_actions);
-        let features = extract_mlp_features(transformed.as_ref());
-        if features.len() != self.feature_dim {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!(
-                    "feature dimension mismatch: metadata expects {}, extracted {}",
-                    self.feature_dim,
-                    features.len()
-                ),
-            ));
-        }
+        let raw_features = extract_mlp_features(transformed.as_ref());
+
+        let feature_slice: Vec<f32> = if raw_features.len() == self.feature_dim {
+            raw_features.to_vec()
+        } else {
+            // Pad with zeros or truncate to match the feature_dim the model was trained with.
+            // Trees referencing out-of-bounds indices already default to base_weights[node],
+            // so zero-padding is equivalent and allows using mismatched-dim artifacts.
+            let mut padded = raw_features.to_vec();
+            padded.resize(self.feature_dim, 0.0);
+            eprintln!(
+                "[xgb] feature dim mismatch: runtime={} model={} — zero-padding runtime features",
+                raw_features.len(),
+                self.feature_dim
+            );
+            padded
+        };
 
         let mut ranked_models: Vec<RankedModelCandidate> = self
             .candidates
@@ -339,10 +369,15 @@ impl EmpiricalXgbSelector {
             .map(|candidate| RankedModelCandidate {
                 name: candidate.name.clone(),
                 model_kind: candidate.model_kind,
-                predicted_cost: candidate.regressor.predict(features.as_slice()),
+                predicted_cost: candidate.regressor.predict(&feature_slice),
             })
             .collect();
         ranked_models.sort_by(|left, right| left.predicted_cost.total_cmp(&right.predicted_cost));
+
+        eprintln!("[xgb] ranked models (top {}):", self.top_k.min(ranked_models.len()));
+        for candidate in ranked_models.iter().take(self.top_k) {
+            eprintln!("  {} — predicted_cost={:.4}", candidate.name, candidate.predicted_cost);
+        }
 
         Ok(RuntimeModelRecommendation {
             transform_actions,

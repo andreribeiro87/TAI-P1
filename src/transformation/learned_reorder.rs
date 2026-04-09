@@ -126,8 +126,14 @@ fn try_load_mlp_from_stem(
 
 fn init_reorder_mlp() -> Option<ReorderMlpWeights> {
     let num_chains = reorder_chain_recipes().len();
-    try_load_mlp_from_stem("reorder_layer", None, num_chains)
-        .or_else(|| try_load_mlp_from_stem("learned_reorder_layer", None, num_chains))
+    let dir = reorder_weights_dir();
+    let result = try_load_mlp_from_stem("reorder_layer", None, num_chains)
+        .or_else(|| try_load_mlp_from_stem("learned_reorder_layer", None, num_chains));
+    match &result {
+        Some(_) => eprintln!("[reorder] generic reorder MLP loaded from '{dir}'"),
+        None => eprintln!("[reorder] generic reorder MLP not found in '{dir}' (looked for reorder_layer / learned_reorder_layer weights)"),
+    }
+    result
 }
 
 fn load_mlp_weights(base: &str, num_chains: usize) -> Option<ReorderMlpWeights> {
@@ -183,7 +189,8 @@ fn get_reorder_mlp() -> &'static Option<ReorderMlpWeights> {
 
 fn get_text_bin_mlp() -> &'static Option<ReorderMlpWeights> {
     TEXT_BIN_MLP.get_or_init(|| {
-        init_named_domain_mlp(
+        let dir = reorder_weights_dir();
+        let result = init_named_domain_mlp(
             &[
                 (
                     "text_bin_reorder_layer",
@@ -192,19 +199,30 @@ fn get_text_bin_mlp() -> &'static Option<ReorderMlpWeights> {
                 ("text_reorder_layer", Some("text_reorder_present_classes")),
             ],
             text_chain_recipes().len(),
-        )
+        );
+        match &result {
+            Some(_) => eprintln!("[reorder] text/bin MLP loaded from '{dir}'"),
+            None => eprintln!("[reorder] text/bin MLP not found in '{dir}' (looked for text_bin_reorder_layer / text_reorder_layer weights)"),
+        }
+        result
     })
 }
 
 fn get_media_mlp() -> &'static Option<ReorderMlpWeights> {
     MEDIA_MLP.get_or_init(|| {
-        init_named_domain_mlp(
+        let dir = reorder_weights_dir();
+        let result = init_named_domain_mlp(
             &[
                 ("media_reorder_layer", Some("media_reorder_present_classes")),
                 ("image_reorder_layer", Some("image_reorder_present_classes")),
             ],
             media_chain_recipes().len(),
-        )
+        );
+        match &result {
+            Some(_) => eprintln!("[reorder] media MLP loaded from '{dir}'"),
+            None => eprintln!("[reorder] media MLP not found in '{dir}' (looked for media_reorder_layer / image_reorder_layer weights)"),
+        }
+        result
     })
 }
 
@@ -1155,44 +1173,52 @@ impl TransformPolicy {
     /// Falls back to heuristic if MLP weights are not loaded.
     pub fn select_from_data(data: &[u8], features: &BlockFeatures) -> Self {
         if looks_like_precompressed_media_container(data) {
+            eprintln!("[reorder] precompressed media container detected — using Identity");
             return Self {
                 actions: Vec::new(),
             };
         }
 
         if is_likely_random_or_encrypted(data) {
+            eprintln!("[reorder] near-random / encrypted data detected (entropy>{:.2}) — using Identity", features.entropy);
             return Self {
                 actions: Vec::new(),
             };
         }
 
         let mlp_feats = compute_mlp_features(data);
+        let domain = detect_reorder_domain(data);
+        eprintln!("[reorder] domain={:?}, block_type={:?}, entropy={:.3}, text_ratio={:.3}",
+            domain, features.block_type, features.entropy, features.text_ratio);
 
-        match detect_reorder_domain(data) {
+        match domain {
             ReorderDomain::Media => {
                 if let Some(mlp) = get_media_mlp() {
-                    return Self {
-                        actions: select_actions_from_mlp(&mlp_feats, mlp, media_chain_recipes()),
-                    };
+                    let actions = select_actions_from_mlp(&mlp_feats, mlp, media_chain_recipes());
+                    eprintln!("[reorder] media MLP selected: {:?}", actions);
+                    return Self { actions };
                 }
+                eprintln!("[reorder] media MLP weights not found — will try fallback");
             }
             ReorderDomain::TextBinary => {
                 if let Some(mlp) = get_text_bin_mlp() {
-                    return Self {
-                        actions: select_actions_from_mlp(&mlp_feats, mlp, text_chain_recipes()),
-                    };
+                    let actions = select_actions_from_mlp(&mlp_feats, mlp, text_chain_recipes());
+                    eprintln!("[reorder] text/bin MLP selected: {:?}", actions);
+                    return Self { actions };
                 }
+                eprintln!("[reorder] text/bin MLP weights not found — will try fallback");
             }
         }
 
         if let Some(mlp) = get_reorder_mlp() {
             let mlp_feats = compute_mlp_features(data);
-            return Self {
-                actions: select_actions_from_mlp(&mlp_feats, mlp, reorder_chain_recipes()),
-            };
-        } else {
-            Self::select_heuristic_from_data(data, features)
+            let actions = select_actions_from_mlp(&mlp_feats, mlp, reorder_chain_recipes());
+            eprintln!("[reorder] generic reorder MLP selected: {:?}", actions);
+            return Self { actions };
         }
+
+        eprintln!("[reorder] no MLP weights available — using heuristic fallback");
+        Self::select_heuristic_from_data(data, features)
     }
 
     /// Select transforms using heuristic rules (no trained model).
