@@ -28,6 +28,7 @@ from ml.sampler import SKIP_TRAINING_ARTIFACT_SUFFIXES, corpus_file_is_candidate
 from ml.train_learned_reorder import (
     chain_names_for_domain,
     chain_recipes_for_domain,
+    decode_image_native_sample,
     transform_kinds_for_actions,
 )
 from ml.xgboost_empirical import EMPIRICAL_MODEL_SPECS
@@ -107,6 +108,18 @@ PROFILE_FEATURE_COLUMNS: list[str] = [
     "objective_gain_vs_entropy_chain_bits_per_byte",
 ]
 
+IMAGE_NATIVE_MODEL_SPECS: list[tuple[str, str]] = [
+    ("order0_adaptive", "Order0Adaptive"),
+    ("fenwick_order0", "FenwickOrder0"),
+    ("order1", "Order1"),
+    ("fenwick_order1", "FenwickOrder1"),
+    ("order2", "Order2"),
+    ("fenwick_order2", "FenwickOrder2"),
+    ("order3", "Order3"),
+    ("ppm_lite", "PpmLite"),
+    ("ppm_z", "PpmZ"),
+]
+
 
 def _normalize_domain(domain: str) -> str:
     normalized = domain.strip().lower()
@@ -157,18 +170,14 @@ def _enum_name(value: object) -> str:
 
 
 def _candidate_models(local_tai_p1_py: Any, domain: str) -> tuple[list[str], list[Any]]:
+    specs = EMPIRICAL_MODEL_SPECS
     if domain == "random":
-        candidate_names = [name for name, _ in EMPIRICAL_MODEL_SPECS]
-        candidate_kinds = [
-            getattr(local_tai_p1_py.PyModelKind, attr_name)
-            for _, attr_name in EMPIRICAL_MODEL_SPECS
-        ]
-        return candidate_names, candidate_kinds
+        specs = EMPIRICAL_MODEL_SPECS
+    elif domain == "image":
+        specs = IMAGE_NATIVE_MODEL_SPECS
 
-    candidate_names = [name for name, _ in EMPIRICAL_MODEL_SPECS]
-    candidate_kinds = [
-        getattr(local_tai_p1_py.PyModelKind, attr_name) for _, attr_name in EMPIRICAL_MODEL_SPECS
-    ]
+    candidate_names = [name for name, _ in specs]
+    candidate_kinds = [getattr(local_tai_p1_py.PyModelKind, attr_name) for _, attr_name in specs]
     return candidate_names, candidate_kinds
 
 
@@ -225,8 +234,23 @@ def _discover_corpus_files(corpus_dir: Path, max_docs: int | None) -> list[Path]
     return corpus_files
 
 
+def _load_image_native_sample(path: Path) -> bytes | None:
+    try:
+        data = path.read_bytes()
+    except OSError:
+        return None
+
+    try:
+        sample = decode_image_native_sample(data)
+    except Exception:
+        return None
+
+    return sample
+
+
 def _build_chunk_tasks(
     corpus_dir: Path,
+    domain: str,
     block_size: int,
     min_chunk_size: int,
     max_docs: int | None,
@@ -236,14 +260,21 @@ def _build_chunk_tasks(
     chunk_tasks: list[tuple[str, str, str, int, int, bytes]] = []
 
     for path in tqdm(corpus_files, desc="Chunking corpus", unit="file"):
+        relative_path = str(path.relative_to(corpus_dir))
+        file_name = path.name
+        parent_dir = str(path.parent.relative_to(corpus_dir)) if path.parent != corpus_dir else "."
+
+        if domain == "image":
+            sample = _load_image_native_sample(path)
+            if sample is None or len(sample) < min_chunk_size:
+                continue
+            chunk_tasks.append((relative_path, file_name, parent_dir, 0, 0, sample))
+            continue
+
         try:
             data = path.read_bytes()
         except OSError:
             continue
-
-        relative_path = str(path.relative_to(corpus_dir))
-        file_name = path.name
-        parent_dir = str(path.parent.relative_to(corpus_dir)) if path.parent != corpus_dir else "."
 
         for chunk_index, start in enumerate(range(0, len(data), block_size)):
             chunk = data[start : start + block_size]
@@ -1079,6 +1110,7 @@ def build_chunk_label_dataset(
 
     tasks = _build_chunk_tasks(
         corpus_dir=corpus_dir,
+        domain=normalized_domain,
         block_size=block_size,
         min_chunk_size=min_chunk_size,
         max_docs=max_docs,
@@ -1168,6 +1200,9 @@ def build_chunk_label_dataset(
         "output_dir": str(output_dir),
         "domain": normalized_domain,
         "objective": normalized_objective,
+        "sample_representation": (
+            "decoded_image_native_raw" if normalized_domain == "image" else "fixed_file_blocks"
+        ),
         "block_size": int(block_size),
         "min_chunk_size": int(min_chunk_size),
         "max_docs": max_docs,
