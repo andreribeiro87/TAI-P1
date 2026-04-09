@@ -5,6 +5,7 @@ used in the compression system.
 
 Available commands:
 - train-reorder: Train transform policy MLP (--domain text|image)
+- label-chunks: Build chunk-level transform/model supervision dataset
 - train-knn: Build KNN bootstrap memory for Rust runtime
 - train-mondrian: Build Mondrian Forest bootstrap for Rust runtime
 - train-xgb: Train XGBoost meta-selector
@@ -27,6 +28,7 @@ import torch.nn.functional as F
 import typer
 from tqdm import tqdm
 
+from ml.chunk_label_dataset import build_chunk_label_dataset
 from ml.export_weights import export_checkpoint
 from ml.features import extract_features, extract_reorder_feature_vector
 from ml.maml import MAMLConfig, train_maml_for_compression
@@ -52,7 +54,12 @@ app = typer.Typer(help="NEXUS-COMPRESS ML Training Infrastructure")
 
 @app.command()
 def train_reorder(
-    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    corpus_dir: Path | None = typer.Option(
+        None,
+        "--corpus-dir",
+        "-c",
+        help="Directory with corpus files; optional when --chunk-labels-dir is provided",
+    ),
     output_dir: Path = typer.Option(
         Path("./weights"), "--output-dir", "-o", help="Output directory"
     ),
@@ -152,6 +159,11 @@ def train_reorder(
         "--weight-cap",
         help="Max per-class weight multiplier (clips inverse-frequency weights). Default 3.0.",
     ),
+    chunk_labels_dir: Path | None = typer.Option(
+        None,
+        "--chunk-labels-dir",
+        help="Directory produced by label-chunks; when set, trains from chunk_labels supervision",
+    ),
 ) -> None:
     """Train the transform-chain MLP using empirical evaluation."""
     train_reorder_model(
@@ -179,7 +191,89 @@ def train_reorder(
         min_delta=min_delta,
         domain=domain,
         weight_cap=weight_cap,
+        chunk_labels_dir=chunk_labels_dir,
     )
+
+
+@app.command()
+def label_chunks(
+    corpus_dir: Path = typer.Option(
+        Path("./train-data"),
+        "--corpus-dir",
+        "-c",
+        help="Directory with corpus files",
+    ),
+    output_dir: Path = typer.Option(
+        Path("./eda_output/chunk_labels"),
+        "--output-dir",
+        "-o",
+        help="Directory for labeled datasets and analysis outputs",
+    ),
+    domain: str = typer.Option(
+        "text",
+        "--domain",
+        help="Chunk-label domain: text or random",
+    ),
+    block_size: int = typer.Option(
+        65_536,
+        "--block-size",
+        help="Chunk size in bytes",
+    ),
+    min_chunk_size: int = typer.Option(
+        1_024,
+        "--min-chunk-size",
+        help="Minimum chunk size to keep",
+    ),
+    max_docs: int | None = typer.Option(
+        None,
+        "--max-docs",
+        help="Maximum number of files to scan",
+    ),
+    max_chunks: int | None = typer.Option(
+        None,
+        "--max-chunks",
+        help="Maximum number of chunks to evaluate",
+    ),
+    objective: str = typer.Option(
+        "balanced",
+        "--objective",
+        help="Pair scoring objective: balanced, ratio, or speed",
+    ),
+    workers: int | None = typer.Option(
+        None,
+        "--workers",
+        help="Parallel workers for chunk evaluation",
+    ),
+    parallel_mode: str = typer.Option(
+        "auto",
+        "--parallel-mode",
+        help="auto, thread, or process",
+    ),
+) -> None:
+    """Build a chunk-level transform/model labeling dataset and analysis pack."""
+    typer.echo("=" * 70)
+    typer.echo("NEXUS-COMPRESS ML - Chunk Label Dataset")
+    typer.echo("=" * 70)
+
+    try:
+        artifacts = build_chunk_label_dataset(
+            corpus_dir=corpus_dir,
+            output_dir=output_dir,
+            domain=domain,
+            block_size=block_size,
+            min_chunk_size=min_chunk_size,
+            max_docs=max_docs,
+            max_chunks=max_chunks,
+            objective=objective,
+            workers=workers,
+            parallel_mode=parallel_mode,
+        )
+        typer.echo(f"\nGenerated chunk-label dataset in {output_dir.resolve()}")
+        typer.echo(f"Summary report: {artifacts['analysis_summary']}")
+        typer.echo(f"Chunk labels: {artifacts['chunk_labels_csv']}")
+    except Exception as e:
+        typer.echo(f"Error during chunk labeling: {e}", err=True)
+        raise typer.Exit(1)
 
 
 @app.command()
@@ -666,7 +760,12 @@ def inference(
 
 @app.command()
 def train_xgb(
-    corpus_dir: Path = typer.Option(..., "--corpus-dir", "-c", help="Directory with corpus files"),
+    corpus_dir: Path | None = typer.Option(
+        None,
+        "--corpus-dir",
+        "-c",
+        help="Directory with corpus files; optional when --chunk-labels-dir is provided",
+    ),
     output_dir: Path = typer.Option(
         Path("./weights"), "--output-dir", "-o", help="Output directory"
     ),
@@ -733,6 +832,11 @@ def train_xgb(
         "nexus-compress", "--wandb-project", help="W&B project name"
     ),
     wandb_run_name: str | None = typer.Option(None, "--wandb-run-name", help="W&B run name"),
+    chunk_labels_dir: Path | None = typer.Option(
+        None,
+        "--chunk-labels-dir",
+        help="Directory produced by label-chunks; when set, trains from saved chunk/chain/model metrics",
+    ),
 ) -> None:
     """Train XGBoost meta-selector for model confidence weighting."""
     train_xgboost_meta_selector(
@@ -757,6 +861,7 @@ def train_xgb(
         cache_dir=cache_dir,
         wandb_project=wandb_project,
         wandb_run_name=wandb_run_name,
+        chunk_labels_dir=chunk_labels_dir,
     )
 
 

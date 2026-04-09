@@ -1,6 +1,6 @@
 //! Feature vector builder for compression models.
 //!
-//! This module provides a shared feature vector builder used by KNN and XGBoost
+//! This module provides a shared feature vector builder used by XGBoost
 //! models. The 41-dimensional feature vector captures various aspects of the
 //! input stream for model prediction.
 

@@ -29,6 +29,7 @@ from torch.utils.data import DataLoader, Dataset, TensorDataset
 from tqdm import tqdm
 
 from ml.chunk_cache import ChunkCache
+from ml.chunk_label_training_data import load_reorder_chunk_label_dataset
 from ml.features import extract_features, extract_reorder_feature_vector
 from ml.models import LearnedReorderMLP
 from ml.sampler import (
@@ -1008,7 +1009,7 @@ def sample_epoch_indices(
 
 
 def train(
-    corpus_dir: Path,
+    corpus_dir: Path | None,
     output_dir: Path,
     epochs: int = 100,
     batch_size: int = 64,
@@ -1038,6 +1039,7 @@ def train(
     domain: str = "text",
     label_smoothing: float = 0.05,
     weight_cap: float = 3.0,
+    chunk_labels_dir: Path | None = None,
 ) -> None:
     """Train the transform policy MLP with caching and logging.
 
@@ -1072,9 +1074,16 @@ def train(
         domain: Training domain ('text' or 'image').
         label_smoothing: Cross-entropy label smoothing.
         weight_cap: Maximum inverse-frequency class weight multiplier.
+        chunk_labels_dir: Directory produced by `label-chunks`; when set, trains from
+            saved `chunk_labels` supervision instead of rebuilding labels from the corpus.
     """
     domain = _normalize_domain(domain)
-    corpus_dir = _resolve_domain_corpus_dir(corpus_dir, domain)
+    if corpus_dir is not None:
+        corpus_dir = _resolve_domain_corpus_dir(corpus_dir, domain)
+    if corpus_dir is None and chunk_labels_dir is None:
+        raise ValueError("Provide either corpus_dir or chunk_labels_dir")
+    if chunk_labels_dir is not None:
+        chunk_labels_dir = chunk_labels_dir.resolve()
     output_dir = output_dir / "reorder"
     output_dir.mkdir(parents=True, exist_ok=True)
     if domain == "image" and not RUST_BINDINGS_AVAILABLE:
@@ -1120,6 +1129,7 @@ def train(
                 "hidden_dim": hidden_dim,
                 "use_empirical": use_empirical,
                 "corpus_dir": str(corpus_dir),
+                "chunk_labels_dir": str(chunk_labels_dir) if chunk_labels_dir is not None else None,
                 "val_ratio": val_ratio,
                 "label_smoothing": label_smoothing,
                 "weight_cap": weight_cap,
@@ -1133,12 +1143,17 @@ def train(
     use_cache = max_docs is None and max_chunks is None
     if not use_cache:
         print("Subset-limited run detected; skipping shared chunk cache.")
-    cache_exists = use_cache and cache.exists(
-        corpus_dir,
-        4096,
-        use_empirical,
-        SKIP_TRAINING_ARTIFACT_SUFFIXES,
-        domain,
+    cache_exists = (
+        chunk_labels_dir is None
+        and corpus_dir is not None
+        and use_cache
+        and cache.exists(
+            corpus_dir,
+            4096,
+            use_empirical,
+            SKIP_TRAINING_ARTIFACT_SUFFIXES,
+            domain,
+        )
     )
 
     train_features: np.ndarray | None = None
@@ -1147,12 +1162,30 @@ def train(
     val_labels: np.ndarray | None = None
     train_groups: np.ndarray | None = None
     group_names: list[str] = []
+    chunk_label_info: dict[str, object] = {}
 
     epoch_sampler: CorpusEpochSampler | None = None
     image_sampler: BalancedGroupSampler | None = None
     trained_with_epoch_sampler = False
 
-    if use_corpus_epoch_sampler:
+    if chunk_labels_dir is not None:
+        print(f"Loading chunk-label supervision from {chunk_labels_dir}...")
+        all_features, all_labels, chunk_label_info = load_reorder_chunk_label_dataset(
+            chunk_labels_dir,
+            max_chunks=max_chunks,
+            expected_domain=domain,
+        )
+        train_idx, val_idx = split_train_val_indices(len(all_features), val_ratio=val_ratio)
+        train_features = all_features[train_idx]
+        train_labels = all_labels[train_idx]
+        val_features = all_features[val_idx]
+        val_labels = all_labels[val_idx]
+        print(
+            f"  Loaded {len(all_features)} labeled chunks "
+            f"(train={len(train_features)}, val={len(val_features)})"
+        )
+
+    if chunk_labels_dir is None and use_corpus_epoch_sampler:
         try:
             print("Indexing corpus for epoch sampling...")
             if domain == "image":
@@ -1229,7 +1262,7 @@ def train(
             print(f"  Train: {len(train_features)}, Val: {len(val_features)}")
 
     # Build dataset from scratch if not cached
-    if train_features is None:
+    if chunk_labels_dir is None and train_features is None:
         print(f"\n{'=' * 70}")
         print("BUILDING DATASET (this will be cached for future epochs)")
         print(f"{'=' * 70}")
@@ -1586,6 +1619,8 @@ def train(
         "domain": domain,
         "sample_representation": "decoded_image_native_raw"
         if domain == "image"
+        else "chunk_label_dataset_raw_mlp_features"
+        if chunk_labels_dir is not None
         else "file_bytes_chunks",
         "chain_names": chain_names,
         "chain_recipes": chain_recipe_names_for_domain(domain),
@@ -1609,6 +1644,15 @@ def train(
         "epochs": epochs,
         "use_empirical": use_empirical,
         "use_corpus_epoch_sampler": trained_with_epoch_sampler,
+        "training_data_source": "chunk-labels" if chunk_labels_dir is not None else "corpus",
+        "chunk_labels_dir": str(chunk_labels_dir) if chunk_labels_dir is not None else None,
+        "chunk_label_dataset_objective": chunk_label_info.get("metadata", {}).get("objective")
+        if chunk_label_info
+        else None,
+        "chunk_label_dataset_block_size": chunk_label_info.get("metadata", {}).get("block_size")
+        if chunk_label_info
+        else None,
+        "chunk_label_dataset_rows": chunk_label_info.get("num_rows") if chunk_label_info else None,
         "min_per_type": min_per_type,
         "epoch_sample_size": epoch_sample_size,
         "sampler_seed": sampler_seed,

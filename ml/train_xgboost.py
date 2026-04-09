@@ -253,7 +253,7 @@ def load_corpus_files(
 
 
 def train_xgboost_meta_selector(
-    corpus_dir: Path,
+    corpus_dir: Path | None,
     output_dir: Path,
     n_estimators: int = 200,
     max_depth: int = 6,
@@ -274,6 +274,7 @@ def train_xgboost_meta_selector(
     cache_dir: Path = Path("./cache"),
     wandb_project: str | None = None,
     wandb_run_name: str | None = None,
+    chunk_labels_dir: Path | None = None,
 ) -> dict[str, Path]:
     """Train XGBoost meta-selector for model confidence prediction.
 
@@ -305,6 +306,7 @@ def train_xgboost_meta_selector(
         cache_dir=cache_dir,
         wandb_project=wandb_project,
         wandb_run_name=wandb_run_name,
+        chunk_labels_dir=chunk_labels_dir,
     )
 
 

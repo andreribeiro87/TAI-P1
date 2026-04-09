@@ -48,7 +48,6 @@ enum CliModelKind {
     CMix,
     FxCmix,
     GlibcRandByte,
-    Knn,
     HeuristicFast,
     HeuristicNormalFast,
     HeuristicNormalAccurate,
@@ -75,7 +74,6 @@ impl From<CliModelKind> for ModelKind {
             CliModelKind::CMix => ModelKind::CMix,
             CliModelKind::FxCmix => ModelKind::FxCmix,
             CliModelKind::GlibcRandByte => ModelKind::GlibcRandByte,
-            CliModelKind::Knn => ModelKind::Knn,
             CliModelKind::HeuristicFast => ModelKind::HeuristicFast,
             CliModelKind::HeuristicNormalFast => ModelKind::HeuristicNormalFast,
             CliModelKind::HeuristicNormalAccurate => ModelKind::HeuristicNormalAccurate,
@@ -691,7 +689,8 @@ fn main() {
                 "transform pipeline: {}",
                 selected_plan.transform_names.join(" → ")
             );
-            let effective_block_size = resolved_parallel_block_size(selected_plan.model, block_size);
+            let effective_block_size =
+                resolved_parallel_block_size(selected_plan.model, block_size);
             if let (Some(requested), Some(effective)) = (block_size, effective_block_size) {
                 if requested != effective {
                     eprintln!(

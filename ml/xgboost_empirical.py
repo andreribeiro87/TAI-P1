@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 from tqdm import tqdm
 
+from ml.chunk_label_training_data import load_xgboost_chunk_label_dataset
 from ml.sampler import SKIP_TRAINING_ARTIFACT_SUFFIXES, corpus_file_is_candidate
 
 try:
@@ -563,7 +564,7 @@ def _build_model_base_name(
 
 
 def train_empirical_xgboost_selector(
-    corpus_dir: Path,
+    corpus_dir: Path | None,
     output_dir: Path,
     n_estimators: int = 200,
     max_depth: int = 6,
@@ -582,6 +583,7 @@ def train_empirical_xgboost_selector(
     cache_dir: Path = Path("./cache"),
     wandb_project: str | None = None,
     wandb_run_name: str | None = None,
+    chunk_labels_dir: Path | None = None,
 ) -> dict[str, Path]:
     if not RUST_BINDINGS_AVAILABLE:
         raise ImportError(
@@ -626,28 +628,50 @@ def train_empirical_xgboost_selector(
                 "xgb_device_request": _normalize_xgb_device(device),
                 "xgb_training_backend": xgb_backend,
                 "candidate_names": candidate_names,
+                "chunk_labels_dir": str(chunk_labels_dir) if chunk_labels_dir is not None else None,
             },
         )
     elif wandb_project is not None and not WANDB_AVAILABLE:
         print("Warning: wandb requested but not installed. Skipping W&B logging.")
 
-    print(f"Preparing empirical XGBoost data from {corpus_dir}...")
-    print(f"  Transform mode: {transform_mode}")
-    print(f"  XGBoost backend: {xgb_backend}")
-    features, costs, winner_histogram, transform_histogram = _prepare_empirical_training_data(
-        corpus_dir=corpus_dir,
-        block_size=block_size,
-        max_files=max_files,
-        max_docs=max_docs,
-        max_chunks=max_chunks,
-        objective=objective,
-        candidate_names=candidate_names,
-        candidate_attr_names=candidate_attr_names,
-        io_workers=io_workers,
-        parallel_mode=parallel_mode,
-        cache_dir=cache_dir,
-        transform_mode=transform_mode,
-    )
+    dataset_metadata: dict[str, object] = {}
+    if chunk_labels_dir is not None:
+        chunk_labels_dir = chunk_labels_dir.resolve()
+        print(f"Preparing empirical XGBoost data from saved chunk labels in {chunk_labels_dir}...")
+        print(f"  Transform mode: {transform_mode}")
+        print(f"  XGBoost backend: {xgb_backend}")
+        features, costs, winner_histogram, transform_histogram, dataset_metadata = (
+            load_xgboost_chunk_label_dataset(
+                chunk_labels_dir,
+                transform_mode=transform_mode,
+                max_chunks=max_chunks,
+            )
+        )
+        dataset_objective = dataset_metadata.get("metadata", {}).get("objective")
+        if dataset_objective is not None and str(dataset_objective) != objective:
+            raise ValueError(
+                f"Chunk-label dataset objective is {dataset_objective!r}, but train-xgb was called with objective={objective!r}"
+            )
+    else:
+        if corpus_dir is None:
+            raise ValueError("Provide either corpus_dir or chunk_labels_dir")
+        print(f"Preparing empirical XGBoost data from {corpus_dir}...")
+        print(f"  Transform mode: {transform_mode}")
+        print(f"  XGBoost backend: {xgb_backend}")
+        features, costs, winner_histogram, transform_histogram = _prepare_empirical_training_data(
+            corpus_dir=corpus_dir,
+            block_size=block_size,
+            max_files=max_files,
+            max_docs=max_docs,
+            max_chunks=max_chunks,
+            objective=objective,
+            candidate_names=candidate_names,
+            candidate_attr_names=candidate_attr_names,
+            io_workers=io_workers,
+            parallel_mode=parallel_mode,
+            cache_dir=cache_dir,
+            transform_mode=transform_mode,
+        )
 
     x_train, y_train, x_val, y_val = _split_train_validation(features, costs, validation_ratio)
     top_k = max(1, min(top_k, len(candidate_names)))
@@ -719,6 +743,14 @@ def train_empirical_xgboost_selector(
         "transform_histogram": transform_histogram,
         "xgb_device_request": _normalize_xgb_device(device),
         "xgb_training_backend": xgb_backend,
+        "training_data_source": "chunk-labels" if chunk_labels_dir is not None else "corpus",
+        "chunk_labels_dir": str(chunk_labels_dir) if chunk_labels_dir is not None else None,
+        "chunk_label_dataset_objective": dataset_metadata.get("metadata", {}).get("objective")
+        if dataset_metadata
+        else None,
+        "chunk_label_dataset_block_size": dataset_metadata.get("metadata", {}).get("block_size")
+        if dataset_metadata
+        else None,
         "num_samples": int(len(features)),
         "winner_histogram": winner_histogram,
         "validation_metrics": validation_metrics,
