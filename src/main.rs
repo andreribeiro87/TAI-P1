@@ -363,12 +363,6 @@ fn default_transform_pipeline_for_model(
     }
 }
 
-fn resolved_parallel_block_size(model: ModelKind, requested: Option<usize>) -> Option<usize> {
-    let requested = requested?;
-    let minimum = model.min_parallel_block_size()?;
-    Some(requested.max(minimum))
-}
-
 fn actions_to_pipeline(actions: &[TransformAction]) -> (Vec<Box<dyn Transformation>>, Vec<String>) {
     let names: Vec<String> = if actions.is_empty() {
         vec!["Identity".to_string()]
@@ -689,28 +683,9 @@ fn main() {
                 "transform pipeline: {}",
                 selected_plan.transform_names.join(" → ")
             );
-            let effective_block_size =
-                resolved_parallel_block_size(selected_plan.model, block_size);
-            if let (Some(requested), Some(effective)) = (block_size, effective_block_size) {
-                if requested != effective {
-                    eprintln!(
-                        "warning: {} relies on long continuous history; clamping --block-size from {} to {} bytes",
-                        selected_plan.model.label(),
-                        requested,
-                        effective,
-                    );
-                }
-            }
-            if let Some(bs) = effective_block_size {
-                println!("parallel block size: {} bytes", bs);
-            }
-
             let t0 = Instant::now();
-            let compressed = match effective_block_size {
-                Some(bs) => compress_parallel(&data, selected_plan.model, bs, &transform_refs),
-                None => compress(&data, selected_plan.model, &transform_refs),
-            }
-            .unwrap_or_else(|e| {
+            let compressed =
+                compress(&data, selected_plan.model, &transform_refs).unwrap_or_else(|e| {
                 eprintln!("error: compression failed: {e}");
                 std::process::exit(1);
             });
