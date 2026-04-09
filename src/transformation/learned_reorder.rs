@@ -37,7 +37,7 @@ use crate::transformation::{
 
 // ── Trained MLP weights ──────────────────────────────────────────────────────
 
-pub const REORDER_INPUT_DIM: usize = 32;
+pub const REORDER_INPUT_DIM: usize = 34;
 
 struct ReorderMlpWeights {
     hidden_dim: usize,
@@ -374,6 +374,68 @@ fn compute_mlp_features(data: &[u8]) -> [f32; REORDER_INPUT_DIM] {
         i = j;
     }
     feat[31] = num_runs as f32 / n;
+
+    // 32: H1 (bigram conditional entropy) / 8.0
+    // H1 = H(bigram_joint) - H(context)
+    {
+        let mut bigram = [[0u32; 256]; 256];
+        for w in data.windows(2) {
+            bigram[w[0] as usize][w[1] as usize] += 1;
+        }
+        let n_pairs = (data.len() - 1) as f64;
+        if n_pairs > 0.0 {
+            let mut h_joint = 0.0f64;
+            let mut context_counts = [0u32; 256];
+            for a in 0..256 {
+                for b in 0..256 {
+                    let c = bigram[a][b];
+                    if c > 0 {
+                        let p = c as f64 / n_pairs;
+                        h_joint -= p * p.log2();
+                        context_counts[a] += c;
+                    }
+                }
+            }
+            let mut h_context = 0.0f64;
+            for &c in &context_counts {
+                if c > 0 {
+                    let p = c as f64 / n_pairs;
+                    h_context -= p * p.log2();
+                }
+            }
+            feat[32] = ((h_joint - h_context) / 8.0) as f32;
+        }
+    }
+
+    // 33: H2 (trigram conditional entropy) / 8.0
+    // H2 = H(trigram_joint) - H(bigram_joint_of_prefixes)
+    {
+        use std::collections::HashMap;
+        let n_tri = data.len().saturating_sub(2);
+        if n_tri > 0 {
+            let mut tri_counts: HashMap<(u8, u8, u8), u32> = HashMap::new();
+            let mut bi_counts: HashMap<(u8, u8), u32> = HashMap::new();
+            for w in data.windows(3) {
+                *tri_counts.entry((w[0], w[1], w[2])).or_insert(0) += 1;
+            }
+            for w in data.windows(2) {
+                *bi_counts.entry((w[0], w[1])).or_insert(0) += 1;
+            }
+            let n_tri_f = n_tri as f64;
+            let n_bi_f = (data.len() - 1) as f64;
+            let mut h_tri = 0.0f64;
+            for &c in tri_counts.values() {
+                let p = c as f64 / n_tri_f;
+                h_tri -= p * p.log2();
+            }
+            let mut h_bi = 0.0f64;
+            for &c in bi_counts.values() {
+                let p = c as f64 / n_bi_f;
+                h_bi -= p * p.log2();
+            }
+            feat[33] = ((h_tri - h_bi) / 8.0) as f32;
+        }
+    }
 
     feat
 }

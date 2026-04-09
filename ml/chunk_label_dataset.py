@@ -77,6 +77,8 @@ REORDER_FEATURE_NAMES: list[str] = [
     "byte_max_norm",
     "log_size_norm",
     "run_count_ratio",
+    "h1_entropy_norm",
+    "h2_entropy_norm",
 ]
 
 RAW_REORDER_COLUMNS: list[str] = [f"raw_mlp_{name}" for name in REORDER_FEATURE_NAMES]

@@ -588,7 +588,7 @@ def inference(
 
     hidden_dim = int(checkpoint["layer1.weight"].shape[0])
     num_chains = int(checkpoint["output.weight"].shape[0])
-    model = LearnedReorderMLP(input_dim=32, hidden_dim=hidden_dim, num_classes=num_chains)
+    model = LearnedReorderMLP(input_dim=34, hidden_dim=hidden_dim, num_classes=num_chains)
     model.load_state_dict(checkpoint)
     model.eval()
 

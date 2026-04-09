@@ -143,7 +143,7 @@ def _feature_columns(column_names: list[str], prefix: str) -> list[str]:
     return [name for name in column_names if name.startswith(prefix)]
 
 
-def _validate_feature_count(columns: list[str], expected_dim: int = 32) -> None:
+def _validate_feature_count(columns: list[str], expected_dim: int = 34) -> None:
     if len(columns) != expected_dim:
         raise ValueError(
             f"Expected {expected_dim} feature columns, found {len(columns)}: {columns}"

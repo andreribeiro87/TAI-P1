@@ -365,7 +365,7 @@ fn default_transform_pipeline_for_model(
 
 fn resolved_parallel_block_size(model: ModelKind, requested: Option<usize>) -> Option<usize> {
     let requested = requested?;
-    let minimum = model.min_parallel_block_size()?;
+    let minimum = 4096;
     Some(requested.max(minimum))
 }
 

@@ -24,6 +24,9 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 
+REORDER_INPUT_DIM: int = 34
+
+
 class BlockType(Enum):
     """Classification of block content type."""
 
@@ -51,6 +54,47 @@ def compute_entropy(data: bytes) -> float:
     total = len(data)
     probs = hist[hist > 0] / total
     return float(-np.sum(probs * np.log2(probs)))
+
+
+def compute_h1_entropy(data: bytes) -> float:
+    if len(data) < 2:
+        return 0.0
+    arr = np.frombuffer(data, dtype=np.uint8)
+    n = len(arr) - 1
+    bigram_counts = np.zeros((256, 256), dtype=np.int64)
+    np.add.at(bigram_counts, (arr[:-1], arr[1:]), 1)
+    joint_probs = bigram_counts.ravel().astype(np.float64) / n
+    joint_probs = joint_probs[joint_probs > 0]
+    h_joint = float(-np.sum(joint_probs * np.log2(joint_probs)))
+    context_probs = bigram_counts.sum(axis=1).astype(np.float64) / n
+    context_probs = context_probs[context_probs > 0]
+    h_context = float(-np.sum(context_probs * np.log2(context_probs)))
+    return h_joint - h_context
+
+
+def compute_h2_entropy(data: bytes) -> float:
+    if len(data) < 3:
+        return 0.0
+    from collections import Counter
+
+    arr = np.frombuffer(data, dtype=np.uint8)
+    n_trigrams = len(arr) - 2
+    n_bigrams = len(arr) - 1
+    trigram_counts: Counter[tuple[int, int, int]] = Counter()
+    bigram_counts: Counter[tuple[int, int]] = Counter()
+    for i in range(n_trigrams):
+        trigram_counts[(int(arr[i]), int(arr[i + 1]), int(arr[i + 2]))] += 1
+    for i in range(n_bigrams):
+        bigram_counts[(int(arr[i]), int(arr[i + 1]))] += 1
+    h_trigram = 0.0
+    for count in trigram_counts.values():
+        p = count / n_trigrams
+        h_trigram -= p * np.log2(p)
+    h_bigram = 0.0
+    for count in bigram_counts.values():
+        p = count / n_bigrams
+        h_bigram -= p * np.log2(p)
+    return h_trigram - h_bigram
 
 
 def compute_histogram_variance(hist: "NDArray[np.int64]") -> float:
@@ -137,15 +181,19 @@ class Features(TypedDict):
 
 
 def extract_reorder_feature_vector(data: bytes) -> "NDArray[np.float32]":
-    """Extract the exact 32-dimensional reorder-MLP feature vector.
+    """Extract the 34-dimensional reorder-MLP feature vector.
 
     This matches the Rust runtime feature layout used by
     `transformation::learned_reorder::extract_mlp_features`.
+
+    Features 0-31 are the original block statistics.
+    Feature 32 is H1 (bigram conditional entropy) / 8.0.
+    Feature 33 is H2 (trigram conditional entropy) / 8.0.
     """
     if RUST_BINDINGS_AVAILABLE and hasattr(tai_p1_py, "compute_mlp_features"):
         return np.asarray(tai_p1_py.compute_mlp_features(data), dtype=np.float32)
 
-    feat = np.zeros(32, dtype=np.float32)
+    feat = np.zeros(REORDER_INPUT_DIM, dtype=np.float32)
     if not data:
         return feat
 
@@ -221,6 +269,9 @@ def extract_reorder_feature_vector(data: bytes) -> "NDArray[np.float32]":
     feat[29] = float(np.max(byte_values) / 255.0)
     feat[30] = min(np.log2(n) / 25.0, 1.0)
     feat[31] = num_runs / n
+
+    feat[32] = compute_h1_entropy(data) / 8.0
+    feat[33] = compute_h2_entropy(data) / 8.0
 
     return feat
 

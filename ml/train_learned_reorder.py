@@ -30,7 +30,7 @@ from tqdm import tqdm
 
 from ml.chunk_cache import ChunkCache
 from ml.chunk_label_training_data import load_reorder_chunk_label_dataset
-from ml.features import extract_features, extract_reorder_feature_vector
+from ml.features import REORDER_INPUT_DIM, extract_features, extract_reorder_feature_vector
 from ml.models import LearnedReorderMLP
 from ml.sampler import (
     SKIP_TRAINING_ARTIFACT_SUFFIXES,
@@ -291,6 +291,17 @@ def image_native_model_shortlist() -> list:
     ]
 
 
+def text_native_model_shortlist() -> list:
+    if not RUST_BINDINGS_AVAILABLE:
+        raise RuntimeError("Rust bindings not available")
+
+    return [
+        tai_p1_py.PyModelKind.Order0Adaptive,
+        tai_p1_py.PyModelKind.FenwickOrder0,
+        tai_p1_py.PyModelKind.PpmZ,
+    ]
+
+
 def decode_image_native_sample(data: bytes) -> bytes:
     if not RUST_BINDINGS_AVAILABLE:
         raise RuntimeError("Rust bindings not available")
@@ -318,15 +329,27 @@ def evaluate_image_native_chain(data: bytes, actions: tuple[int, ...]) -> int:
     return min(valid_sizes)
 
 
-def evaluate_transform_chain(data: bytes, actions: tuple[int, ...]) -> float:
-    if not actions:
-        return compute_entropy(data)
-
+def evaluate_text_chain_compressed_size(data: bytes, actions: tuple[int, ...]) -> int:
     if not RUST_BINDINGS_AVAILABLE:
         raise RuntimeError("Rust bindings not available")
 
-    result = tai_p1_py.apply_transforms(data, transform_kinds_for_actions(actions))
-    return compute_entropy(bytes(result.data))
+    results = tai_p1_py.evaluate_models(
+        data,
+        text_native_model_shortlist(),
+        transform_kinds_for_actions(actions),
+        False,
+    )
+    valid_sizes = [result.compressed_size for result in results if result.error is None]
+    if not valid_sizes:
+        raise RuntimeError("no valid model result for text chain")
+    return min(valid_sizes)
+
+
+def evaluate_transform_chain(data: bytes, actions: tuple[int, ...]) -> float:
+    if not RUST_BINDINGS_AVAILABLE:
+        raise RuntimeError("Rust bindings not available")
+
+    return float(evaluate_text_chain_compressed_size(data, actions))
 
 
 def optimal_chain_for_block_empirical(data: bytes, domain: str) -> int:
@@ -351,11 +374,11 @@ def optimal_chain_for_block_empirical(data: bytes, domain: str) -> int:
         return best_index
 
     best_index = 0
-    best_score = compute_entropy(data)
+    best_score = evaluate_text_chain_compressed_size(data, ())
 
     for chain_index, chain in enumerate(chain_recipes_for_domain(normalized_domain)):
         try:
-            score = evaluate_transform_chain(data, chain)
+            score = evaluate_text_chain_compressed_size(data, chain)
             if score < best_score:
                 best_score = score
                 best_index = chain_index
@@ -477,7 +500,7 @@ def _parallel_map_policy_rows(
 ) -> tuple[np.ndarray, np.ndarray]:
     pairs = [(c, do_empirical, domain) for c in data_chunks]
     if len(pairs) == 0:
-        return np.zeros((0, 32), dtype=np.float32), np.zeros((0,), dtype=np.int64)
+        return np.zeros((0, REORDER_INPUT_DIM), dtype=np.float32), np.zeros((0,), dtype=np.int64)
     nw = max(1, min(num_workers, len(pairs)))
     if nw <= 1:
         rows = []
@@ -1410,7 +1433,7 @@ def train(
     class_weights_np, class_counts = compute_class_weights(train_labels, num_classes, weight_cap)
 
     # Initialize model
-    model = LearnedReorderMLP(input_dim=32, hidden_dim=hidden_dim, num_classes=num_classes)
+    model = LearnedReorderMLP(input_dim=REORDER_INPUT_DIM, hidden_dim=hidden_dim, num_classes=num_classes)
     model.to(dev)
     criterion = nn.CrossEntropyLoss(
         weight=torch.tensor(class_weights_np, dtype=torch.float32, device=dev),
@@ -1613,7 +1636,7 @@ def train(
 
     # Metadata
     metadata = {
-        "input_dim": 32,
+        "input_dim": REORDER_INPUT_DIM,
         "hidden_dim": hidden_dim,
         "num_classes": num_classes,
         "domain": domain,
@@ -1686,9 +1709,9 @@ def train(
 def evaluate_model(model: nn.Module, test_chunks: list[bytes], domain: str = "text") -> dict:
     model.eval()
     correct_predictions = 0
-    total_original_entropy = 0.0
-    total_transformed_entropy = 0.0
-    total_best_entropy = 0.0
+    total_original_size = 0.0
+    total_predicted_size = 0.0
+    total_best_size = 0.0
 
     with torch.no_grad():
         for chunk in tqdm(test_chunks, desc="Evaluating", unit="chunk"):
@@ -1700,34 +1723,34 @@ def evaluate_model(model: nn.Module, test_chunks: list[bytes], domain: str = "te
             predicted_index = int(logits.argmax().item())
             predicted_actions = list(chain_recipes_for_domain(domain)[predicted_index])
 
-            original_entropy = compute_entropy(chunk)
+            original_size = evaluate_transform_chain(chunk, ())
             best_index = optimal_chain_for_block_empirical(chunk, domain)
             best_actions = list(chain_recipes_for_domain(domain)[best_index])
 
             if predicted_actions:
                 try:
-                    predicted_entropy = evaluate_transform_chain(chunk, tuple(predicted_actions))
+                    predicted_size = evaluate_transform_chain(chunk, tuple(predicted_actions))
                 except Exception:
-                    predicted_entropy = original_entropy
+                    predicted_size = original_size
             else:
-                predicted_entropy = original_entropy
+                predicted_size = original_size
 
             if best_actions:
-                best_entropy = evaluate_transform_chain(chunk, tuple(best_actions))
+                best_size = evaluate_transform_chain(chunk, tuple(best_actions))
             else:
-                best_entropy = original_entropy
+                best_size = original_size
 
-            total_original_entropy += original_entropy
-            total_transformed_entropy += predicted_entropy
-            total_best_entropy += best_entropy
+            total_original_size += original_size
+            total_predicted_size += predicted_size
+            total_best_size += best_size
 
             if predicted_index == best_index:
                 correct_predictions += 1
 
     n = len(test_chunks)
     return {
-        "avg_original_entropy": total_original_entropy / n,
-        "avg_predicted_entropy": total_transformed_entropy / n,
-        "avg_best_entropy": total_best_entropy / n,
+        "avg_original_compressed_size": total_original_size / n,
+        "avg_predicted_compressed_size": total_predicted_size / n,
+        "avg_best_compressed_size": total_best_size / n,
         "exact_match_accuracy": correct_predictions / n,
     }
