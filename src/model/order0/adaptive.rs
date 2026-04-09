@@ -1,86 +1,62 @@
 //! Adaptive order-0 model for arithmetic coding.
 //!
-//! An adaptive order-0 model maintains per-symbol frequency counts that are
-//! updated after every symbol is encoded or decoded.  It starts with a uniform
-//! prior (Laplace smoothing: every symbol, including the EOF sentinel, starts
-//! with count 1) and increments the observed symbol's count after each call to
-//! [`update`](arithmetic_coding::Model::update).
-//!
-//! When the running total would reach [`MAX_DENOM`] the counts are halved
-//! (each still clamped to ≥ 1) and the cumulative table is rebuilt.  This
-//! keeps the denominator within the bounds required by the `arithmetic-coding`
-//! crate without ever zeroing out any symbol.
-//!
-//! This single-pass design requires no pre-scanning of the input, so it can
-//! operate on arbitrary byte streams.  The encoder and decoder must start from
-//! identical states; because the model is driven by the same symbol stream
-//! they remain perfectly synchronised.
-//!
 //! Credit for the arithmetic/range coding stage:
 //! Jordan – <https://crates.io/crates/arithmetic-coding>
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use arithmetic_coding::Model;
 
-use super::super::{ALPHABET_SIZE, NUM_SLOTS};
+use super::super::ALPHABET_SIZE;
 
-/// Initial frequency assigned to every symbol (Laplace / uniform prior).
 const INITIAL_COUNT: u32 = 1;
 
-/// Maximum allowed cumulative frequency (denominator cap).
-///
-/// The `arithmetic-coding` crate's `u32`-based coder asserts
-/// `range >= max_denominator` before each symbol.  After renormalisation the
-/// working range stays above `2^16`, so `MAX_DENOM` must not exceed that.
-/// `2^14 = 16 384` matches the benchmark value used by the static model and
-/// leaves comfortable room for 257 slots (each always ≥ 1).
 pub const MAX_DENOM: u32 = 1 << 14;
 
-/// Adaptive order-0 byte model with a uniform prior and incremental updates.
-///
-/// # Usage
-///
-/// Construct with [`AdaptiveOrder0Model::new`] (or `Default::default`) before
-/// encoding **or** decoding.  Both sides must use identically-initialised
-/// instances so their internal states remain synchronised.
-///
-/// The [`arithmetic_coding::Model::update`] method is called automatically by
-/// the encoder/decoder after every symbol; you do not need to call it
-/// yourself.
 pub struct AdaptiveOrder0Model {
-    /// Per-symbol frequency counts; index 256 is the EOF sentinel.
-    counts: [u32; NUM_SLOTS],
-    /// Prefix-sum table.  `cumul[i]` is the sum of `counts[0..i]`.
-    /// `cumul[NUM_SLOTS]` is the live running total (the current denominator).
-    cumul: [u32; NUM_SLOTS + 1],
+    byte_to_slot: [u16; ALPHABET_SIZE],
+    slot_to_byte: Vec<u8>,
+    num_slots: usize,
+    counts: Vec<u32>,
+    cumul: Vec<u32>,
 }
 
 impl AdaptiveOrder0Model {
-    /// Creates a new model with a uniform prior.
-    ///
-    /// Every byte symbol and the EOF sentinel start with frequency
-    /// [`INITIAL_COUNT`] (= 1), giving an initial denominator of 257.
     pub fn new() -> Self {
-        let counts = [INITIAL_COUNT; NUM_SLOTS];
-        let mut cumul = [0u32; NUM_SLOTS + 1];
-        for i in 0..NUM_SLOTS {
-            cumul[i + 1] = cumul[i] + counts[i];
-        }
-        Self { counts, cumul }
+        let alphabet: Vec<u8> = (0u8..=255).collect();
+        Self::new_with_alphabet(&alphabet)
     }
 
-    /// Rebuilds the cumulative table in full from [`counts`](Self::counts).
+    pub fn new_with_alphabet(alphabet: &[u8]) -> Self {
+        let num_slots = alphabet.len();
+        let mut byte_to_slot = [u16::MAX; ALPHABET_SIZE];
+        let mut slot_to_byte = Vec::with_capacity(num_slots);
+        for (i, &b) in alphabet.iter().enumerate() {
+            byte_to_slot[b as usize] = i as u16;
+            slot_to_byte.push(b);
+        }
+        let counts = vec![INITIAL_COUNT; num_slots];
+        let mut cumul = vec![0u32; num_slots + 1];
+        for i in 0..num_slots {
+            cumul[i + 1] = cumul[i] + counts[i];
+        }
+        Self {
+            byte_to_slot,
+            slot_to_byte,
+            num_slots,
+            counts,
+            cumul,
+        }
+    }
+
     fn rebuild_cumul(&mut self) {
         self.cumul[0] = 0;
-        for i in 0..NUM_SLOTS {
+        for i in 0..self.num_slots {
             self.cumul[i + 1] = self.cumul[i] + self.counts[i];
         }
     }
 
-    /// Halves every count (clamped to ≥ 1) and rebuilds the cumulative table.
-    ///
-    /// Called automatically when the total would reach [`MAX_DENOM`].
     fn rescale(&mut self) {
         for c in self.counts.iter_mut() {
             *c = (*c / 2).max(1);
@@ -100,60 +76,57 @@ impl Model for AdaptiveOrder0Model {
     type ValueError = std::convert::Infallible;
     type B = u32;
 
-    /// Returns the half-open probability range `[low, high)` for `symbol`.
-    ///
-    /// `None` encodes the EOF sentinel (index 256).  Ranges are over the
-    /// current [`denominator`](Self::denominator).
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let idx = symbol.map_or(ALPHABET_SIZE, |&b| b as usize);
+    fn probability(
+        &mut self,
+        symbol: Option<&u8>,
+        _index: u32,
+    ) -> Result<Range<u32>, Self::ValueError> {
+        let idx = symbol
+            .map(|&b| self.byte_to_slot[b as usize] as usize)
+            .expect("AdaptiveOrder0Model: EOF not supported");
         Ok(self.cumul[idx]..self.cumul[idx + 1])
     }
 
-    /// The fixed precision cap used by the coder internals.
-    ///
-    /// This value never changes.  [`denominator`](Self::denominator) grows
-    /// with each update but is always kept strictly below this cap.
-    fn max_denominator(&self) -> u32 {
+    fn max_denominator(&mut self) -> u32 {
         MAX_DENOM
     }
 
-    /// The live sum of all frequency counts.
-    ///
-    /// Starts at 257 (uniform prior) and grows by 1 per symbol until it
-    /// approaches [`MAX_DENOM`], at which point a rescaling halves all counts.
-    fn denominator(&self) -> u32 {
-        self.cumul[NUM_SLOTS]
+    fn denominator(&mut self) -> u32 {
+        self.cumul[self.num_slots]
     }
 
-    /// Returns the symbol whose probability interval contains `value`.
-    ///
-    /// `None` is returned when `value` falls in the EOF sentinel's range.
-    fn symbol(&self, value: u32) -> Option<u8> {
+    fn symbol(&mut self, value: u32, _index: u32) -> Option<u8> {
         let idx = self
             .cumul
             .partition_point(|&c| c <= value)
             .saturating_sub(1);
-        if idx >= ALPHABET_SIZE {
+        if idx >= self.num_slots {
             None
         } else {
-            Some(idx as u8)
+            Some(self.slot_to_byte[idx])
         }
     }
 
-    /// Increments the count for `symbol` and updates the cumulative table.
-    ///
-    /// An incremental O(n) shift is used rather than a full rebuild, so only
-    /// the suffix of the cumulative array after the updated slot is touched.
-    /// If the new total reaches [`MAX_DENOM`], [`rescale`](Self::rescale) is
-    /// called before returning.
-    fn update(&mut self, symbol: Option<&u8>) {
-        let idx = symbol.map_or(ALPHABET_SIZE, |&b| b as usize);
+    fn update(&mut self, symbol: Option<&u8>, _index: u32) {
+        let idx = symbol
+            .map(|&b| self.byte_to_slot[b as usize] as usize)
+            .expect("AdaptiveOrder0Model: EOF not supported");
         self.counts[idx] += 1;
-        for i in (idx + 1)..=NUM_SLOTS {
+        for i in (idx + 1)..=self.num_slots {
             self.cumul[i] += 1;
         }
-        if self.cumul[NUM_SLOTS] >= MAX_DENOM {
+        if self.cumul[self.num_slots] >= MAX_DENOM {
             self.rescale();
         }
+    }
+
+    fn alphabet(&mut self) -> Vec<u8> {
+        self.slot_to_byte.clone()
+    }
+
+    fn add_symbol_to_alphabet(&mut self, _symbol: u8, _index: u32) {}
+
+    fn alphabet_additions(&mut self) -> HashMap<u32, u8> {
+        HashMap::new()
     }
 }

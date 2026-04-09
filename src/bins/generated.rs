@@ -12,7 +12,7 @@ use crate::{
     header::{Header, MAGIC_PARALLEL},
     heuristic::{HeuristicMode, infer_model_by_file},
     mmap::mmap_read,
-    model::{CompressModel, ModelKind},
+    model::{CompressModel, ModelKind, alphabet_from_data},
     transformation::{Transformation, apply_forward_chain, inverse_by_kind},
 };
 
@@ -87,24 +87,23 @@ fn compress_bytes<M: CompressModel>(data: &[u8], model_kind: ModelKind) -> io::R
 
     let (encode_cow, transformation_records) = apply_forward_chain(data, &transformations);
     let encode_data = encode_cow.as_ref();
-    let (model, freq_opt) = M::build_for_compress(encode_data);
-    let header = match freq_opt {
-        Some(freq) => {
-            Header::new_with_freq(model_kind, original_size, freq, transformation_records)
-        }
-        None => Header::new_adaptive(model_kind, original_size, transformation_records),
-    };
+    let alphabet = alphabet_from_data(encode_data);
+    let (model, model_metadata) = M::build_for_compress(encode_data, &alphabet);
+    let header = Header::new(
+        model_kind,
+        original_size,
+        transformation_records,
+        alphabet,
+        model_metadata,
+    );
 
     let mut bitwriter = BitWriter::endian(Vec::new(), BigEndian);
     let mut encoder = Encoder::new(model, &mut bitwriter);
-    for &byte in encode_data {
+    for (i, &byte) in encode_data.iter().enumerate() {
         encoder
-            .encode(Some(&byte))
+            .encode(Some(&byte), i as u32)
             .expect("in-memory arithmetic encode should never fail");
     }
-    encoder
-        .encode(None)
-        .expect("in-memory arithmetic encode should never fail");
     encoder
         .flush()
         .expect("in-memory encoder flush should never fail");
@@ -135,18 +134,17 @@ fn decompress_from_header<M: CompressModel>(
     header: Header,
     cursor: Cursor<&[u8]>,
 ) -> io::Result<Vec<u8>> {
-    let freq_opt = if header.model_kind.has_freq_table() {
-        Some(header.frequency_table()?)
-    } else {
-        None
-    };
-    let model = M::build_from_header(freq_opt.as_ref());
+    let model = M::build_from_header(
+        &header.alphabet,
+        std::collections::HashMap::new(),
+        &header.model_metadata,
+    );
     let bitreader = BitReader::endian(cursor, BigEndian);
     let mut decoder = Decoder::new(model, bitreader)
         .map_err(|error| invalid_data(format!("failed to create decoder: {error}")))?;
 
     let mut decoded = Vec::with_capacity(header.original_size as usize);
-    for result in decoder.decode_all() {
+    for result in decoder.decode_all().take(header.original_size as usize) {
         let byte = result.map_err(|error| invalid_data(error.to_string()))?;
         decoded.push(byte);
     }

@@ -26,70 +26,48 @@
 use std::io::{self, Read, Write};
 
 use crate::{
-    model::{ALPHABET_SIZE, ModelKind},
+    model::ModelKind,
     transformation::TransformationKind,
 };
 
-/// Magic bytes that identify a TAI compressed file (sequential format).
 pub const MAGIC: &[u8; 4] = b"TAI1";
-
-/// Magic bytes that identify a TAI parallel-block compressed file.
 pub const MAGIC_PARALLEL: &[u8; 4] = b"TAI2";
 
-/// Smallest on-disk header size: fixed prefix through the model-metadata length field,
-/// with zero transformation records and zero model-metadata bytes.
-pub const HEADER_MIN_SIZE: usize = 4 + 1 + 4 + 1 + 2;
-
-/// One transformation applied during compression, in application order.
 pub type TransformationRecord = (TransformationKind, Vec<u8>);
 
-/// Metadata prepended to every compressed file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Header {
     pub model_kind: ModelKind,
     pub original_size: u32,
     pub transformations: Vec<TransformationRecord>,
+    pub alphabet: Vec<u8>,
     pub model_metadata: Vec<u8>,
 }
 
 impl Header {
-    pub fn new_adaptive(
+    pub fn new(
         model_kind: ModelKind,
         original_size: u32,
         transformations: Vec<TransformationRecord>,
-    ) -> Self {
-        debug_assert!(
-            !model_kind.has_freq_table(),
-            "use Header::new_with_freq for models with frequency tables"
-        );
-        Self {
-            model_kind,
-            original_size,
-            transformations,
-            model_metadata: Vec::new(),
-        }
-    }
-
-    pub fn new_with_freq(
-        model_kind: ModelKind,
-        original_size: u32,
-        frequencies: [u32; ALPHABET_SIZE],
-        transformations: Vec<TransformationRecord>,
+        alphabet: Vec<u8>,
+        model_metadata: Vec<u8>,
     ) -> Self {
         Self {
             model_kind,
             original_size,
             transformations,
-            model_metadata: encode_frequency_table(&frequencies),
+            alphabet,
+            model_metadata,
         }
     }
 
     pub fn write_len(&self) -> usize {
-        let mut n = HEADER_MIN_SIZE;
+        let mut n = 4 + 1 + 4 + 1; // magic + model_kind + original_size + num_transformations
         for (_, meta) in &self.transformations {
-            n += 1 + 2 + meta.len();
+            n += 1 + 4 + meta.len();
         }
-        n += self.model_metadata.len();
+        n += 2 + self.alphabet.len(); // alphabet_len + alphabet
+        n += 2 + self.model_metadata.len(); // model_metadata_len + model_metadata
         n
     }
 
@@ -100,14 +78,9 @@ impl Header {
                 "too many transformations for header (max 255)",
             ));
         }
-        for (_, meta) in &self.transformations {
-            u32::try_from(meta.len()).map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "transformation metadata exceeds u32::MAX bytes",
-                )
-            })?;
-        }
+        let alphabet_len = u16::try_from(self.alphabet.len()).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "alphabet exceeds u16::MAX bytes")
+        })?;
         let model_len = u16::try_from(self.model_metadata.len()).map_err(|_| {
             io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -124,6 +97,8 @@ impl Header {
             writer.write_all(&(meta.len() as u32).to_le_bytes())?;
             writer.write_all(meta)?;
         }
+        writer.write_all(&alphabet_len.to_le_bytes())?;
+        writer.write_all(&self.alphabet)?;
         writer.write_all(&model_len.to_le_bytes())?;
         writer.write_all(&self.model_metadata)?;
         Ok(())
@@ -172,6 +147,14 @@ impl Header {
             transformations.push((tid, meta));
         }
 
+        let mut alphabet_len_buf = [0u8; 2];
+        reader.read_exact(&mut alphabet_len_buf)?;
+        let alphabet_len = u16::from_le_bytes(alphabet_len_buf) as usize;
+        let mut alphabet = vec![0u8; alphabet_len];
+        if alphabet_len > 0 {
+            reader.read_exact(&mut alphabet)?;
+        }
+
         let mut model_len_buf = [0u8; 2];
         reader.read_exact(&mut model_len_buf)?;
         let model_len = u16::from_le_bytes(model_len_buf) as usize;
@@ -180,51 +163,12 @@ impl Header {
             reader.read_exact(&mut model_metadata)?;
         }
 
-        if model_kind.has_freq_table() {
-            decode_frequency_table(&model_metadata)?;
-        } else if !model_metadata.is_empty() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "unexpected model metadata for this model kind",
-            ));
-        }
-
         Ok(Self {
             model_kind,
             original_size,
             transformations,
+            alphabet,
             model_metadata,
         })
     }
-
-    pub fn frequency_table(&self) -> io::Result<[u32; ALPHABET_SIZE]> {
-        decode_frequency_table(&self.model_metadata)
-    }
-}
-
-pub fn encode_frequency_table(freq: &[u32; ALPHABET_SIZE]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(ALPHABET_SIZE * 4);
-    for &f in freq {
-        out.extend_from_slice(&f.to_le_bytes());
-    }
-    out
-}
-
-pub fn decode_frequency_table(data: &[u8]) -> io::Result<[u32; ALPHABET_SIZE]> {
-    let expected = ALPHABET_SIZE * 4;
-    if data.len() != expected {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "frequency table must be {} bytes, got {}",
-                expected,
-                data.len()
-            ),
-        ));
-    }
-    let mut out = [0u32; ALPHABET_SIZE];
-    for (i, chunk) in data.chunks_exact(4).enumerate() {
-        out[i] = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-    }
-    Ok(out)
 }

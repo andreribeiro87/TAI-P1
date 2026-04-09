@@ -4,9 +4,9 @@ use arithmetic_coding::Model;
 
 use crate::prng::{GLIBC_LAG_LONG, GLIBC_LAG_SHORT};
 
-use super::{ALPHABET_SIZE, MAX_DENOM, NUM_SLOTS};
+use super::{ALPHABET_SIZE, MAX_DENOM};
 
-const BYTE_BASE_TOTAL: u32 = NUM_SLOTS as u32;
+const BYTE_BASE_TOTAL: u32 = ALPHABET_SIZE as u32;
 const EXTRA_BUDGET: u32 = MAX_DENOM - BYTE_BASE_TOTAL;
 const BRANCH_ZERO_PRIOR: u32 = 3;
 const BRANCH_ONE_PRIOR: u32 = 1;
@@ -34,6 +34,10 @@ impl GlibcRandByteModel {
             branch_one_hits: BRANCH_ONE_PRIOR,
             misses: MISS_PRIOR,
         }
+    }
+
+    pub fn new_with_alphabet(_alphabet: &[u8]) -> Self {
+        Self::new()
     }
 
     fn has_prediction(&self) -> bool {
@@ -127,25 +131,21 @@ impl Model for GlibcRandByteModel {
     type ValueError = std::convert::Infallible;
     type B = u32;
 
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        Ok(match symbol {
-            Some(&byte) => self.probability_for_byte(byte),
-            None => {
-                let denominator = self.denominator_inner();
-                (denominator - 1)..denominator
-            }
-        })
+    fn probability(&mut self, symbol: Option<&u8>, _index: u32) -> Result<Range<u32>, Self::ValueError> {
+        Ok(symbol
+            .map(|&byte| self.probability_for_byte(byte))
+            .expect("EOF not supported"))
     }
 
-    fn max_denominator(&self) -> u32 {
+    fn max_denominator(&mut self) -> u32 {
         MAX_DENOM
     }
 
-    fn denominator(&self) -> u32 {
+    fn denominator(&mut self) -> u32 {
         self.denominator_inner()
     }
 
-    fn symbol(&self, value: u32) -> Option<u8> {
+    fn symbol(&mut self, value: u32, _index: u32) -> Option<u8> {
         if !self.has_prediction() {
             if value < ALPHABET_SIZE as u32 {
                 return Some(value as u8);
@@ -185,10 +185,8 @@ impl Model for GlibcRandByteModel {
         None
     }
 
-    fn update(&mut self, symbol: Option<&u8>) {
-        let Some(&byte) = symbol else {
-            return;
-        };
+    fn update(&mut self, symbol: Option<&u8>, _index: u32) {
+        let &byte = symbol.expect("EOF not supported");
 
         if let Some((candidate_zero, candidate_one)) = self.candidates() {
             if byte == candidate_zero {
@@ -205,5 +203,15 @@ impl Model for GlibcRandByteModel {
         }
 
         self.push_byte(byte);
+    }
+
+    fn alphabet(&mut self) -> Vec<u8> {
+        (0u8..=255).collect()
+    }
+
+    fn add_symbol_to_alphabet(&mut self, _symbol: u8, _index: u32) {}
+
+    fn alphabet_additions(&mut self) -> std::collections::HashMap<u32, u8> {
+        std::collections::HashMap::new()
     }
 }

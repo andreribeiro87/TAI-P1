@@ -71,12 +71,12 @@ fn decompress_sequential(data: &[u8], show_progress: bool) -> io::Result<Vec<u8>
     let mut cursor = Cursor::new(data);
     let header = Header::read_from(&mut cursor)?;
 
-    let freq_opt = if header.model_kind.has_freq_table() {
-        Some(header.frequency_table()?)
-    } else {
-        None
-    };
-    let model = DynModel::from_header(header.model_kind, freq_opt.as_ref());
+    let model = DynModel::from_header(
+        header.model_kind,
+        &header.alphabet,
+        std::collections::HashMap::new(),
+        &header.model_metadata,
+    );
 
     let expected = header.original_size as u64;
     let pb = make_progress(expected, "decoding", show_progress);
@@ -89,7 +89,7 @@ fn decompress_sequential(data: &[u8], show_progress: bool) -> io::Result<Vec<u8>
     let update_every = (header.original_size as usize / 200).max(1);
     let mut count = 0usize;
 
-    for result in decoder.decode_all() {
+    for result in decoder.decode_all().take(header.original_size as usize) {
         let byte = result.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
         decoded.push(byte);
         count += 1;

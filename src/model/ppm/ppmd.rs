@@ -61,21 +61,14 @@ use std::collections::HashMap;
 
 use super::{build_alphabet, scale_blend_to_cumul, ContextEntry, LaplaceEntry};
 
-/// Maximum context order used by [`PpmdModel`].
 pub const MAX_ORDER: usize = 8;
 
-/// Denominator cap shared with all models in this crate.
 pub const MAX_DENOM: u32 = 1 << 14;
 
-/// Fixed-point fractional bits for intermediate weight blending.
 const FP_BITS: u32 = 24;
 
-/// 1.0 in fixed-point representation.
 const FP_ONE: u64 = 1u64 << FP_BITS;
 
-/// Maximum context-table entries per order level.
-///
-/// Index `i` corresponds to order `i + 2` (so index 0 = order 2, index 6 = order 8).
 const MAX_CONTEXTS: [usize; MAX_ORDER - 1] = [
     65_536,  // order 2
     500_000, // order 3
@@ -86,7 +79,7 @@ const MAX_CONTEXTS: [usize; MAX_ORDER - 1] = [
     10_000,  // order 8
 ];
 
-use super::{ALPHABET_SIZE, NUM_SLOTS};
+use super::ALPHABET_SIZE;
 
 // ── PPM-D model ──────────────────────────────────────────────────────────────
 
@@ -146,8 +139,8 @@ impl PpmdModel {
     ///
     /// Both the compressor and decompressor must be given the same mask so
     /// their internal states evolve identically.
-    pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
-        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(active);
+    pub fn new_with_alphabet(alphabet: &[u8]) -> Self {
+        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(alphabet);
 
         let entries1_counts = vec![0u16; ALPHABET_SIZE * num_slots].into_boxed_slice();
         let entries1_unique = vec![0u16; ALPHABET_SIZE].into_boxed_slice();
@@ -175,12 +168,9 @@ impl PpmdModel {
         model
     }
 
-    /// Constructs a model covering all 256 byte values plus EOF.
-    ///
-    /// Intended for unit tests.  For compression or decompression use
-    /// [`new_with_active`](Self::new_with_active).
     pub fn new() -> Self {
-        Self::new_with_active(&[true; ALPHABET_SIZE])
+        let alphabet: Vec<u8> = (0..=255).collect();
+        Self::new_with_alphabet(&alphabet)
     }
 
     /// Increments `slot` in the order-1 table for context `ctx`,
@@ -226,10 +216,10 @@ impl PpmdModel {
     fn rebuild_cumul(&mut self) {
         let ns = self.num_slots;
 
-        let mut blend_arr = [0u64; NUM_SLOTS];
+        let mut blend_arr = [0u64; ALPHABET_SIZE];
         let blend = &mut blend_arr[..ns];
 
-        let mut excl_arr = [false; NUM_SLOTS];
+        let mut excl_arr = [false; ALPHABET_SIZE];
         let excl = &mut excl_arr[..ns];
 
         let mut weight: u64 = FP_ONE;
@@ -299,10 +289,8 @@ impl PpmdModel {
 
     /// Updates all matching context tables and advances the shift-register.
     fn update_tables_and_advance(&mut self, symbol: Option<&u8>) {
-        let slot = match symbol {
-            None => self.num_slots - 1,
-            Some(&b) => self.byte_to_slot[b as usize] as usize,
-        };
+        let b = *symbol.expect("EOF not supported");
+        let slot = self.byte_to_slot[b as usize] as usize;
 
         self.entry0.update(slot);
 
@@ -327,10 +315,8 @@ impl PpmdModel {
             }
         }
 
-        if let Some(&b) = symbol {
-            self.ctx_buf = (self.ctx_buf << 8) | b as u64;
-            self.seen = (self.seen + 1).min(MAX_ORDER);
-        }
+        self.ctx_buf = (self.ctx_buf << 8) | b as u64;
+        self.seen = (self.seen + 1).min(MAX_ORDER);
     }
 }
 

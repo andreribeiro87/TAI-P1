@@ -686,9 +686,9 @@ fn main() {
             let t0 = Instant::now();
             let compressed =
                 compress(&data, selected_plan.model, &transform_refs).unwrap_or_else(|e| {
-                eprintln!("error: compression failed: {e}");
-                std::process::exit(1);
-            });
+                    eprintln!("error: compression failed: {e}");
+                    std::process::exit(1);
+                });
             let elapsed = t0.elapsed();
 
             fs::write(&output, &compressed).unwrap_or_else(|e| {

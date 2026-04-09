@@ -55,6 +55,8 @@ pub mod ppm;
 pub mod rwkv;
 pub mod xgboost;
 
+use std::collections::HashMap;
+
 use arithmetic_coding::Model;
 
 use cm::{CMixModel, FxCmixModel};
@@ -66,63 +68,43 @@ use order0::adaptive::AdaptiveOrder0Model;
 use order0::r#static::Order0Model;
 use ppm::{PpmModel, PpmStarModel, PpmdModel, PpmzModel};
 
-/// Number of distinct symbol values in the alphabet.
-///
-/// For a full-byte alphabet this is 256 (values `0x00..=0xFF`).
-/// Change this constant to work with a smaller alphabet
-/// (e.g. `128` for 7-bit data, `4` for DNA bases).
+/// Number of distinct symbol values in the byte alphabet (0x00..=0xFF).
 pub const ALPHABET_SIZE: usize = 256;
 
-/// Maximum number of coding slots: one per symbol value plus one EOF sentinel.
-///
-/// Equals `ALPHABET_SIZE + 1`.  Models that assign every symbol its own slot
-/// (Order-0, Order-1, Fenwick, …) use this as the fixed table width.
-pub const NUM_SLOTS: usize = ALPHABET_SIZE + 1;
-
 /// Maximum allowed total frequency (denominator) shared by all models.
-///
-/// The `arithmetic-coding` crate's 32-bit range coder keeps its internal
-/// range above `2^16`; this cap of `2^14 = 16 384` leaves comfortable
-/// headroom for `NUM_SLOTS` probability slots while still fitting in a `u32`.
 pub const MAX_DENOM: u32 = 1 << 14;
 
-// ── Shared active-alphabet helpers ───────────────────────────────────────────
+// ── Dynamic alphabet ─────────────────────────────────────────────────────────
 
-/// Derives a presence mask from raw input data.
-///
-/// Returns a `[bool; 256]` where `mask[b]` is `true` iff byte value `b`
-/// appears at least once in `data`.  Used by all models that restrict their
-/// coding alphabet to bytes actually present in the file.
-pub fn active_mask_from_data(data: &[u8]) -> [bool; ALPHABET_SIZE] {
-    let mut mask = [false; ALPHABET_SIZE];
+/// Derives a sorted alphabet (unique byte values) from raw input data.
+pub fn alphabet_from_data(data: &[u8]) -> Vec<u8> {
+    let mut seen = [false; ALPHABET_SIZE];
     for &b in data {
+        seen[b as usize] = true;
+    }
+    (0u8..=255).filter(|&b| seen[b as usize]).collect()
+}
+
+/// Derives a `[bool; 256]` active mask from an alphabet slice.
+pub fn mask_from_alphabet(alphabet: &[u8]) -> [bool; ALPHABET_SIZE] {
+    let mut mask = [false; ALPHABET_SIZE];
+    for &b in alphabet {
         mask[b as usize] = true;
     }
     mask
 }
 
-/// Encodes an active-byte mask as a `[u32; ALPHABET_SIZE]` header table.
-///
-/// `freq[i] = 1` means byte `i` is active; `0` means it is absent.
-/// This format is written to the compressed-file header so decompressors
-/// can reconstruct an identical model alphabet.
-pub fn mask_to_freq(mask: &[bool; ALPHABET_SIZE]) -> [u32; ALPHABET_SIZE] {
-    let mut freq = [0u32; ALPHABET_SIZE];
-    for (i, &active) in mask.iter().enumerate() {
-        freq[i] = active as u32;
-    }
-    freq
-}
-
-/// Reconstructs an active-byte mask from a header frequency table.
-///
-/// The inverse of [`mask_to_freq`]: any non-zero entry is treated as active.
-pub fn freq_to_mask(freq: &[u32; ALPHABET_SIZE]) -> [bool; ALPHABET_SIZE] {
-    let mut mask = [false; ALPHABET_SIZE];
-    for (i, &f) in freq.iter().enumerate() {
-        mask[i] = f != 0;
-    }
-    mask
+/// Decodes model-metadata frequency data written by the static Order0 model.
+pub fn decode_model_freq(data: &[u8], n: usize) -> Vec<u32> {
+    assert!(
+        data.len() == n * 4,
+        "model freq metadata: expected {} bytes, got {}",
+        n * 4,
+        data.len()
+    );
+    data.chunks_exact(4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect()
 }
 
 // ── CompressModel trait ───────────────────────────────────────────────────────
@@ -130,24 +112,28 @@ pub fn freq_to_mask(freq: &[u32; ALPHABET_SIZE]) -> [bool; ALPHABET_SIZE] {
 /// Construction and metadata trait for the compress / decompress pipeline.
 ///
 /// Every concrete model usable with [`DynModel`] must implement this trait.
-/// It supplies two factory methods and a flag that controls whether a
-/// frequency table is written to the compressed-file header.
+/// It supplies two factory methods: one for compression and one for
+/// decompression.  The alphabet is always stored in the compressed-file
+/// header; `model_metadata` carries extra per-model data (e.g. the static
+/// Order0 frequency table).
 pub trait CompressModel:
     Model<B = u32, Symbol = u8, ValueError = std::convert::Infallible>
 {
-    /// `true` when the model stores an `ALPHABET_SIZE`×u32 frequency / alphabet table in the header.
-    const HAS_FREQ_TABLE: bool;
-
     /// Build the model at compression time.
     ///
-    /// Returns the model together with an optional frequency table
-    /// (`Some` when [`HAS_FREQ_TABLE`](Self::HAS_FREQ_TABLE) is `true`).
-    fn build_for_compress(data: &[u8]) -> (Self, Option<[u32; ALPHABET_SIZE]>)
+    /// `alphabet` lists the unique byte values present in the data.
+    /// Returns the model together with opaque model metadata to be stored
+    /// in the compressed-file header (empty `Vec` when none is needed).
+    fn build_for_compress(data: &[u8], alphabet: &[u8]) -> (Self, Vec<u8>)
     where
         Self: Sized;
 
-    /// Reconstruct the model at decompression time from the header data.
-    fn build_from_header(frequencies: Option<&[u32; ALPHABET_SIZE]>) -> Self
+    /// Reconstruct the model at decompression time from header data.
+    fn build_from_header(
+        alphabet: &[u8],
+        additions: HashMap<u32, u8>,
+        model_metadata: &[u8],
+    ) -> Self
     where
         Self: Sized;
 }
@@ -155,29 +141,31 @@ pub trait CompressModel:
 // ── CompressModel implementations ─────────────────────────────────────────────
 
 impl CompressModel for Order0Model {
-    const HAS_FREQ_TABLE: bool = true;
-
-    fn build_for_compress(data: &[u8]) -> (Self, Option<[u32; ALPHABET_SIZE]>) {
-        let freq = Self::build_frequencies(data);
-        (Self::new_freq(&freq), Some(freq))
+    fn build_for_compress(data: &[u8], alphabet: &[u8]) -> (Self, Vec<u8>) {
+        let freq = Self::build_frequencies(data, alphabet);
+        let meta: Vec<u8> = freq.iter().flat_map(|f| f.to_le_bytes()).collect();
+        (Self::new_with_alphabet_and_freq(alphabet, &freq), meta)
     }
 
-    fn build_from_header(frequencies: Option<&[u32; ALPHABET_SIZE]>) -> Self {
-        Self::new_freq(frequencies.expect("Order0 decompression requires a frequency table"))
+    fn build_from_header(
+        alphabet: &[u8],
+        _additions: HashMap<u32, u8>,
+        model_metadata: &[u8],
+    ) -> Self {
+        let freq = decode_model_freq(model_metadata, alphabet.len());
+        Self::new_with_alphabet_and_freq(alphabet, &freq)
     }
 }
 
 macro_rules! impl_adaptive_compress_model {
     ($($ty:ty),* $(,)?) => { $(
         impl CompressModel for $ty {
-            const HAS_FREQ_TABLE: bool = false;
-
-            fn build_for_compress(_data: &[u8]) -> (Self, Option<[u32; ALPHABET_SIZE]>) {
-                (Self::new(), None)
+            fn build_for_compress(_data: &[u8], alphabet: &[u8]) -> (Self, Vec<u8>) {
+                (Self::new_with_alphabet(alphabet), Vec::new())
             }
 
-            fn build_from_header(_frequencies: Option<&[u32; ALPHABET_SIZE]>) -> Self {
-                Self::new()
+            fn build_from_header(alphabet: &[u8], _additions: HashMap<u32, u8>, _model_metadata: &[u8]) -> Self {
+                Self::new_with_alphabet(alphabet)
             }
         }
     )* };
@@ -193,36 +181,29 @@ impl_adaptive_compress_model!(
     FenwickOrder2Model,
     GlibcRandByteModel);
 
-macro_rules! impl_ppm_compress_model {
-    ($($ty:ty => $name:expr),* $(,)?) => { $(
+macro_rules! impl_alphabet_compress_model {
+    ($($ty:ty),* $(,)?) => { $(
         impl CompressModel for $ty {
-            const HAS_FREQ_TABLE: bool = true;
-
-            fn build_for_compress(data: &[u8]) -> (Self, Option<[u32; ALPHABET_SIZE]>) {
-                let mask = active_mask_from_data(data);
-                let freq = mask_to_freq(&mask);
-                (Self::new_with_active(&mask), Some(freq))
+            fn build_for_compress(_data: &[u8], alphabet: &[u8]) -> (Self, Vec<u8>) {
+                (Self::new_with_alphabet(alphabet), Vec::new())
             }
 
-            fn build_from_header(frequencies: Option<&[u32; ALPHABET_SIZE]>) -> Self {
-                let mask = freq_to_mask(
-                    frequencies.expect(concat!($name, " decompression requires the alphabet table")),
-                );
-                Self::new_with_active(&mask)
+            fn build_from_header(alphabet: &[u8], _additions: HashMap<u32, u8>, _model_metadata: &[u8]) -> Self {
+                Self::new_with_alphabet(alphabet)
             }
         }
     )* };
 }
 
-impl_ppm_compress_model!(
-    PpmModel     => "PpmLite",
-    PpmzModel    => "PpmZ",
-    PpmdModel    => "PpmD",
-    PpmStarModel => "PpmStar",
-    Lz77Model    => "Lz77",
-    Lz78Model    => "Lz78",
-    CMixModel    => "CMix",
-    FxCmixModel  => "FxCmix",
+impl_alphabet_compress_model!(
+    PpmModel,
+    PpmzModel,
+    PpmdModel,
+    PpmStarModel,
+    Lz77Model,
+    Lz78Model,
+    CMixModel,
+    FxCmixModel,
 );
 
 // ── Single-source model registry ─────────────────────────────────────────────
@@ -235,10 +216,6 @@ macro_rules! define_models {
         $(#[$meta:meta])*
         $variant:ident = $disc:expr, $label:expr, $model_ty:ty;
     )*) => {
-        /// Identifies which probability model was used to compress a file.
-        ///
-        /// Stored as a single byte in the compressed-file header so the
-        /// decompressor can reconstruct the exact same model.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
         #[repr(u8)]
         pub enum ModelKind {
@@ -249,20 +226,11 @@ macro_rules! define_models {
         }
 
         impl ModelKind {
-            /// All supported model kinds, in definition order.
             pub const ALL: &'static [ModelKind] = &[$(ModelKind::$variant),*];
 
-            /// Human-readable label for display and logging.
             pub fn label(self) -> &'static str {
                 match self {
                     $(ModelKind::$variant => $label,)*
-                }
-            }
-
-            /// Whether this model stores a frequency / alphabet table in the header.
-            pub fn has_freq_table(self) -> bool {
-                match self {
-                    $(ModelKind::$variant => <$model_ty as CompressModel>::HAS_FREQ_TABLE,)*
                 }
             }
         }
@@ -281,10 +249,6 @@ macro_rules! define_models {
             }
         }
 
-        /// Runtime-selected model that wraps every concrete variant.
-        ///
-        /// Uses enum dispatch (zero-cost) rather than trait objects.
-        /// Construct via [`DynModel::for_compress`] or [`DynModel::from_header`].
         pub enum DynModel {
             $(
                 $(#[$meta])*
@@ -293,29 +257,25 @@ macro_rules! define_models {
         }
 
         impl DynModel {
-            /// Builds the model for compression.
-            ///
-            /// Returns the model and an optional frequency table
-            /// (to be stored in the header).
-            pub fn for_compress(kind: ModelKind, data: &[u8]) -> (Self, Option<[u32; ALPHABET_SIZE]>) {
+            pub fn for_compress(kind: ModelKind, data: &[u8], alphabet: &[u8]) -> (Self, Vec<u8>) {
                 match kind {
                     $(ModelKind::$variant => {
-                        let (m, f) = <$model_ty as CompressModel>::build_for_compress(data);
-                        (DynModel::$variant(m), f)
+                        let (m, meta) = <$model_ty as CompressModel>::build_for_compress(data, alphabet);
+                        (DynModel::$variant(m), meta)
                     })*
                 }
             }
 
-            /// Reconstructs the model for decompression from header data.
-            ///
-            /// # Panics
-            ///
-            /// Panics when `frequencies` is `None` for a model that requires it.
-            pub fn from_header(kind: ModelKind, frequencies: Option<&[u32; ALPHABET_SIZE]>) -> Self {
+            pub fn from_header(
+                kind: ModelKind,
+                alphabet: &[u8],
+                additions: HashMap<u32, u8>,
+                model_metadata: &[u8],
+            ) -> Self {
                 match kind {
                     $(ModelKind::$variant => {
                         DynModel::$variant(
-                            <$model_ty as CompressModel>::build_from_header(frequencies),
+                            <$model_ty as CompressModel>::build_from_header(alphabet, additions, model_metadata),
                         )
                     })*
                 }
@@ -328,26 +288,39 @@ macro_rules! define_models {
             type ValueError = std::convert::Infallible;
 
             fn probability(
-                &self,
+                &mut self,
                 symbol: Option<&u8>,
+                index: u32,
             ) -> Result<std::ops::Range<u32>, Self::ValueError> {
-                match self { $(DynModel::$variant(m) => m.probability(symbol),)* }
+                match self { $(DynModel::$variant(m) => m.probability(symbol, index),)* }
             }
 
-            fn symbol(&self, value: u32) -> Option<u8> {
-                match self { $(DynModel::$variant(m) => m.symbol(value),)* }
+            fn symbol(&mut self, value: u32, index: u32) -> Option<u8> {
+                match self { $(DynModel::$variant(m) => m.symbol(value, index),)* }
             }
 
-            fn max_denominator(&self) -> u32 {
+            fn max_denominator(&mut self) -> u32 {
                 MAX_DENOM
             }
 
-            fn denominator(&self) -> u32 {
+            fn denominator(&mut self) -> u32 {
                 match self { $(DynModel::$variant(m) => m.denominator(),)* }
             }
 
-            fn update(&mut self, symbol: Option<&u8>) {
-                match self { $(DynModel::$variant(m) => m.update(symbol),)* }
+            fn update(&mut self, symbol: Option<&u8>, index: u32) {
+                match self { $(DynModel::$variant(m) => m.update(symbol, index),)* }
+            }
+
+            fn alphabet(&mut self) -> Vec<u8> {
+                match self { $(DynModel::$variant(m) => m.alphabet(),)* }
+            }
+
+            fn add_symbol_to_alphabet(&mut self, symbol: u8, index: u32) {
+                match self { $(DynModel::$variant(m) => m.add_symbol_to_alphabet(symbol, index),)* }
+            }
+
+            fn alphabet_additions(&mut self) -> HashMap<u32, u8> {
+                match self { $(DynModel::$variant(m) => m.alphabet_additions(),)* }
             }
         }
     };

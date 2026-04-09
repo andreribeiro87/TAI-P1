@@ -1,170 +1,186 @@
 //! Fixed-order adaptive Markov byte models for arithmetic coding.
 //!
-//! # Overview
-//!
-//! Three model orders are available, all sharing the same design principles:
-//!
-//! | Model           | Context window | RAM (worst-case)       |
-//! |-----------------|----------------|------------------------|
-//! | [`Order1Model`] | last 1 byte    | ≈ 130 KB               |
-//! | [`Order2Model`] | last 2 bytes   | ≈ 33 MB                |
-//! | [`Order3Model`] | last 3 bytes   | ≤ 1 GB (lazy HashMap)  |
-//!
-//! ## Laplace smoothing
-//!
-//! Every `(context, symbol)` pair is initialised with count = 1.  This
-//! guarantees a non-zero probability for every symbol in every context and
-//! eliminates the need for back-off or escape codes.
-//!
-//! ## Adaptive rescaling
-//!
-//! When the cumulative frequency sum for a context reaches [`MAX_DENOM`], all
-//! counts for that context are halved (floor division, minimum 1) before the
-//! new count is added.  This keeps the denominator within the range the
-//! arithmetic coder can handle.
-//!
-//! ## Context symmetry
-//!
-//! The context window is part of the model state and advances automatically
-//! inside [`Model::update`].  Because the arithmetic-coding crate calls
-//! `update` after every encoded *and* decoded symbol, both encoder and decoder
-//! stay in identical state without storing any context information in the
-//! compressed header.
-//!
-//! ## Credit
-//!
-//! The arithmetic-coding crate used for the range-coding stage is authored by
-//! Jordan – <https://crates.io/crates/arithmetic-coding>.
+//! Credit: Jordan – <https://crates.io/crates/arithmetic-coding>
 
+use std::collections::HashMap;
 use std::ops::Range;
 
 use arithmetic_coding::Model;
 
-use super::{ALPHABET_SIZE, NUM_SLOTS};
+use super::ALPHABET_SIZE;
 
-/// Maximum cumulative frequency (denominator) allowed per context.
-///
-/// The 32-bit arithmetic coder maintains an internal range of at least `2^16`
-/// after each renormalisation step, so `MAX_DENOM` must stay below that bound.
-/// `2^14 = 16 384` matches the value used by [`crate::model::MAX_DENOM`] and
-/// leaves comfortable headroom for all 257 probability slots.
 pub const MAX_DENOM: u32 = 1 << 14;
 
 // ── Per-context frequency entry ───────────────────────────────────────────────
 
-/// Per-context frequency counts and their running total.
-///
-/// `counts[0..=255]` correspond to byte values `0x00..=0xFF`.
-/// `counts[256]` is reserved for the EOF sentinel (encoded as `None`).
-///
-/// Individual counts are stored as `u16`; the rescaling policy keeps each
-/// value well below `u16::MAX` in practice.
 #[derive(Clone)]
 struct FreqEntry {
-    counts: [u16; NUM_SLOTS],
-    cumul: [u32; NUM_SLOTS + 1],
+    counts: Vec<u16>,
+    cumul: Vec<u32>,
     total: u32,
+    num_slots: usize,
 }
 
 impl FreqEntry {
-    /// Returns a new entry with Laplace smoothing (all counts initialised to 1).
-    #[inline]
-    fn laplace() -> Self {
-        let mut cumul = [0u32; NUM_SLOTS + 1];
-        for i in 0..NUM_SLOTS {
+    fn laplace(num_slots: usize) -> Self {
+        let mut cumul = vec![0u32; num_slots + 1];
+        for i in 0..num_slots {
             cumul[i + 1] = (i + 1) as u32;
         }
         Self {
-            counts: [1; NUM_SLOTS],
+            counts: vec![1; num_slots],
             cumul,
-            total: NUM_SLOTS as u32,
+            total: num_slots as u32,
+            num_slots,
         }
     }
 
-    /// Returns the probability range `[lower, upper)` for `symbol`.
-    ///
-    /// `None` maps to the EOF sentinel at slot index 256.
-    ///
-    /// The probability of a symbol is `counts[idx] / total`; the range
-    /// represents the corresponding sub-interval of `[0, total)`.
     #[inline]
-    fn probability(&self, symbol: Option<&u8>) -> Range<u32> {
-        let idx = symbol.map_or(NUM_SLOTS - 1, |&b| b as usize);
-        self.cumul[idx]..self.cumul[idx + 1]
+    fn probability(&self, slot: usize) -> Range<u32> {
+        self.cumul[slot]..self.cumul[slot + 1]
     }
 
-    /// Returns the symbol whose probability interval contains `value`.
-    ///
-    /// Returns `None` when `value` falls in the EOF sentinel interval.
-    /// Performs a linear scan in O(256) — acceptable because this is called
-    /// once per decoded symbol and the inner loop is branch-predictor-friendly.
     #[inline]
-    fn symbol(&self, value: u32) -> Option<u8> {
-        let idx = self
-            .cumul
+    fn symbol(&self, value: u32) -> usize {
+        self.cumul
             .partition_point(|&c| c <= value)
-            .saturating_sub(1);
-        if idx < ALPHABET_SIZE {
-            Some(idx as u8)
-        } else {
-            None
-        }
+            .saturating_sub(1)
     }
 
-    /// Increments the count for `symbol`, rescaling the entire entry first if
-    /// `total` has already reached [`MAX_DENOM`].
-    ///
-    /// Rescaling halves every count (floor division) while keeping a minimum
-    /// of 1, then recomputes `total` from scratch to avoid accumulated error.
-    /// After rescaling the total is guaranteed to be strictly less than
-    /// `MAX_DENOM`, so the subsequent increment keeps the invariant
-    /// `total ≤ MAX_DENOM`.
     #[inline]
-    fn update(&mut self, symbol: Option<&u8>) {
+    fn update(&mut self, slot: usize) {
         if self.total >= MAX_DENOM {
             for c in self.counts.iter_mut() {
                 *c = ((*c as u32) / 2).max(1) as u16;
             }
             self.cumul[0] = 0;
-            for i in 0..NUM_SLOTS {
+            for i in 0..self.num_slots {
                 self.cumul[i + 1] = self.cumul[i] + self.counts[i] as u32;
             }
-            self.total = self.cumul[NUM_SLOTS];
+            self.total = self.cumul[self.num_slots];
         }
-        let idx = symbol.map_or(NUM_SLOTS - 1, |&b| b as usize);
-        self.counts[idx] += 1;
+        self.counts[slot] += 1;
         self.total += 1;
-        for i in (idx + 1)..=NUM_SLOTS {
+        for i in (slot + 1)..=self.num_slots {
             self.cumul[i] += 1;
         }
     }
 }
 
+// ── Shared alphabet helpers ───────────────────────────────────────────────────
+
+fn build_markov_alphabet(alphabet: &[u8]) -> ([u16; ALPHABET_SIZE], Vec<u8>, usize) {
+    let num_slots = alphabet.len();
+    let mut byte_to_slot = [u16::MAX; ALPHABET_SIZE];
+    let mut slot_to_byte = Vec::with_capacity(num_slots);
+    for (i, &b) in alphabet.iter().enumerate() {
+        byte_to_slot[b as usize] = i as u16;
+        slot_to_byte.push(b);
+    }
+    (byte_to_slot, slot_to_byte, num_slots)
+}
+
+// ── Shared Model trait boilerplate ────────────────────────────────────────────
+
+macro_rules! impl_markov_model_trait {
+    ($Model:ty, $entry_fn:ident) => {
+        impl Model for $Model {
+            type B = u32;
+            type Symbol = u8;
+            type ValueError = std::convert::Infallible;
+
+            fn probability(
+                &mut self,
+                symbol: Option<&u8>,
+                _index: u32,
+            ) -> Result<Range<u32>, Self::ValueError> {
+                let slot = symbol
+                    .map(|&b| self.byte_to_slot[b as usize] as usize)
+                    .expect("MarkovModel: EOF not supported");
+                Ok(self.$entry_fn().probability(slot))
+            }
+
+            fn symbol(&mut self, value: u32, _index: u32) -> Option<u8> {
+                let idx = self.$entry_fn().symbol(value);
+                if idx >= self.num_slots {
+                    None
+                } else {
+                    Some(self.slot_to_byte[idx])
+                }
+            }
+
+            fn max_denominator(&mut self) -> u32 {
+                MAX_DENOM
+            }
+
+            fn denominator(&mut self) -> u32 {
+                self.$entry_fn().total
+            }
+
+            fn update(&mut self, symbol: Option<&u8>, _index: u32) {
+                let slot = symbol
+                    .map(|&b| self.byte_to_slot[b as usize] as usize)
+                    .expect("MarkovModel: EOF not supported");
+                self.update_impl(slot);
+                if let Some(&b) = symbol {
+                    self.advance_context(b);
+                }
+            }
+
+            fn alphabet(&mut self) -> Vec<u8> {
+                self.slot_to_byte.clone()
+            }
+
+            fn add_symbol_to_alphabet(&mut self, _symbol: u8, _index: u32) {}
+
+            fn alphabet_additions(&mut self) -> HashMap<u32, u8> {
+                HashMap::new()
+            }
+        }
+    };
+}
+
 // ── Order-1 model ─────────────────────────────────────────────────────────────
 
-/// Adaptive first-order Markov model (bigram context).
-///
-/// Maintains one frequency table per byte value (256 tables total).  The
-/// probability distribution for the next symbol is conditioned on the single
-/// byte that was observed most recently.
-///
-/// The initial context is `0x00`; both encoder and decoder begin from the
-/// same state and stay synchronised through the shared `update` calls.
-///
-/// **Memory footprint:** 256 × (257 × 2 + 4) bytes ≈ **130 KB** (heap).
 pub struct Order1Model {
+    byte_to_slot: [u16; ALPHABET_SIZE],
+    slot_to_byte: Vec<u8>,
+    num_slots: usize,
     tables: Box<[FreqEntry]>,
     ctx: u8,
 }
 
 impl Order1Model {
-    /// Creates a new model with Laplace-smoothed priors and context `0x00`.
     pub fn new() -> Self {
+        let alphabet: Vec<u8> = (0u8..=255).collect();
+        Self::new_with_alphabet(&alphabet)
+    }
+
+    pub fn new_with_alphabet(alphabet: &[u8]) -> Self {
+        let (byte_to_slot, slot_to_byte, num_slots) = build_markov_alphabet(alphabet);
         let tables = (0..ALPHABET_SIZE)
-            .map(|_| FreqEntry::laplace())
+            .map(|_| FreqEntry::laplace(num_slots))
             .collect::<Vec<_>>()
             .into_boxed_slice();
-        Self { tables, ctx: 0 }
+        Self {
+            byte_to_slot,
+            slot_to_byte,
+            num_slots,
+            tables,
+            ctx: 0,
+        }
+    }
+
+    fn current_entry(&self) -> &FreqEntry {
+        &self.tables[self.ctx as usize]
+    }
+
+    fn update_impl(&mut self, slot: usize) {
+        self.tables[self.ctx as usize].update(slot);
+    }
+
+    fn advance_context(&mut self, b: u8) {
+        self.ctx = b;
     }
 }
 
@@ -174,71 +190,57 @@ impl Default for Order1Model {
     }
 }
 
-impl Model for Order1Model {
-    type B = u32;
-    type Symbol = u8;
-    type ValueError = std::convert::Infallible;
-
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        Ok(self.tables[self.ctx as usize].probability(symbol))
-    }
-
-    fn symbol(&self, value: u32) -> Option<u8> {
-        self.tables[self.ctx as usize].symbol(value)
-    }
-
-    fn max_denominator(&self) -> u32 {
-        MAX_DENOM
-    }
-
-    fn denominator(&self) -> u32 {
-        self.tables[self.ctx as usize].total
-    }
-
-    fn update(&mut self, symbol: Option<&u8>) {
-        self.tables[self.ctx as usize].update(symbol);
-        if let Some(&b) = symbol {
-            self.ctx = b;
-        }
-    }
-}
+impl_markov_model_trait!(Order1Model, current_entry);
 
 // ── Order-2 model ─────────────────────────────────────────────────────────────
 
-/// Packs two context bytes into a flat table index.
 #[inline(always)]
 fn order2_key(hi: u8, lo: u8) -> usize {
     (hi as usize) * ALPHABET_SIZE + lo as usize
 }
 
-/// Adaptive second-order Markov model (trigram context).
-///
-/// Maintains one frequency table per ordered pair of the two most recently
-/// observed bytes (65 536 tables total).  Larger contexts allow sharper
-/// predictions at the cost of higher memory usage.
-///
-/// The initial context is `(0x00, 0x00)`; both encoder and decoder begin from
-/// identical state and stay synchronised automatically.
-///
-/// **Memory footprint:** 65 536 × (257 × 2 + 4) bytes ≈ **33 MB** (heap).
 pub struct Order2Model {
+    byte_to_slot: [u16; ALPHABET_SIZE],
+    slot_to_byte: Vec<u8>,
+    num_slots: usize,
     tables: Box<[FreqEntry]>,
     ctx_hi: u8,
     ctx_lo: u8,
 }
 
 impl Order2Model {
-    /// Creates a new model with Laplace-smoothed priors and context `(0x00, 0x00)`.
     pub fn new() -> Self {
+        let alphabet: Vec<u8> = (0u8..=255).collect();
+        Self::new_with_alphabet(&alphabet)
+    }
+
+    pub fn new_with_alphabet(alphabet: &[u8]) -> Self {
+        let (byte_to_slot, slot_to_byte, num_slots) = build_markov_alphabet(alphabet);
         let tables = (0..ALPHABET_SIZE * ALPHABET_SIZE)
-            .map(|_| FreqEntry::laplace())
+            .map(|_| FreqEntry::laplace(num_slots))
             .collect::<Vec<_>>()
             .into_boxed_slice();
         Self {
+            byte_to_slot,
+            slot_to_byte,
+            num_slots,
             tables,
             ctx_hi: 0,
             ctx_lo: 0,
         }
+    }
+
+    fn current_entry(&self) -> &FreqEntry {
+        &self.tables[order2_key(self.ctx_hi, self.ctx_lo)]
+    }
+
+    fn update_impl(&mut self, slot: usize) {
+        self.tables[order2_key(self.ctx_hi, self.ctx_lo)].update(slot);
+    }
+
+    fn advance_context(&mut self, b: u8) {
+        self.ctx_hi = self.ctx_lo;
+        self.ctx_lo = b;
     }
 }
 
@@ -248,85 +250,62 @@ impl Default for Order2Model {
     }
 }
 
-impl Model for Order2Model {
-    type B = u32;
-    type Symbol = u8;
-    type ValueError = std::convert::Infallible;
-
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        Ok(self.tables[order2_key(self.ctx_hi, self.ctx_lo)].probability(symbol))
-    }
-
-    fn symbol(&self, value: u32) -> Option<u8> {
-        self.tables[order2_key(self.ctx_hi, self.ctx_lo)].symbol(value)
-    }
-
-    fn max_denominator(&self) -> u32 {
-        MAX_DENOM
-    }
-
-    fn denominator(&self) -> u32 {
-        self.tables[order2_key(self.ctx_hi, self.ctx_lo)].total
-    }
-
-    fn update(&mut self, symbol: Option<&u8>) {
-        self.tables[order2_key(self.ctx_hi, self.ctx_lo)].update(symbol);
-        if let Some(&b) = symbol {
-            self.ctx_hi = self.ctx_lo;
-            self.ctx_lo = b;
-        }
-    }
-}
+impl_markov_model_trait!(Order2Model, current_entry);
 
 // ── Order-3 model ─────────────────────────────────────────────────────────────
 
-/// Maximum number of distinct 3-byte contexts held in [`Order3Model`].
-///
-/// At this limit the per-context data consumes at most
-/// `MAX_ORDER3_CONTEXTS × 522 bytes ≈ 1 GB`.
 const MAX_ORDER3_CONTEXTS: usize = 1_500_000;
 
-/// Adaptive third-order Markov model (4-gram context).
-///
-/// Because 256³ = 16 777 216 possible contexts would require ≈ 8 GB of
-/// pre-allocated memory, this model allocates frequency tables lazily using a
-/// [`HashMap`].  Only 3-byte contexts that have actually been observed consume
-/// memory.
-///
-/// When a context is encountered for the first time a fresh Laplace-smoothed
-/// table is created and immediately updated with the current symbol.  Once the
-/// table reaches [`MAX_ORDER3_CONTEXTS`] entries no new contexts are
-/// registered; those unseen contexts use a read-only shared Laplace prior for
-/// probability queries but are otherwise skipped during updates.
-///
-/// **Memory footprint:** at most `MAX_ORDER3_CONTEXTS × 522 bytes ≈ 1 GB`.
-///
-/// [`HashMap`]: std::collections::HashMap
 pub struct Order3Model {
+    byte_to_slot: [u16; ALPHABET_SIZE],
+    slot_to_byte: Vec<u8>,
+    num_slots: usize,
     tables: std::collections::HashMap<u32, FreqEntry>,
     fallback: FreqEntry,
     win: [u8; 3],
 }
 
 impl Order3Model {
-    /// Creates a new model with an empty context map and context `(0, 0, 0)`.
     pub fn new() -> Self {
+        let alphabet: Vec<u8> = (0u8..=255).collect();
+        Self::new_with_alphabet(&alphabet)
+    }
+
+    pub fn new_with_alphabet(alphabet: &[u8]) -> Self {
+        let (byte_to_slot, slot_to_byte, num_slots) = build_markov_alphabet(alphabet);
         Self {
+            byte_to_slot,
+            slot_to_byte,
+            num_slots,
             tables: std::collections::HashMap::new(),
-            fallback: FreqEntry::laplace(),
+            fallback: FreqEntry::laplace(num_slots),
             win: [0; 3],
         }
     }
 
-    /// Encodes the current 3-byte window as a `u32` context key.
     #[inline(always)]
     fn context_key(&self) -> u32 {
         (self.win[0] as u32) << 16 | (self.win[1] as u32) << 8 | self.win[2] as u32
     }
 
-    /// Advances the sliding context window by one byte.
-    #[inline(always)]
-    fn advance_window(&mut self, b: u8) {
+    fn current_entry(&self) -> &FreqEntry {
+        self.tables
+            .get(&self.context_key())
+            .unwrap_or(&self.fallback)
+    }
+
+    fn update_impl(&mut self, slot: usize) {
+        let key = self.context_key();
+        if let Some(entry) = self.tables.get_mut(&key) {
+            entry.update(slot);
+        } else if self.tables.len() < MAX_ORDER3_CONTEXTS {
+            let mut entry = FreqEntry::laplace(self.num_slots);
+            entry.update(slot);
+            self.tables.insert(key, entry);
+        }
+    }
+
+    fn advance_context(&mut self, b: u8) {
         self.win[0] = self.win[1];
         self.win[1] = self.win[2];
         self.win[2] = b;
@@ -339,51 +318,4 @@ impl Default for Order3Model {
     }
 }
 
-impl Model for Order3Model {
-    type B = u32;
-    type Symbol = u8;
-    type ValueError = std::convert::Infallible;
-
-    fn probability(&self, symbol: Option<&u8>) -> Result<Range<u32>, Self::ValueError> {
-        let entry = self
-            .tables
-            .get(&self.context_key())
-            .unwrap_or(&self.fallback);
-        Ok(entry.probability(symbol))
-    }
-
-    fn symbol(&self, value: u32) -> Option<u8> {
-        let entry = self
-            .tables
-            .get(&self.context_key())
-            .unwrap_or(&self.fallback);
-        entry.symbol(value)
-    }
-
-    fn max_denominator(&self) -> u32 {
-        MAX_DENOM
-    }
-
-    fn denominator(&self) -> u32 {
-        self.tables
-            .get(&self.context_key())
-            .map_or(self.fallback.total, |e| e.total)
-    }
-
-    fn update(&mut self, symbol: Option<&u8>) {
-        let key = self.context_key();
-        if let Some(entry) = self.tables.get_mut(&key) {
-            entry.update(symbol);
-        } else if self.tables.len() < MAX_ORDER3_CONTEXTS {
-            let mut entry = FreqEntry::laplace();
-            entry.update(symbol);
-            self.tables.insert(key, entry);
-        }
-        // At capacity with an unseen context: advance the window without
-        // creating a new entry — the fallback Laplace prior is used on both
-        // encoder and decoder sides, keeping them in sync.
-        if let Some(&b) = symbol {
-            self.advance_window(b);
-        }
-    }
-}
+impl_markov_model_trait!(Order3Model, current_entry);

@@ -20,7 +20,7 @@ pub use lz77::Lz77Model;
 pub use lz78::Lz78Model;
 
 // Re-export shared constants so submodules can use `super::{…}` uniformly.
-pub(crate) use super::{ALPHABET_SIZE, MAX_DENOM, NUM_SLOTS};
+pub(crate) use super::{ALPHABET_SIZE, MAX_DENOM};
 
 /// Fixed-point fractional bits for blend-weight arithmetic.
 pub(crate) const FP_BITS: u32 = 24;
@@ -30,23 +30,19 @@ pub(crate) const FP_ONE: u64 = 1u64 << FP_BITS;
 
 // ── Shared alphabet builder ───────────────────────────────────────────────────
 
-/// Builds `byte_to_slot` / `slot_to_byte` lookup tables from an active-byte mask.
+/// Builds `byte_to_slot` / `slot_to_byte` lookup tables from a sorted alphabet.
 ///
 /// Returns `(byte_to_slot, slot_to_byte, num_slots)` where `num_slots`
-/// includes one extra slot for the EOF sentinel.  `byte_to_slot[b] == u16::MAX`
-/// means byte `b` is inactive.
+/// equals the alphabet length (no EOF sentinel).
 pub(crate) fn build_alphabet(
-    active: &[bool; ALPHABET_SIZE],
+    alphabet: &[u8],
 ) -> ([u16; ALPHABET_SIZE], Vec<u8>, usize) {
     let mut byte_to_slot = [u16::MAX; ALPHABET_SIZE];
-    let mut slot_to_byte: Vec<u8> = Vec::new();
-    for (b, &is_active) in active.iter().enumerate() {
-        if is_active {
-            byte_to_slot[b] = slot_to_byte.len() as u16;
-            slot_to_byte.push(b as u8);
-        }
+    let slot_to_byte: Vec<u8> = alphabet.to_vec();
+    let num_slots = alphabet.len();
+    for (i, &b) in alphabet.iter().enumerate() {
+        byte_to_slot[b as usize] = i as u16;
     }
-    let num_slots = slot_to_byte.len() + 1;
     (byte_to_slot, slot_to_byte, num_slots)
 }
 

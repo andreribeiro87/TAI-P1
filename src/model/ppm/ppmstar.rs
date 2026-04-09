@@ -61,7 +61,7 @@ use std::collections::hash_map::Entry;
 use std::collections::HashMap;
 
 use super::{build_alphabet, scale_blend_to_cumul, ContextEntry, LaplaceEntry};
-use super::{ALPHABET_SIZE, NUM_SLOTS};
+use super::ALPHABET_SIZE;
 
 /// Maximum context order used by [`PpmStarModel`].
 pub const MAX_ORDER: usize = 16;
@@ -155,8 +155,8 @@ pub struct PpmStarModel {
 impl PpmStarModel {
     /// Constructs a model covering only the bytes flagged `true` in `active`
     /// plus the EOF sentinel.
-    pub fn new_with_active(active: &[bool; ALPHABET_SIZE]) -> Self {
-        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(active);
+    pub fn new_with_alphabet(alphabet: &[u8]) -> Self {
+        let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(alphabet);
 
         let entries1_counts = vec![0u16; ALPHABET_SIZE * num_slots].into_boxed_slice();
         let entries1_unique = vec![0u16; ALPHABET_SIZE].into_boxed_slice();
@@ -210,11 +210,9 @@ impl PpmStarModel {
         self.entries1_total[ctx] += 1;
     }
 
-    /// Constructs a model covering all 256 byte values plus EOF.
-    ///
-    /// Intended for unit tests.
     pub fn new() -> Self {
-        Self::new_with_active(&[true; ALPHABET_SIZE])
+        let alphabet: Vec<u8> = (0..=255).collect();
+        Self::new_with_alphabet(&alphabet)
     }
 
     /// Returns the order-k context key packed into a `u64`.
@@ -249,10 +247,10 @@ impl PpmStarModel {
     fn rebuild_cumul(&mut self) {
         let ns = self.num_slots;
 
-        let mut blend_arr = [0u64; NUM_SLOTS];
+        let mut blend_arr = [0u64; ALPHABET_SIZE];
         let blend = &mut blend_arr[..ns];
 
-        let mut excl_arr = [false; NUM_SLOTS];
+        let mut excl_arr = [false; ALPHABET_SIZE];
         let excl = &mut excl_arr[..ns];
 
         let mut weight: u64 = FP_ONE;
@@ -320,10 +318,8 @@ impl PpmStarModel {
 
     /// Updates all matching context tables and advances the context registers.
     fn update_tables_and_advance(&mut self, symbol: Option<&u8>) {
-        let slot = match symbol {
-            None => self.num_slots - 1,
-            Some(&b) => self.byte_to_slot[b as usize] as usize,
-        };
+        let b = *symbol.expect("EOF not supported");
+        let slot = self.byte_to_slot[b as usize] as usize;
 
         self.entry0.update(slot);
 
@@ -348,12 +344,9 @@ impl PpmStarModel {
             }
         }
 
-        if let Some(&b) = symbol {
-            // Carry the highest byte of ctx_buf into ctx_buf_hi.
-            self.ctx_buf_hi = (self.ctx_buf_hi << 8) | (self.ctx_buf >> 56);
-            self.ctx_buf = (self.ctx_buf << 8) | b as u64;
-            self.seen = (self.seen + 1).min(MAX_ORDER);
-        }
+        self.ctx_buf_hi = (self.ctx_buf_hi << 8) | (self.ctx_buf >> 56);
+        self.ctx_buf = (self.ctx_buf << 8) | b as u64;
+        self.seen = (self.seen + 1).min(MAX_ORDER);
     }
 }
 
