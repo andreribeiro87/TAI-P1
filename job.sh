@@ -3,11 +3,59 @@
 #SBATCH --nodelist=atari
 #SBATCH --cpus-per-task=30
 #SBATCH --threads-per-core=2
-#SBATCH --job-name=MLP-compressor
-#SBATCH --output=MLP-compressor_%j.out
-#SBATCH --error=MLP-compressor_%j.err
-#SBATCH --gres=gpu:1
+#SBATCH --job-name=xgb-compressor
+#SBATCH --output=xgb-compressor_%j.out
+#SBATCH --error=xgb-compressor_%j.err
+#SBATCH --gres=gpu:2
+# cd ml
 
-cd ml
+export PYTHONUNBUFFERED=1
 
-PYTHON_GIL=0 uv run main.py train-reorder -c ../train-data --document-scope top_level
+export WANDB_ENTITY="andreribeiro87-universidade-de-aveiro"
+export WANDB_API_KEY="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"
+
+export PYTHON_GIL=0
+
+
+# uv run main.py train-reorder -c ../train-data  --io-workers 60  2>&1
+
+# uv run main.py train-reorder -c ../train-data-images  --io-workers 60 --domain image   2>&1
+
+# uv run main.py train-xgb -c ../train-data  --device cuda --io-workers 60 2>&1
+
+# uv run main.py train-xgb -c ../train-data-images  --device cuda --io-workers 60 2>&1
+
+
+# uv run main.py train-reorder -c ../train-data-images --domain image --io-workers 60 2>&1
+
+
+# uv run main.py train-knn --corpus-dir ../train-data 2>&1
+# uv run main.py train-mondrian --corpus-dir ../train-data 2>&1
+
+uv run nexus-ml label-chunks \
+  --corpus-dir train-data \
+  --output-dir eda_output/chunk_labels_text_full_ratio \
+  --domain text \
+  --block-size 65536 \
+  --objective ratio \
+  --parallel-mode auto 2>&1
+
+uv run nexus-ml train-reorder \
+  --chunk-labels-dir eda_output/chunk_labels_text_full_ratio \
+  --domain text \
+  --output-dir ml/weights \
+  --epochs 100 \
+  --batch-size 512 \
+  --hidden-dim 96 \
+  --lr 0.001 \
+  --device auto 2>&1
+
+uv run nexus-ml train-xgb \
+  --chunk-labels-dir eda_output/chunk_labels_text_full_ratio \
+  --output-dir ml/weights \
+  --mode empirical-models \
+  --objective ratio \
+  --transform-mode learned-reorder \
+  --block-size 65536 \
+  --device auto 2>&1
+  

@@ -48,4 +48,19 @@ train-data-images/
 
 .cursor/
 
-**/cache/
+**/cache**/
+
+ml/wandb
+
+ml/weights**
+weights**
+wandb**
+
+xgb-compressor*.err
+xgb-compressor*.out
+RWKV-compressor*.out
+RWKV-compressor*.err
+
+*.tar.gz
+
+eda_output/**
