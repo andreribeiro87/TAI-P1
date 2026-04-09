@@ -212,7 +212,7 @@ def label_chunks(
     domain: str = typer.Option(
         "text",
         "--domain",
-        help="Chunk-label domain: text or random",
+        help="Chunk-label domain: text, image, or random",
     ),
     block_size: int = typer.Option(
         65_536,

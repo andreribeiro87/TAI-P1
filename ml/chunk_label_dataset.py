@@ -110,8 +110,8 @@ PROFILE_FEATURE_COLUMNS: list[str] = [
 
 def _normalize_domain(domain: str) -> str:
     normalized = domain.strip().lower()
-    if normalized not in {"text", "random"}:
-        raise ValueError("domain must be one of: text, random")
+    if normalized not in {"text", "image", "random"}:
+        raise ValueError("domain must be one of: text, image, random")
     return normalized
 
 
