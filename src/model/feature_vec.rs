@@ -4,29 +4,32 @@
 //! models. The 41-dimensional feature vector captures various aspects of the
 //! input stream for model prediction.
 
+use std::collections::VecDeque;
+
 pub const FEATURE_DIM: usize = 41;
 
 #[derive(Debug, Clone)]
 pub struct FeatureVecBuilder {
-    window: Vec<u8>,
+    window: VecDeque<u8>,
     histogram: [u32; 256],
 }
 
 impl FeatureVecBuilder {
     pub fn new() -> Self {
         Self {
-            window: Vec::with_capacity(256),
+            window: VecDeque::with_capacity(256),
             histogram: [0u32; 256],
         }
     }
 
     pub fn update(&mut self, byte: u8) {
-        self.window.push(byte);
+        self.window.push_back(byte);
         self.histogram[byte as usize] += 1;
 
         if self.window.len() > 256 {
-            let removed = self.window.remove(0);
-            self.histogram[removed as usize] -= 1;
+            if let Some(removed) = self.window.pop_front() {
+                self.histogram[removed as usize] -= 1;
+            }
         }
     }
 

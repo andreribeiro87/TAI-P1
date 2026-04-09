@@ -434,6 +434,13 @@ define_models! {
 
 impl ModelKind {
     pub fn prefers_identity_transform(self) -> bool {
-        matches!(self, ModelKind::GlibcRandByte)
+        matches!(self, ModelKind::GlibcRandByte | ModelKind::Knn)
+    }
+
+    pub fn min_parallel_block_size(self) -> Option<usize> {
+        match self {
+            ModelKind::Knn => Some(256 * 1024),
+            _ => None,
+        }
     }
 }

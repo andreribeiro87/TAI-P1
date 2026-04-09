@@ -155,7 +155,6 @@ impl From<PyModelKind> for ModelKind {
             PyModelKind::Lz78 => ModelKind::Lz78,
             PyModelKind::CMix => ModelKind::CMix,
             PyModelKind::FxCmix => ModelKind::FxCmix,
-            PyModelKind::Lstm2 => ModelKind::Lstm2,
             PyModelKind::GlibcRandByte => ModelKind::GlibcRandByte,
         }
     }

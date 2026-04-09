@@ -310,6 +310,12 @@ fn default_transform_pipeline_for_model(
     }
 }
 
+fn resolved_parallel_block_size(model: ModelKind, requested: Option<usize>) -> Option<usize> {
+    let requested = requested?;
+    let minimum = model.min_parallel_block_size()?;
+    Some(requested.max(minimum))
+}
+
 fn actions_to_pipeline(actions: &[TransformAction]) -> (Vec<Box<dyn Transformation>>, Vec<String>) {
     let names: Vec<String> = if actions.is_empty() {
         vec!["Identity".to_string()]
@@ -450,7 +456,9 @@ fn build_byte_exact_cli_plan(
     };
 
     let (chain, transform_names) = if auto_transforms {
-        if let Some(actions) = &plan.transform_actions {
+        if model.prefers_identity_transform() {
+            default_transform_pipeline_for_model(model, data)
+        } else if let Some(actions) = &plan.transform_actions {
             actions_to_pipeline(actions)
         } else {
             default_transform_pipeline_for_model(model, data)
@@ -618,12 +626,23 @@ fn main() {
                 "transform pipeline: {}",
                 selected_plan.transform_names.join(" → ")
             );
-            if let Some(bs) = block_size {
+            let effective_block_size = resolved_parallel_block_size(selected_plan.model, block_size);
+            if let (Some(requested), Some(effective)) = (block_size, effective_block_size) {
+                if requested != effective {
+                    eprintln!(
+                        "warning: {} relies on long continuous history; clamping --block-size from {} to {} bytes",
+                        selected_plan.model.label(),
+                        requested,
+                        effective,
+                    );
+                }
+            }
+            if let Some(bs) = effective_block_size {
                 println!("parallel block size: {} bytes", bs);
             }
 
             let t0 = Instant::now();
-            let compressed = match block_size {
+            let compressed = match effective_block_size {
                 Some(bs) => compress_parallel(&data, selected_plan.model, bs, &transform_refs),
                 None => compress(&data, selected_plan.model, &transform_refs),
             }

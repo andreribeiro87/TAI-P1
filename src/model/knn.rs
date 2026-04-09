@@ -109,6 +109,7 @@ pub struct VpTree {
     root: Option<Box<VpNode>>,
     points: Vec<[f32; KNN_FEATURE_DIM]>,
     byte_labels: Vec<u8>,
+    active_start: usize,
     needs_rebuild: bool,
     inserts_since_rebuild: usize,
 }
@@ -119,9 +120,20 @@ impl VpTree {
             root: None,
             points: Vec::new(),
             byte_labels: Vec::new(),
+            active_start: 0,
             needs_rebuild: false,
             inserts_since_rebuild: 0,
         }
+    }
+
+    fn compact_front(&mut self) {
+        if self.active_start == 0 {
+            return;
+        }
+
+        self.points.drain(..self.active_start);
+        self.byte_labels.drain(..self.active_start);
+        self.active_start = 0;
     }
 
     fn distance(&self, a: &[f32; KNN_FEATURE_DIM], b: &[f32; KNN_FEATURE_DIM]) -> f32 {
@@ -237,8 +249,14 @@ impl VpTree {
     }
 
     pub fn rebuild(&mut self) {
+        if self.active_start > 0 {
+            self.compact_front();
+        }
+
         if self.points.is_empty() {
             self.root = None;
+            self.needs_rebuild = false;
+            self.inserts_since_rebuild = 0;
             return;
         }
 
@@ -259,6 +277,18 @@ impl VpTree {
         }
 
         idx
+    }
+
+    pub fn trim_to_window(&mut self, window_size: usize) {
+        let active_len = self.len();
+        let max_active_len = window_size.saturating_add(KNN_REBUILD_INTERVAL);
+        if active_len <= max_active_len {
+            return;
+        }
+
+        self.active_start = self.points.len().saturating_sub(window_size);
+        self.needs_rebuild = true;
+        self.inserts_since_rebuild = 0;
     }
 
     fn search_knn(
@@ -346,7 +376,7 @@ impl VpTree {
     }
 
     pub fn query_knn(&mut self, query: &[f32; KNN_FEATURE_DIM], k: usize) -> Vec<(f32, usize)> {
-        if self.root.is_none() && !self.points.is_empty() {
+        if self.root.is_none() && !self.is_empty() {
             self.rebuild();
         }
 
@@ -369,21 +399,12 @@ impl VpTree {
             .collect()
     }
 
-    pub fn remove_oldest(&mut self) {
-        if !self.points.is_empty() {
-            self.points.remove(0);
-            self.byte_labels.remove(0);
-            self.needs_rebuild = true;
-            self.inserts_since_rebuild = 0;
-        }
-    }
-
     pub fn len(&self) -> usize {
-        self.points.len()
+        self.points.len().saturating_sub(self.active_start)
     }
 
     pub fn is_empty(&self) -> bool {
-        self.points.is_empty()
+        self.len() == 0
     }
 
     pub fn get_byte_label(&self, idx: usize) -> Option<u8> {
@@ -617,10 +638,7 @@ impl KnnPredictor {
 
     pub fn update(&mut self, feature: [f32; KNN_FEATURE_DIM], observed_byte: u8) {
         self.vp_tree.insert(feature, observed_byte);
-
-        while self.vp_tree.len() > self.window_size {
-            self.vp_tree.remove_oldest();
-        }
+        self.vp_tree.trim_to_window(self.window_size);
     }
 
     pub fn predict_and_update(
