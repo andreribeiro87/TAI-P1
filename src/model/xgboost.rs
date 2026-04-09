@@ -279,8 +279,12 @@ impl EmpiricalXgbSelector {
         let dir = xgb_weights_dir();
         eprintln!("[xgb] loading empirical selector from {}", dir.display());
         let (metadata_path, metadata) = load_latest_empirical_metadata(&dir)?;
-        eprintln!("[xgb] metadata: {} (feature_dim={}, {} candidates)",
-            metadata_path.display(), metadata.feature_dim, metadata.candidate_names.len());
+        eprintln!(
+            "[xgb] metadata: {} (feature_dim={}, {} candidates)",
+            metadata_path.display(),
+            metadata.feature_dim,
+            metadata.candidate_names.len()
+        );
         if metadata.feature_dim != REORDER_INPUT_DIM {
             eprintln!(
                 "[xgb] WARNING: metadata feature_dim={} but runtime produces REORDER_INPUT_DIM={}; \
@@ -340,7 +344,11 @@ impl EmpiricalXgbSelector {
             if transform_actions.is_empty() {
                 "Identity".to_string()
             } else {
-                transform_actions.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>().join(" → ")
+                transform_actions
+                    .iter()
+                    .map(|a| format!("{a:?}"))
+                    .collect::<Vec<_>>()
+                    .join(" → ")
             }
         );
 
@@ -374,9 +382,17 @@ impl EmpiricalXgbSelector {
             .collect();
         ranked_models.sort_by(|left, right| left.predicted_cost.total_cmp(&right.predicted_cost));
 
-        eprintln!("[xgb] ranked models (top {}):", self.top_k.min(ranked_models.len()));
-        for candidate in ranked_models.iter().take(self.top_k) {
-            eprintln!("  {} — predicted_cost={:.4}", candidate.name, candidate.predicted_cost);
+        eprintln!(
+            "[xgb] all ranked models ({} candidates):",
+            ranked_models.len()
+        );
+        for (i, candidate) in ranked_models.iter().enumerate() {
+            eprintln!(
+                "  #{} {} — predicted_cost={:.4}",
+                i + 1,
+                candidate.name,
+                candidate.predicted_cost
+            );
         }
 
         Ok(RuntimeModelRecommendation {

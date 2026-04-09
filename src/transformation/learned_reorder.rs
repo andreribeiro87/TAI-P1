@@ -41,6 +41,9 @@ pub const REORDER_INPUT_DIM: usize = 32;
 
 struct ReorderMlpWeights {
     hidden_dim: usize,
+    /// Actual input dimension the weights were trained with.
+    /// May differ from `REORDER_INPUT_DIM`; runtime features are zero-padded to match.
+    input_dim: usize,
     input_w: Vec<f32>,
     input_b: Vec<f32>,
     gate_w: Vec<f32>,
@@ -131,7 +134,9 @@ fn init_reorder_mlp() -> Option<ReorderMlpWeights> {
         .or_else(|| try_load_mlp_from_stem("learned_reorder_layer", None, num_chains));
     match &result {
         Some(_) => eprintln!("[reorder] generic reorder MLP loaded from '{dir}'"),
-        None => eprintln!("[reorder] generic reorder MLP not found in '{dir}' (looked for reorder_layer / learned_reorder_layer weights)"),
+        None => eprintln!(
+            "[reorder] generic reorder MLP not found in '{dir}' (looked for reorder_layer / learned_reorder_layer weights)"
+        ),
     }
     result
 }
@@ -147,8 +152,35 @@ fn load_mlp_weights(base: &str, num_chains: usize) -> Option<ReorderMlpWeights> 
     let output_b = load_f32_bin(&format!("{base}4_bias.bin"));
 
     let hidden_dim = input_b.len();
+    if hidden_dim == 0 {
+        return None;
+    }
+
+    // Derive the actual input dimension from the weight matrix shape rather than
+    // hardcoding REORDER_INPUT_DIM. This allows loading weights trained with a
+    // different (e.g. 34) feature dimension; the runtime feature vector is then
+    // zero-padded to match during inference.
+    let input_dim = if input_w.len() % hidden_dim == 0 {
+        input_w.len() / hidden_dim
+    } else {
+        return None;
+    };
+
+    if input_dim < REORDER_INPUT_DIM {
+        eprintln!(
+            "[reorder] WARNING: weight input_dim={input_dim} < REORDER_INPUT_DIM={REORDER_INPUT_DIM} — cannot load"
+        );
+        return None;
+    }
+    if input_dim != REORDER_INPUT_DIM {
+        eprintln!(
+            "[reorder] WARNING: weight input_dim={input_dim} != REORDER_INPUT_DIM={REORDER_INPUT_DIM} — will zero-pad runtime features"
+        );
+    }
+
     let weights = ReorderMlpWeights {
         hidden_dim,
+        input_dim,
         input_w,
         input_b,
         gate_w,
@@ -160,12 +192,11 @@ fn load_mlp_weights(base: &str, num_chains: usize) -> Option<ReorderMlpWeights> 
         logit_mask: Vec::new(),
     };
 
-    if weights.input_w.len() != weights.hidden_dim * REORDER_INPUT_DIM
-        || weights.gate_w.len() != weights.hidden_dim * REORDER_INPUT_DIM
-        || weights.gate_b.len() != weights.hidden_dim
-        || weights.hidden_w.len() != weights.hidden_dim * weights.hidden_dim
-        || weights.hidden_b.len() != weights.hidden_dim
-        || weights.output_w.len() != num_chains * weights.hidden_dim
+    if weights.gate_w.len() != hidden_dim * input_dim
+        || weights.gate_b.len() != hidden_dim
+        || weights.hidden_w.len() != hidden_dim * hidden_dim
+        || weights.hidden_b.len() != hidden_dim
+        || weights.output_w.len() != num_chains * hidden_dim
         || weights.output_b.len() != num_chains
     {
         return None;
@@ -415,13 +446,15 @@ fn mlp_predict(features: &[f32; REORDER_INPUT_DIM], mlp: &ReorderMlpWeights) -> 
     for row_idx in 0..mlp.hidden_dim {
         let mut input_acc = mlp.input_b[row_idx];
         let mut gate_acc = mlp.gate_b[row_idx];
-        let input_row =
-            &mlp.input_w[row_idx * REORDER_INPUT_DIM..(row_idx + 1) * REORDER_INPUT_DIM];
-        let gate_row = &mlp.gate_w[row_idx * REORDER_INPUT_DIM..(row_idx + 1) * REORDER_INPUT_DIM];
+        let input_row = &mlp.input_w[row_idx * mlp.input_dim..(row_idx + 1) * mlp.input_dim];
+        let gate_row = &mlp.gate_w[row_idx * mlp.input_dim..(row_idx + 1) * mlp.input_dim];
         for col_idx in 0..REORDER_INPUT_DIM {
             input_acc += input_row[col_idx] * features[col_idx];
             gate_acc += gate_row[col_idx] * features[col_idx];
         }
+        // Weights at indices REORDER_INPUT_DIM..input_dim correspond to the
+        // extra training features that don't exist at runtime — they are
+        // effectively multiplied by 0.0 (zero-padded), so we skip them.
         hidden[row_idx] = silu(input_acc);
         gated[row_idx] = hidden[row_idx] * sigmoid(gate_acc);
     }
@@ -1180,7 +1213,10 @@ impl TransformPolicy {
         }
 
         if is_likely_random_or_encrypted(data) {
-            eprintln!("[reorder] near-random / encrypted data detected (entropy>{:.2}) — using Identity", features.entropy);
+            eprintln!(
+                "[reorder] near-random / encrypted data detected (entropy>{:.2}) — using Identity",
+                features.entropy
+            );
             return Self {
                 actions: Vec::new(),
             };
@@ -1188,8 +1224,10 @@ impl TransformPolicy {
 
         let mlp_feats = compute_mlp_features(data);
         let domain = detect_reorder_domain(data);
-        eprintln!("[reorder] domain={:?}, block_type={:?}, entropy={:.3}, text_ratio={:.3}",
-            domain, features.block_type, features.entropy, features.text_ratio);
+        eprintln!(
+            "[reorder] domain={:?}, block_type={:?}, entropy={:.3}, text_ratio={:.3}",
+            domain, features.block_type, features.entropy, features.text_ratio
+        );
 
         match domain {
             ReorderDomain::Media => {
