@@ -1,59 +1,121 @@
-//! Build script — generates per-model compress/decompress binary stubs.
-//!
-//! # How it works
-//!
-//! For every entry in [`MODELS`] this script writes two tiny source files
-//! into `src/bin/`:
-//!
-//! * `compress_<suffix>.rs`  — calls `tai_p1::bins::named_compress_main(ModelKind::<Variant>)`
-//! * `decompress_<suffix>.rs` — calls `tai_p1::bins::named_decompress_main()`
-//!
-//! Cargo's default `autobins = true` picks them up automatically.  All real
-//! argument-parsing and I/O logic lives in [`tai_p1::bins::runner`]; the
-//! generated stubs are intentionally trivial so they never need manual edits.
-//!
-//! # Adding a new model
-//!
-//! 1. Implement the model and add it to the `define_models!` call in
-//!    `src/model/mod.rs`.
-//! 2. Append one line to [`MODELS`] below.
-//! 3. Run `cargo build` **twice**:
-//!    - First pass: this script regenerates `src/bin/compress_<new>.rs` and
-//!      `src/bin/decompress_<new>.rs`.
-//!    - Second pass: Cargo discovers the new files and compiles the binaries.
-//! 4. Commit the two generated stub files (they are tiny and deterministic).
+//! Build script — generates the tiny per-model binary stubs in `src/bin/`.
 
 use std::{fs, path::Path};
 
-/// Single source of truth for the set of per-model binaries.
-///
-/// Each entry is `(binary_suffix, ModelKind_variant)`:
-///
-/// * `binary_suffix`    — appended to `compress_` / `decompress_` to form the
-///   executable name.
-/// * `ModelKind_variant` — exact identifier of the `ModelKind` enum variant in
-///   `src/model/mod.rs`.
-const MODELS: &[(&str, &str)] = &[
-    // ("G1-V1", "Order0"),
-    // ("G1-V2", "Order1"),
-    // ("G1-V3", "Order2"),
-    // ("G1-V4", "Order3"),
-    // ("G1-V5", "Order0Adaptive"),
-    // ("G1-V6", "PpmLite"),
-    // ("G1-V7", "PpmZ"),
-    // ("G1-V8", "FenwickOrder0"),
-    // ("G1-V9", "FenwickOrder1"),
-    // ("G1-V10", "FenwickOrder2"),
-    // ("G1-V11", "PpmD"),
-    // ("G1-V12", "PpmStar"),
-    // ("G1-V13", "Lz77"),
-    // ("G1-V14", "Lz78"),
-    // ("G1-V15", "CMix"),
-    // ("G1-V16", "FxCmix"),
-    // ("G1-V18", "HeuristicFast"),
-    // ("G1-V19", "HeuristicNormalFast"),
-    // ("G1-V20", "HeuristicNormalAccurate"),
-    // ("G1-V21", "HeuristicAccurate"),
+enum BinSpec {
+    Single {
+        suffix: &'static str,
+        variant: &'static str,
+        model_ty: &'static str,
+    },
+    Heuristic {
+        suffix: &'static str,
+        variant: &'static str,
+        mode: &'static str,
+    },
+}
+
+const BINS: &[BinSpec] = &[
+    BinSpec::Single {
+        suffix: "G1-V1",
+        variant: "Order0",
+        model_ty: "tai_p1::model::order0::r#static::Order0Model",
+    },
+    BinSpec::Single {
+        suffix: "G1-V2",
+        variant: "Order1",
+        model_ty: "tai_p1::model::markov::Order1Model",
+    },
+    BinSpec::Single {
+        suffix: "G1-V3",
+        variant: "Order2",
+        model_ty: "tai_p1::model::markov::Order2Model",
+    },
+    BinSpec::Single {
+        suffix: "G1-V4",
+        variant: "Order3",
+        model_ty: "tai_p1::model::markov::Order3Model",
+    },
+    BinSpec::Single {
+        suffix: "G1-V5",
+        variant: "Order0Adaptive",
+        model_ty: "tai_p1::model::order0::adaptive::AdaptiveOrder0Model",
+    },
+    BinSpec::Single {
+        suffix: "G1-V6",
+        variant: "PpmLite",
+        model_ty: "tai_p1::model::ppm::PpmModel",
+    },
+    BinSpec::Single {
+        suffix: "G1-V7",
+        variant: "PpmZ",
+        model_ty: "tai_p1::model::ppm::PpmzModel",
+    },
+    BinSpec::Single {
+        suffix: "G1-V8",
+        variant: "FenwickOrder0",
+        model_ty: "tai_p1::model::fenwick::FenwickOrder0Model",
+    },
+    BinSpec::Single {
+        suffix: "G1-V9",
+        variant: "FenwickOrder1",
+        model_ty: "tai_p1::model::fenwick::FenwickOrder1Model",
+    },
+    BinSpec::Single {
+        suffix: "G1-V10",
+        variant: "FenwickOrder2",
+        model_ty: "tai_p1::model::fenwick::FenwickOrder2Model",
+    },
+    BinSpec::Single {
+        suffix: "G1-V11",
+        variant: "PpmD",
+        model_ty: "tai_p1::model::ppm::PpmdModel",
+    },
+    BinSpec::Single {
+        suffix: "G1-V12",
+        variant: "PpmStar",
+        model_ty: "tai_p1::model::ppm::PpmStarModel",
+    },
+    BinSpec::Single {
+        suffix: "G1-V13",
+        variant: "Lz77",
+        model_ty: "tai_p1::model::lz::Lz77Model",
+    },
+    BinSpec::Single {
+        suffix: "G1-V14",
+        variant: "Lz78",
+        model_ty: "tai_p1::model::lz::Lz78Model",
+    },
+    BinSpec::Single {
+        suffix: "G1-V15",
+        variant: "CMix",
+        model_ty: "tai_p1::model::cm::CMixModel",
+    },
+    BinSpec::Single {
+        suffix: "G1-V16",
+        variant: "FxCmix",
+        model_ty: "tai_p1::model::cm::FxCmixModel",
+    },
+    BinSpec::Heuristic {
+        suffix: "G1-V18",
+        variant: "HeuristicFast",
+        mode: "Fast",
+    },
+    BinSpec::Heuristic {
+        suffix: "G1-V19",
+        variant: "HeuristicNormalFast",
+        mode: "NormalFast",
+    },
+    BinSpec::Heuristic {
+        suffix: "G1-V20",
+        variant: "HeuristicNormalAccurate",
+        mode: "NormalAccurate",
+    },
+    BinSpec::Heuristic {
+        suffix: "G1-V21",
+        variant: "HeuristicAccurate",
+        mode: "Accurate",
+    },
 ];
 
 fn main() {
@@ -63,35 +125,76 @@ fn main() {
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is always set by Cargo");
     let bin_dir = Path::new(&manifest_dir).join("src").join("bin");
 
-    for &(suffix, variant) in MODELS {
+    for spec in BINS {
+        let suffix = spec.suffix();
         write_if_changed(
             &bin_dir.join(format!("{suffix}-C.rs")),
-            &compress_stub(suffix, variant),
+            &compress_stub(spec),
         );
         write_if_changed(
             &bin_dir.join(format!("{suffix}-D.rs")),
-            &decompress_stub(suffix),
+            &decompress_stub(spec),
         );
     }
 }
 
-fn compress_stub(suffix: &str, variant: &str) -> String {
+impl BinSpec {
+    fn suffix(&self) -> &'static str {
+        match self {
+            Self::Single { suffix, .. } | Self::Heuristic { suffix, .. } => suffix,
+        }
+    }
+
+    fn variant(&self) -> &'static str {
+        match self {
+            Self::Single { variant, .. } | Self::Heuristic { variant, .. } => variant,
+        }
+    }
+}
+
+fn compress_stub(spec: &BinSpec) -> String {
+    let body = match spec {
+        BinSpec::Single {
+            variant, model_ty, ..
+        } => format!(
+            "tai_p1::bins::generated::named_model_compress_main::<{model_ty}>(tai_p1::model::ModelKind::{variant});"
+        ),
+        BinSpec::Heuristic { mode, .. } => format!(
+            "tai_p1::bins::generated::named_heuristic_compress_main(tai_p1::heuristic::HeuristicMode::{mode});"
+        ),
+    };
+
     format!(
-        "// @generated by build.rs — edit MODELS there, not this file.\n\
-         // Binary: compress_{suffix}  →  model: {variant}\n\
+        "// @generated by build.rs — edit BINS there, not this file.\n\
+         // Binary: {}-C  →  model selector: {}\n\
          fn main() {{\n\
-         \x20\x20\x20\x20tai_p1::bins::named_compress_main(tai_p1::model::ModelKind::{variant});\n\
-         }}\n"
+         \x20\x20\x20\x20{body}\n\
+         }}\n",
+        spec.suffix(),
+        spec.variant(),
     )
 }
 
-fn decompress_stub(suffix: &str) -> String {
+fn decompress_stub(spec: &BinSpec) -> String {
+    let body = match spec {
+        BinSpec::Single {
+            variant, model_ty, ..
+        } => format!(
+            "tai_p1::bins::generated::named_model_decompress_main::<{model_ty}>(tai_p1::model::ModelKind::{variant});"
+        ),
+        BinSpec::Heuristic { mode, .. } => format!(
+            "tai_p1::bins::generated::named_heuristic_decompress_main(tai_p1::heuristic::HeuristicMode::{mode});"
+        ),
+    };
+
     format!(
-        "// @generated by build.rs — edit MODELS there, not this file.\n\
-         // Binary: decompress_{suffix}  (model is read from the file header)\n\
+        "// @generated by build.rs — edit BINS there, not this file.\n\
+         // Binary: {}-D  →  allowed model selector: {}\n\
          fn main() {{\n\
-         \x20\x20\x20\x20tai_p1::bins::named_decompress_main();\n\
-         }}\n"
+         \x20\x20\x20\x20{body}\n\
+         }}\n",
+        spec.suffix(),
+        spec.variant(),
     )
 }
 

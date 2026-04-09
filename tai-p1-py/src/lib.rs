@@ -132,7 +132,6 @@ pub enum PyModelKind {
     Lz78 = 13,
     CMix = 15,
     FxCmix = 16,
-    Lstm2 = 17,
     GlibcRandByte = 18,
 }
 
