@@ -77,7 +77,10 @@ pub fn get_media_mlp() -> &'static Option<ReorderMlpWeights> {
 
 fn reorder_weights_dir() -> String {
     std::env::var("REORDER_WEIGHTS_DIR").unwrap_or_else(|_| {
-        "/home/andre/Desktop/UA/2025_26/TAI/TAI-P1/ml/weights/reorder/bin".to_string()
+        let cwd = std::env::current_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| ".".to_string());
+        format!("{cwd}/ml/weights/reorder/bin")
     })
 }
 
