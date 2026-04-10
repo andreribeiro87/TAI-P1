@@ -72,8 +72,10 @@ pub struct Cli {
 pub enum CliTransform {
     /// Let the trained reorder model select transforms automatically.
     Auto,
+    BcjX86,
     BwtM03,
     Mtf,
+    Wfc,
     Rle,
     Delta1,
     Delta2,

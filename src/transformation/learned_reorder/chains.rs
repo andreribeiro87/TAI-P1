@@ -4,11 +4,13 @@
 pub enum TransformAction {
     Bwt,
     Mtf,
+    Wfc,
     Rle,
     DeltaFirstOrder,
     DeltaSecondOrder,
     DeltaXor,
     Repair,
+    BcjX86,
     ColorYCoCg,
     RowPredictor,
     BytePlane,
@@ -176,23 +178,28 @@ const CHAIN_DELTA_FIRST_BP_BWT_MTF_RLE: &[TransformAction] = &[
 ];
 #[allow(dead_code)]
 const CHAIN_DELTA_SECOND: &[TransformAction] = &[TransformAction::DeltaSecondOrder];
+#[allow(dead_code)]
 const CHAIN_DELTA_SECOND_BWT_MTF: &[TransformAction] = &[
     TransformAction::DeltaSecondOrder,
     TransformAction::Bwt,
     TransformAction::Mtf,
 ];
+#[allow(dead_code)]
 const CHAIN_DELTA_SECOND_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::DeltaSecondOrder,
     TransformAction::Bwt,
     TransformAction::Mtf,
     TransformAction::Rle,
 ];
+#[allow(dead_code)]
 const CHAIN_DELTA_XOR: &[TransformAction] = &[TransformAction::DeltaXor];
+#[allow(dead_code)]
 const CHAIN_DELTA_XOR_BWT_MTF: &[TransformAction] = &[
     TransformAction::DeltaXor,
     TransformAction::Bwt,
     TransformAction::Mtf,
 ];
+#[allow(dead_code)]
 const CHAIN_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::DeltaXor,
     TransformAction::Bwt,
@@ -207,6 +214,7 @@ const CHAIN_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Mtf,
     TransformAction::Rle,
 ];
+const CHAIN_BWT_WFC: &[TransformAction] = &[TransformAction::Bwt, TransformAction::Wfc];
 #[allow(dead_code)]
 const CHAIN_RLE_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Rle,
@@ -215,6 +223,13 @@ const CHAIN_RLE_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Rle,
 ];
 const CHAIN_RLE: &[TransformAction] = &[TransformAction::Rle];
+const CHAIN_WFC: &[TransformAction] = &[TransformAction::Wfc];
+const CHAIN_BCJ_X86: &[TransformAction] = &[TransformAction::BcjX86];
+const CHAIN_BCJ_X86_BWT_MTF: &[TransformAction] = &[
+    TransformAction::BcjX86,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+];
 #[allow(dead_code)]
 const CHAIN_STEREO: &[TransformAction] = &[TransformAction::StereoMidSide];
 #[allow(dead_code)]
@@ -258,6 +273,10 @@ pub fn text_chain_recipes() -> &'static [&'static [TransformAction]] {
         CHAIN_BWT,
         CHAIN_RLE_BWT_MTF_RLE,
         CHAIN_RLE,
+        CHAIN_WFC,
+        CHAIN_BWT_WFC,
+        CHAIN_BCJ_X86,
+        CHAIN_BCJ_X86_BWT_MTF,
     ]
 }
 

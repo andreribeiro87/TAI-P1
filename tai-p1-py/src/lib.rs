@@ -11,6 +11,7 @@ use tai_p1::{
     model::ModelKind,
     transformation::{
         Transformation, TransformationKind, apply_forward_chain,
+        bcj::BcjX86Transformation,
         bwt::BwtM03Transformation,
         byte_plane::BytePlaneTransform,
         color::ColorTransform,
@@ -26,6 +27,7 @@ use tai_p1::{
         rle::RleTransformation,
         stereo::StereoMidSideTransform,
         wavelet::Wavelet53Transformation,
+        wfc::WfcTransformation,
     },
 };
 
@@ -39,12 +41,14 @@ pub enum PyTransformKind {
     DeltaSecondOrder = 4,
     DeltaXor = 5,
     Repair = 6,
+    Wfc = 7,
     ColorYCoCg = 8,
     RowPredictor = 9,
     BytePlane = 10,
     StereoMidSide = 11,
     Wavelet53 = 12,
     ImageNativeStill = 13,
+    BcjX86 = 14,
 }
 
 impl From<PyTransformKind> for TransformationKind {
@@ -57,12 +61,14 @@ impl From<PyTransformKind> for TransformationKind {
             PyTransformKind::DeltaSecondOrder => TransformationKind::DeltaSecondOrder,
             PyTransformKind::DeltaXor => TransformationKind::DeltaXor,
             PyTransformKind::Repair => TransformationKind::Repair,
+            PyTransformKind::Wfc => TransformationKind::Wfc,
             PyTransformKind::ColorYCoCg => TransformationKind::ColorYCoCg,
             PyTransformKind::RowPredictor => TransformationKind::RowPredictor,
             PyTransformKind::BytePlane => TransformationKind::BytePlane,
             PyTransformKind::StereoMidSide => TransformationKind::StereoMidSide,
             PyTransformKind::Wavelet53 => TransformationKind::Wavelet53,
             PyTransformKind::ImageNativeStill => TransformationKind::ImageNativeStill,
+            PyTransformKind::BcjX86 => TransformationKind::BcjX86,
         }
     }
 }
@@ -77,12 +83,14 @@ impl From<TransformationKind> for PyTransformKind {
             TransformationKind::DeltaSecondOrder => PyTransformKind::DeltaSecondOrder,
             TransformationKind::DeltaXor => PyTransformKind::DeltaXor,
             TransformationKind::Repair => PyTransformKind::Repair,
+            TransformationKind::Wfc => PyTransformKind::Wfc,
             TransformationKind::ColorYCoCg => PyTransformKind::ColorYCoCg,
             TransformationKind::RowPredictor => PyTransformKind::RowPredictor,
             TransformationKind::BytePlane => PyTransformKind::BytePlane,
             TransformationKind::StereoMidSide => PyTransformKind::StereoMidSide,
             TransformationKind::Wavelet53 => PyTransformKind::Wavelet53,
             TransformationKind::ImageNativeStill => PyTransformKind::ImageNativeStill,
+            TransformationKind::BcjX86 => PyTransformKind::BcjX86,
         }
     }
 }
@@ -157,6 +165,7 @@ impl From<PyModelKind> for ModelKind {
 
 fn build_transform(kind: PyTransformKind) -> Box<dyn Transformation> {
     match kind {
+        PyTransformKind::BcjX86 => Box::new(BcjX86Transformation {}),
         PyTransformKind::BwtM03 => Box::new(BwtM03Transformation {}),
         PyTransformKind::Mtf => Box::new(MtfTransformation {}),
         PyTransformKind::Rle => Box::new(RleTransformation {}),
@@ -164,6 +173,7 @@ fn build_transform(kind: PyTransformKind) -> Box<dyn Transformation> {
         PyTransformKind::DeltaSecondOrder => Box::new(DeltaTransformation::second_order()),
         PyTransformKind::DeltaXor => Box::new(DeltaTransformation::xor()),
         PyTransformKind::Repair => Box::new(RepairTransformation {}),
+        PyTransformKind::Wfc => Box::new(WfcTransformation {}),
         PyTransformKind::ColorYCoCg => Box::new(ColorTransform {}),
         PyTransformKind::RowPredictor => Box::new(RowPredictorTransformation {}),
         PyTransformKind::BytePlane => Box::new(BytePlaneTransform {}),
@@ -179,8 +189,10 @@ fn build_transforms(kinds: &[PyTransformKind]) -> Vec<Box<dyn Transformation>> {
 
 fn transform_action_to_py_kind(action: TransformAction) -> PyTransformKind {
     match action {
+        TransformAction::BcjX86 => PyTransformKind::BcjX86,
         TransformAction::Bwt => PyTransformKind::BwtM03,
         TransformAction::Mtf => PyTransformKind::Mtf,
+        TransformAction::Wfc => PyTransformKind::Wfc,
         TransformAction::Rle => PyTransformKind::Rle,
         TransformAction::DeltaFirstOrder => PyTransformKind::DeltaFirstOrder,
         TransformAction::DeltaSecondOrder => PyTransformKind::DeltaSecondOrder,
@@ -529,8 +541,18 @@ pub fn bwt_transform<'py>(py: Python<'py>, data: &[u8]) -> TransformResult {
 }
 
 #[pyfunction]
+pub fn bcj_x86_transform<'py>(py: Python<'py>, data: &[u8]) -> TransformResult {
+    apply_single_transform(py, data, PyTransformKind::BcjX86)
+}
+
+#[pyfunction]
 pub fn mtf_transform<'py>(py: Python<'py>, data: &[u8]) -> TransformResult {
     apply_single_transform(py, data, PyTransformKind::Mtf)
+}
+
+#[pyfunction]
+pub fn wfc_transform<'py>(py: Python<'py>, data: &[u8]) -> TransformResult {
+    apply_single_transform(py, data, PyTransformKind::Wfc)
 }
 
 #[pyfunction]
@@ -811,7 +833,9 @@ fn tai_p1_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(inverse_transform, m)?)?;
 
     m.add_function(wrap_pyfunction!(bwt_transform, m)?)?;
+    m.add_function(wrap_pyfunction!(bcj_x86_transform, m)?)?;
     m.add_function(wrap_pyfunction!(mtf_transform, m)?)?;
+    m.add_function(wrap_pyfunction!(wfc_transform, m)?)?;
     m.add_function(wrap_pyfunction!(rle_transform, m)?)?;
     m.add_function(wrap_pyfunction!(delta_first_order_transform, m)?)?;
     m.add_function(wrap_pyfunction!(delta_second_order_transform, m)?)?;

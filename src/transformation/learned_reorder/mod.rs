@@ -11,9 +11,7 @@ mod inference;
 mod policy;
 mod weights;
 
-pub use chains::{
-    TransformAction, format_transform_actions, media_transform_chain_recipes,
-};
+pub use chains::{TransformAction, format_transform_actions, media_transform_chain_recipes};
 pub use compute::extract_mlp_features;
 pub use detectors::detect_reorder_domain;
 pub use features::{BlockFeatures, BlockType};
@@ -32,7 +30,10 @@ pub fn select_transformations(data: &[u8]) -> Vec<TransformAction> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{compress::compress_silent, decompress::decompress_silent, model::ModelKind};
+    use crate::{
+        compress::compress_silent, decompress::decompress_silent, model::ModelKind,
+        transformation::Transformation,
+    };
     use std::{fs, path::PathBuf};
 
     fn fixture_path(relative: &str) -> PathBuf {
@@ -92,7 +93,10 @@ mod tests {
         let features = BlockFeatures::extract(&repetitive);
         let policy = TransformPolicy::select(&features);
 
-        assert!(policy.actions.contains(&TransformAction::Repair));
+        assert!(policy.actions.contains(&TransformAction::Bwt));
+        assert!(policy.actions.contains(&TransformAction::Mtf));
+        assert!(policy.actions.contains(&TransformAction::Rle));
+        assert!(!policy.actions.contains(&TransformAction::Repair));
     }
 
     #[test]

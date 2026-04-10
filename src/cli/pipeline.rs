@@ -3,6 +3,7 @@ use tai_p1::{
     model::ModelKind,
     transformation::{
         Transformation,
+        bcj::BcjX86Transformation,
         bwt::BwtM03Transformation,
         byte_plane::BytePlaneTransform,
         color::ColorTransform,
@@ -15,6 +16,7 @@ use tai_p1::{
         rle::RleTransformation,
         stereo::StereoMidSideTransform,
         wavelet::Wavelet53Transformation,
+        wfc::WfcTransformation,
     },
 };
 
@@ -24,11 +26,13 @@ pub fn action_to_boxed(a: &TransformAction) -> Box<dyn Transformation> {
     match a {
         TransformAction::Bwt => Box::new(BwtM03Transformation {}),
         TransformAction::Mtf => Box::new(MtfTransformation {}),
+        TransformAction::Wfc => Box::new(WfcTransformation {}),
         TransformAction::Rle => Box::new(RleTransformation {}),
         TransformAction::DeltaFirstOrder => Box::new(DeltaTransformation::first_order()),
         TransformAction::DeltaSecondOrder => Box::new(DeltaTransformation::second_order()),
         TransformAction::DeltaXor => Box::new(DeltaTransformation::xor()),
         TransformAction::Repair => Box::new(RepairTransformation {}),
+        TransformAction::BcjX86 => Box::new(BcjX86Transformation {}),
         TransformAction::ColorYCoCg => Box::new(ColorTransform {}),
         TransformAction::RowPredictor => Box::new(RowPredictorTransformation {}),
         TransformAction::BytePlane => Box::new(BytePlaneTransform {}),
@@ -40,8 +44,10 @@ pub fn action_to_boxed(a: &TransformAction) -> Box<dyn Transformation> {
 pub fn cli_transform_to_action(transform: CliTransform) -> Option<TransformAction> {
     match transform {
         CliTransform::Auto | CliTransform::ImageNativeStill => None,
+        CliTransform::BcjX86 => Some(TransformAction::BcjX86),
         CliTransform::BwtM03 => Some(TransformAction::Bwt),
         CliTransform::Mtf => Some(TransformAction::Mtf),
+        CliTransform::Wfc => Some(TransformAction::Wfc),
         CliTransform::Rle => Some(TransformAction::Rle),
         CliTransform::Delta1 => Some(TransformAction::DeltaFirstOrder),
         CliTransform::Delta2 => Some(TransformAction::DeltaSecondOrder),
@@ -69,8 +75,10 @@ pub fn boxed_transform_pipeline(spec: &[CliTransform]) -> Vec<Box<dyn Transforma
     spec.iter()
         .filter_map(|t| match t {
             CliTransform::Auto => None,
+            CliTransform::BcjX86 => Some(Box::new(BcjX86Transformation {}) as Box<dyn Transformation>),
             CliTransform::BwtM03 => Some(Box::new(BwtM03Transformation {}) as Box<dyn Transformation>),
             CliTransform::Mtf => Some(Box::new(MtfTransformation {}) as Box<dyn Transformation>),
+            CliTransform::Wfc => Some(Box::new(WfcTransformation {}) as Box<dyn Transformation>),
             CliTransform::Rle => Some(Box::new(RleTransformation {}) as Box<dyn Transformation>),
             CliTransform::Delta1 => Some(Box::new(DeltaTransformation::first_order()) as Box<dyn Transformation>),
             CliTransform::Delta2 => Some(Box::new(DeltaTransformation::second_order()) as Box<dyn Transformation>),

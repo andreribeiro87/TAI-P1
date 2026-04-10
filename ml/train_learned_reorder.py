@@ -63,12 +63,13 @@ TRANSFORM_ACTIONS = {
     "delta_first_order": 3,
     "delta_second_order": 4,
     "delta_xor": 5,
-    "bpe": 7,
+    "wfc": 7,
     "color_ycocg": 8,
     "row_predictor": 9,
     "byte_plane": 10,
     "stereo_mid_side": 11,
     "wavelet53": 12,
+    "bcj_x86": 14,
 }
 
 ACTION_NAMES: dict[int, str] = {v: k for k, v in TRANSFORM_ACTIONS.items()}
@@ -86,7 +87,11 @@ TEXT_CHAIN_RECIPES: list[tuple[int, ...]] = [
     (3, 0, 1, 2),
     (0,),
     (2, 0, 1, 2),
-    (2, 2)
+    (2,),
+    (7,),
+    (0, 7),
+    (14,),
+    (14, 0, 1),
 ]
 
 IMAGE_CHAIN_RECIPES: list[tuple[int, ...]] = [
@@ -255,14 +260,21 @@ def transform_kinds_for_actions(actions: tuple[int, ...]) -> list:
         3: tai_p1_py.PyTransformKind.DeltaFirstOrder,
         4: tai_p1_py.PyTransformKind.DeltaSecondOrder,
         5: tai_p1_py.PyTransformKind.DeltaXor,
-        7: tai_p1_py.PyTransformKind.Bpe,
+        7: tai_p1_py.PyTransformKind.Wfc,
         8: tai_p1_py.PyTransformKind.ColorYCoCg,
         9: tai_p1_py.PyTransformKind.RowPredictor,
         10: tai_p1_py.PyTransformKind.BytePlane,
         11: tai_p1_py.PyTransformKind.StereoMidSide,
         12: tai_p1_py.PyTransformKind.Wavelet53,
+        14: tai_p1_py.PyTransformKind.BcjX86,
     }
     return [kind_map[action] for action in actions]
+
+
+def looks_like_x86_elf(data: bytes) -> bool:
+    if len(data) < 20 or data[:4] != b"\x7fELF":
+        return False
+    return data[18:20] in (b"\x03\x00", b"\x3e\x00")
 
 
 def image_native_model_shortlist() -> list:
@@ -389,13 +401,14 @@ def heuristic_transforms_for_block(data: bytes) -> list[int]:
     features = extract_features(data)
     actions = []
 
+    if looks_like_x86_elf(data):
+        actions.append(TRANSFORM_ACTIONS["bcj_x86"])
+
     if features["block_type"] == BlockType.TEXT:
         actions.append(TRANSFORM_ACTIONS["bwt"])
         actions.append(TRANSFORM_ACTIONS["mtf"])
         if features["run_density"] > 0.3:
             actions.append(TRANSFORM_ACTIONS["rle"])
-        if features["entropy"] < 6.0:
-            actions.append(TRANSFORM_ACTIONS["bpe"])
 
     elif features["block_type"] == BlockType.BINARY:
         if features["bwt_benefit_estimate"] > 0.3:

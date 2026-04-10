@@ -361,6 +361,12 @@ def extract_features_batch(data_chunks: list[bytes]) -> "NDArray[np.float32]":
     return np.stack(features_list) if features_list else np.zeros((0, 32), dtype=np.float32)
 
 
+def looks_like_x86_elf(data: bytes) -> bool:
+    if len(data) < 20 or data[:4] != b"\x7fELF":
+        return False
+    return data[18:20] in (b"\x03\x00", b"\x3e\x00")
+
+
 def optimal_transforms_for_block(data: bytes) -> list[int]:
     """Determine optimal transforms for a block by empirical testing.
 
@@ -372,20 +378,19 @@ def optimal_transforms_for_block(data: bytes) -> list[int]:
 
     block_type = features["block_type"]
 
+    if looks_like_x86_elf(data):
+        actions.append(14)  # BcjX86
+
     if block_type == BlockType.TEXT:
         actions.extend([0, 1])  # BWT, MTF
         if features["run_density"] > 0.3:
             actions.append(2)  # RLE
-        if features["entropy"] < 6.0:
-            actions.append(7)  # BPE
 
     elif block_type == BlockType.BINARY:
         if features["bwt_benefit_estimate"] > 0.3:
             actions.extend([0, 1])  # BWT, MTF
             if features["run_density"] > 0.4:
                 actions.append(2)  # RLE
-        if features["repetition_ratio"] > 0.3:
-            actions.append(6)  # Repair
 
     elif block_type == BlockType.NUMERICAL:
         if features["run_density"] > 0.5 and features["zero_density"] < 0.3:
@@ -393,7 +398,6 @@ def optimal_transforms_for_block(data: bytes) -> list[int]:
         actions.extend([0, 1])  # BWT, MTF
 
     elif block_type == BlockType.REPETITIVE:
-        actions.append(6)  # Repair
         actions.extend([0, 1])  # BWT, MTF
         actions.append(2)  # RLE
 

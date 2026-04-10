@@ -13,12 +13,14 @@
 //! | [`rle::RleTransformation`] | Run-Length Encoding - collapses zero runs |
 //! | [`delta::DeltaTransformation`] | Delta Encoding - differencing for numerical data |
 //! | [`repair::RepairTransformation`] | Re-Pair - grammar-based compression |
+//! | [`wfc::WfcTransformation`] | Weighted-frequency-count style rank coding after BWT |
 //! | [`color::ColorTransform`] | Reversible YCoCg-R decorrelation for RGB/RGBA-like data |
 //! | [`image_native::ImageNativeStillTransform`] | Decode supported still images to raw pixels and emit canonical PNG on inverse |
 //! | [`predictor::RowPredictorTransformation`] | PNG-style row prediction for image-like blocks |
 //! | [`byte_plane::BytePlaneTransform`] | Byte-plane reordering for multi-byte sample streams |
 //! | [`stereo::StereoMidSideTransform`] | Mid/side decorrelation for stereo 16-bit data |
 //! | [`wavelet::Wavelet53Transformation`] | Reversible 5/3 lifting for 16-bit sample streams |
+//! | [`bcj::BcjX86Transformation`] | x86 E8/E9 branch-address normalization |
 //!
 //! # Transform Chain
 //!
@@ -34,6 +36,7 @@
 //! let (transformed, records) = apply_forward_chain(data, &transforms);
 //! ```
 
+pub mod bcj;
 pub mod bwt;
 pub mod byte_plane;
 pub mod color;
@@ -46,6 +49,7 @@ pub mod repair;
 pub mod rle;
 pub mod stereo;
 pub mod wavelet;
+pub mod wfc;
 
 use std::{borrow::Cow, io};
 
@@ -123,6 +127,7 @@ pub fn inverse_by_kind(
             Ok(delta::DeltaTransformation::xor().inverse(data, metadata))
         }
         TransformationKind::Repair => Ok(repair::RepairTransformation {}.inverse(data, metadata)),
+        TransformationKind::Wfc => Ok(wfc::WfcTransformation {}.inverse(data, metadata)),
         TransformationKind::ColorYCoCg => {
             if metadata.is_empty() {
                 return Err(io::Error::new(
@@ -165,6 +170,7 @@ pub fn inverse_by_kind(
         TransformationKind::Wavelet53 => {
             Ok(wavelet::Wavelet53Transformation {}.inverse(data, metadata))
         }
+        TransformationKind::BcjX86 => Ok(bcj::BcjX86Transformation {}.inverse(data, metadata)),
     }
 }
 
@@ -203,10 +209,12 @@ define_transformation_kind! {
     DeltaSecondOrder = 4,
     DeltaXor = 5,
     Repair = 6,
+    Wfc = 7,
     ColorYCoCg = 8,
     RowPredictor = 9,
     BytePlane = 10,
     StereoMidSide = 11,
     Wavelet53 = 12,
     ImageNativeStill = 13,
+    BcjX86 = 14,
 }

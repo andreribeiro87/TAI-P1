@@ -1,11 +1,13 @@
 //! Transform selection policy combining MLP inference and heuristics.
 
 use crate::transformation::{
-    Transformation, bwt::BwtM03Transformation, byte_plane::BytePlaneTransform,
-    color::ColorTransform, delta::DeltaTransformation, mtf::MtfTransformation,
-    predictor::RowPredictorTransformation, repair::RepairTransformation, rle::RleTransformation,
-    stereo::StereoMidSideTransform, wavelet::Wavelet53Transformation,
+    Transformation, apply_forward_chain, bcj::BcjX86Transformation, bwt::BwtM03Transformation,
+    byte_plane::BytePlaneTransform, color::ColorTransform, delta::DeltaTransformation,
+    mtf::MtfTransformation, predictor::RowPredictorTransformation, repair::RepairTransformation,
+    rle::RleTransformation, stereo::StereoMidSideTransform, wavelet::Wavelet53Transformation,
+    wfc::WfcTransformation,
 };
+use crate::{compress::compress_silent, model::ModelKind};
 
 use super::chains::{
     TransformAction, media_chain_recipes, reorder_chain_recipes, text_chain_recipes,
@@ -17,6 +19,9 @@ use super::detectors::{
 use super::features::{BlockFeatures, BlockType};
 use super::inference::select_actions_from_mlp;
 use super::weights::{ReorderDomain, get_media_mlp, get_reorder_mlp, get_text_bin_mlp};
+
+const TRANSFORM_REFINE_SAMPLE_BYTES: usize = 65_536;
+const TRANSFORM_REFINE_MARGIN: f64 = 0.995;
 
 #[derive(Debug, Clone)]
 pub struct TransformPolicy {
@@ -34,7 +39,15 @@ impl TransformPolicy {
         Self::select_heuristic(features)
     }
 
-    fn select_heuristic_from_data(data: &[u8], features: &BlockFeatures) -> Self {
+    fn select_heuristic_from_data(
+        data: &[u8],
+        features: &BlockFeatures,
+        domain: ReorderDomain,
+    ) -> Self {
+        if matches!(domain, ReorderDomain::TextBinary) {
+            return Self::select_heuristic(features);
+        }
+
         let mut actions = Vec::new();
 
         if ColorTransform::should_apply(data) {
@@ -107,33 +120,46 @@ impl TransformPolicy {
             domain, features.block_type, features.entropy, features.text_ratio
         );
 
-        match domain {
+        let domain_actions = match domain {
             ReorderDomain::Media => {
                 if let Some(mlp) = get_media_mlp() {
                     let actions = select_actions_from_mlp(&mlp_feats, mlp, media_chain_recipes());
                     eprintln!("[reorder] media MLP selected: {:?}", actions);
-                    return Self { actions };
+                    Some(actions)
+                } else {
+                    eprintln!("[reorder] media MLP weights not found — will try fallback");
+                    None
                 }
-                eprintln!("[reorder] media MLP weights not found — will try fallback");
             }
             ReorderDomain::TextBinary => {
                 if let Some(mlp) = get_text_bin_mlp() {
                     let actions = select_actions_from_mlp(&mlp_feats, mlp, text_chain_recipes());
                     eprintln!("[reorder] text/bin MLP selected: {:?}", actions);
-                    return Self { actions };
+                    Some(actions)
+                } else {
+                    eprintln!("[reorder] text/bin MLP weights not found — will try fallback");
+                    None
                 }
-                eprintln!("[reorder] text/bin MLP weights not found — will try fallback");
             }
-        }
+        };
 
-        if let Some(mlp) = get_reorder_mlp() {
+        let actions = if let Some(actions) = domain_actions {
+            actions
+        } else if let Some(mlp) = get_reorder_mlp() {
             let actions = select_actions_from_mlp(&mlp_feats, mlp, reorder_chain_recipes());
             eprintln!("[reorder] generic reorder MLP selected: {:?}", actions);
-            return Self { actions };
-        }
+            actions
+        } else {
+            eprintln!("[reorder] no MLP weights available — using heuristic fallback");
+            Self::select_heuristic_from_data(data, features, domain).actions
+        };
 
-        eprintln!("[reorder] no MLP weights available — using heuristic fallback");
-        Self::select_heuristic_from_data(data, features)
+        let heuristic_actions = Self::select_heuristic_from_data(data, features, domain).actions;
+        let actions = Self::prefer_better_scored_chain(data, actions, heuristic_actions);
+
+        Self {
+            actions: Self::refine_selected_actions(data, actions),
+        }
     }
 
     /// Select transforms using heuristic rules (no trained model).
@@ -156,9 +182,6 @@ impl TransformPolicy {
                         actions.push(TransformAction::Rle);
                     }
                 }
-                if features.repetition_ratio > 0.3 {
-                    actions.push(TransformAction::Repair);
-                }
             }
             BlockType::Numerical => {
                 if features.run_density > 0.5 && features.zero_density < 0.3 {
@@ -168,7 +191,6 @@ impl TransformPolicy {
                 actions.push(TransformAction::Mtf);
             }
             BlockType::Repetitive => {
-                actions.push(TransformAction::Repair);
                 actions.push(TransformAction::Bwt);
                 actions.push(TransformAction::Mtf);
                 actions.push(TransformAction::Rle);
@@ -187,6 +209,161 @@ impl TransformPolicy {
         Self { actions }
     }
 
+    fn refine_selected_actions(data: &[u8], actions: Vec<TransformAction>) -> Vec<TransformAction> {
+        let actions = Self::prepend_bcj_if_beneficial(data, actions);
+        let actions = Self::insert_mtf_after_bwt_if_beneficial(data, actions);
+        Self::swap_mtf_for_wfc_if_beneficial(data, actions)
+    }
+
+    fn prefer_better_scored_chain(
+        data: &[u8],
+        selected_actions: Vec<TransformAction>,
+        heuristic_actions: Vec<TransformAction>,
+    ) -> Vec<TransformAction> {
+        if selected_actions == heuristic_actions {
+            return selected_actions;
+        }
+
+        let selected_score = Self::estimate_bits_after_actions(data, &selected_actions);
+        let heuristic_score = Self::estimate_bits_after_actions(data, &heuristic_actions);
+        if heuristic_score < selected_score * TRANSFORM_REFINE_MARGIN {
+            eprintln!(
+                "[reorder] overriding learned chain with heuristic chain after sample estimate improved from {:.1} to {:.1} bits",
+                selected_score, heuristic_score
+            );
+            heuristic_actions
+        } else {
+            selected_actions
+        }
+    }
+
+    fn prepend_bcj_if_beneficial(
+        data: &[u8],
+        actions: Vec<TransformAction>,
+    ) -> Vec<TransformAction> {
+        if actions.contains(&TransformAction::BcjX86) || !BcjX86Transformation::should_apply(data) {
+            return actions;
+        }
+
+        let mut candidate = Vec::with_capacity(actions.len() + 1);
+        candidate.push(TransformAction::BcjX86);
+        candidate.extend(actions.iter().copied());
+
+        let base_score = Self::estimate_bits_after_actions(data, &actions);
+        let candidate_score = Self::estimate_bits_after_actions(data, &candidate);
+        if candidate_score < base_score * TRANSFORM_REFINE_MARGIN {
+            eprintln!(
+                "[reorder] prepending BcjX86 after sample estimate improved from {:.1} to {:.1} bits",
+                base_score, candidate_score
+            );
+            candidate
+        } else {
+            actions
+        }
+    }
+
+    fn swap_mtf_for_wfc_if_beneficial(
+        data: &[u8],
+        actions: Vec<TransformAction>,
+    ) -> Vec<TransformAction> {
+        let Some(mtf_index) = actions
+            .iter()
+            .position(|action| *action == TransformAction::Mtf)
+        else {
+            return actions;
+        };
+
+        if !actions[..mtf_index].contains(&TransformAction::Bwt) {
+            return actions;
+        }
+
+        let mut candidate = actions.clone();
+        candidate[mtf_index] = TransformAction::Wfc;
+
+        let base_score = Self::estimate_bits_after_actions(data, &actions);
+        let candidate_score = Self::estimate_bits_after_actions(data, &candidate);
+        if candidate_score < base_score * TRANSFORM_REFINE_MARGIN {
+            eprintln!(
+                "[reorder] swapping Mtf→Wfc after sample estimate improved from {:.1} to {:.1} bits",
+                base_score, candidate_score
+            );
+            candidate
+        } else {
+            actions
+        }
+    }
+
+    fn insert_mtf_after_bwt_if_beneficial(
+        data: &[u8],
+        actions: Vec<TransformAction>,
+    ) -> Vec<TransformAction> {
+        if actions.contains(&TransformAction::Mtf) || actions.contains(&TransformAction::Wfc) {
+            return actions;
+        }
+
+        let Some(bwt_index) = actions
+            .iter()
+            .rposition(|action| *action == TransformAction::Bwt)
+        else {
+            return actions;
+        };
+
+        let mut candidate = actions.clone();
+        candidate.insert(bwt_index + 1, TransformAction::Mtf);
+
+        let base_score = Self::estimate_bits_after_actions(data, &actions);
+        let candidate_score = Self::estimate_bits_after_actions(data, &candidate);
+        if candidate_score < base_score * TRANSFORM_REFINE_MARGIN {
+            eprintln!(
+                "[reorder] inserting Mtf after Bwt after sample estimate improved from {:.1} to {:.1} bits",
+                base_score, candidate_score
+            );
+            candidate
+        } else {
+            actions
+        }
+    }
+
+    fn estimate_bits_after_actions(data: &[u8], actions: &[TransformAction]) -> f64 {
+        let sample = &data[..data.len().min(TRANSFORM_REFINE_SAMPLE_BYTES)];
+        if sample.is_empty() {
+            return 0.0;
+        }
+
+        let transforms = Self::new(actions.to_vec()).to_transformations();
+        let refs: Vec<&dyn Transformation> = transforms.iter().map(|item| item.as_ref()).collect();
+        match compress_silent(sample, ModelKind::Order0Adaptive, &refs) {
+            Ok(compressed) => compressed.len() as f64,
+            Err(_) => {
+                let (transformed, _) = apply_forward_chain(sample, &refs);
+                Self::estimate_zero_order_bits(transformed.as_ref())
+            }
+        }
+    }
+
+    fn estimate_zero_order_bits(data: &[u8]) -> f64 {
+        if data.is_empty() {
+            return 0.0;
+        }
+
+        let mut hist = [0usize; 256];
+        for &byte in data {
+            hist[byte as usize] += 1;
+        }
+
+        let len = data.len() as f64;
+        let entropy = hist
+            .iter()
+            .filter(|&&count| count > 0)
+            .map(|&count| {
+                let p = count as f64 / len;
+                -p * p.log2()
+            })
+            .sum::<f64>();
+
+        entropy * len
+    }
+
     pub fn to_transformations(&self) -> Vec<Box<dyn Transformation>> {
         self.actions
             .iter()
@@ -195,6 +372,7 @@ impl TransformPolicy {
                     Box::new(BwtM03Transformation {}) as Box<dyn Transformation>
                 }
                 TransformAction::Mtf => Box::new(MtfTransformation {}) as Box<dyn Transformation>,
+                TransformAction::Wfc => Box::new(WfcTransformation {}) as Box<dyn Transformation>,
                 TransformAction::Rle => Box::new(RleTransformation {}) as Box<dyn Transformation>,
                 TransformAction::DeltaFirstOrder => {
                     Box::new(DeltaTransformation::first_order()) as Box<dyn Transformation>
@@ -207,6 +385,9 @@ impl TransformPolicy {
                 }
                 TransformAction::Repair => {
                     Box::new(RepairTransformation {}) as Box<dyn Transformation>
+                }
+                TransformAction::BcjX86 => {
+                    Box::new(BcjX86Transformation {}) as Box<dyn Transformation>
                 }
                 TransformAction::ColorYCoCg => {
                     Box::new(ColorTransform {}) as Box<dyn Transformation>
