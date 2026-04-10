@@ -277,7 +277,7 @@ def _cache_path(
 
 
 def _reorder_weights_dir() -> Path:
-    return Path(os.environ.get("REORDER_WEIGHTS_DIR", "weights/bin"))
+    return Path(os.environ.get("REORDER_WEIGHTS_DIR", "ml/weights/reorder/bin"))
 
 
 def _reorder_weights_signature(transform_mode: str) -> str:

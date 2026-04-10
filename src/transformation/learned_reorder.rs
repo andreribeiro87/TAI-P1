@@ -651,23 +651,7 @@ fn detect_reorder_domain(data: &[u8]) -> ReorderDomain {
     if looks_like_media_container(data) {
         return ReorderDomain::Media;
     }
-
-    let features = BlockFeatures::extract(data);
-    if matches!(features.block_type, BlockType::Text) && features.text_ratio >= 0.75 {
-        return ReorderDomain::TextBinary;
-    }
-
-    let image_like =
-        ColorTransform::should_apply(data) || RowPredictorTransformation::should_apply(data);
-    let audio_like = StereoMidSideTransform::should_apply(data)
-        && (Wavelet53Transformation::should_apply(data)
-            || DeltaTransformation::should_apply_first_order(data));
-
-    if image_like || audio_like {
-        ReorderDomain::Media
-    } else {
-        ReorderDomain::TextBinary
-    }
+    ReorderDomain::TextBinary
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1083,6 +1067,14 @@ const CHAIN_BWT_MTF_RLE: &[TransformAction] = &[
     TransformAction::Rle,
 ];
 #[allow(dead_code)]
+const CHAIN_RLE_BWT_MTF_RLE: &[TransformAction] = &[
+    TransformAction::Rle,
+    TransformAction::Bwt,
+    TransformAction::Mtf,
+    TransformAction::Rle,
+];
+const CHAIN_RLE: &[TransformAction] = &[TransformAction::Rle];
+#[allow(dead_code)]
 const CHAIN_STEREO: &[TransformAction] = &[TransformAction::StereoMidSide];
 #[allow(dead_code)]
 const CHAIN_STEREO_DELTA_FIRST: &[TransformAction] = &[
@@ -1116,24 +1108,15 @@ const CHAIN_COLOR_ROW_DELTA_FIRST_BP_BWT_MTF_RLE: &[TransformAction] = &[
 
 fn text_chain_recipes() -> &'static [&'static [TransformAction]] {
     &[
-        CHAIN_IDENTITY,                    // 0: identity
-        CHAIN_BWT_MTF,                     // 1: bwt → mtf
-        CHAIN_BWT_MTF_RLE,                 // 2: bwt → mtf → rle
-        CHAIN_DELTA_FIRST,                 // 3: delta 1st
-        CHAIN_DELTA_FIRST_BWT_MTF,         // 4: delta 1st → bwt → mtf
-        CHAIN_DELTA_FIRST_BWT_MTF_RLE,     // 5: delta 1st → bwt → mtf → rle
-        CHAIN_DELTA_XOR,                   // 6: delta XOR
-        CHAIN_DELTA_XOR_BWT_MTF,           // 7: delta XOR → bwt → mtf
-        CHAIN_DELTA_XOR_BWT_MTF_RLE,       // 8: delta XOR → bwt → mtf → rle
-        CHAIN_DELTA_SECOND,                // 9: delta 2nd
-        CHAIN_DELTA_SECOND_BWT_MTF,        // 10: delta 2nd → bwt → mtf
-        CHAIN_DELTA_SECOND_BWT_MTF_RLE,    // 11: delta 2nd → bwt → mtf → rle
-        CHAIN_BPE,                         // 12: bpe
-        CHAIN_BPE_BWT_MTF,                 // 13: bpe → bwt → mtf
-        CHAIN_BPE_BWT_MTF_RLE,             // 14: bpe → bwt → mtf → rle
-        CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE, // 15: bpe → delta → bwt → mtf → rle
-        CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE, // 17: bpe → delta → bwt → mtf → rle (maps same as 15)
-        CHAIN_BPE_DELTA_XOR_BWT_MTF_RLE,   // 18: bpe → delta XOR → bwt → mtf → rle
+        CHAIN_IDENTITY,                // 0: identity
+        CHAIN_BWT_MTF,                 // 1: bwt → mtf
+        CHAIN_BWT_MTF_RLE,             // 2: bwt → mtf → rle
+        CHAIN_DELTA_FIRST,             // 3: delta 1st
+        CHAIN_DELTA_FIRST_BWT_MTF,     // 4: delta 1st → bwt → mtf
+        CHAIN_DELTA_FIRST_BWT_MTF_RLE, // 5: delta 1st → bwt → mtf → rle
+        CHAIN_BWT,                     // 6: bwt
+        CHAIN_RLE_BWT_MTF_RLE,         // 7: rle → bwt → mtf → rle
+        CHAIN_RLE,                     // 8: rle
     ]
 }
 
