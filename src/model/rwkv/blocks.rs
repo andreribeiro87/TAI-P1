@@ -1,6 +1,4 @@
-use super::primitives::{
-    D_MODEL, HIDDEN_FACTOR, LayerNorm, Linear, RwkvTimeState, relu, sigmoid,
-};
+use super::primitives::{D_MODEL, HIDDEN_FACTOR, LayerNorm, Linear, RwkvTimeState, relu, sigmoid};
 
 /// RWKV Time-Mixing block.
 ///
@@ -37,17 +35,23 @@ impl RwkvTimeMix {
         let r = {
             let raw = self.receptance.forward(x);
             let mut out = [0.0f32; D_MODEL];
-            for i in 0..D_MODEL { out[i] = sigmoid(raw[i]); }
+            for i in 0..D_MODEL {
+                out[i] = sigmoid(raw[i]);
+            }
             out
         };
         let decay = {
             let mut d = [0.0f32; D_MODEL];
-            for i in 0..D_MODEL { d[i] = (-(-self.time_decay[i]).exp()).exp(); }
+            for i in 0..D_MODEL {
+                d[i] = (-(-self.time_decay[i]).exp()).exp();
+            }
             d
         };
         let u = {
             let mut uf = [0.0f32; D_MODEL];
-            for i in 0..D_MODEL { uf[i] = sigmoid(self.time_first[i]); }
+            for i in 0..D_MODEL {
+                uf[i] = sigmoid(self.time_first[i]);
+            }
             uf
         };
         let wkv = {
@@ -60,18 +64,24 @@ impl RwkvTimeMix {
         let out = {
             let raw = self.output.forward(&wkv);
             let mut o = [0.0f32; D_MODEL];
-            for i in 0..D_MODEL { o[i] = r[i] * raw[i]; }
+            for i in 0..D_MODEL {
+                o[i] = r[i] * raw[i];
+            }
             o
         };
         let new_state = RwkvTimeState {
             numerator: {
                 let mut n = [0.0f32; D_MODEL];
-                for i in 0..D_MODEL { n[i] = decay[i] * state.numerator[i] + u[i] * k[i] * v[i]; }
+                for i in 0..D_MODEL {
+                    n[i] = decay[i] * state.numerator[i] + u[i] * k[i] * v[i];
+                }
                 n
             },
             denominator: {
                 let mut d = [0.0f32; D_MODEL];
-                for i in 0..D_MODEL { d[i] = decay[i] * state.denominator[i] + u[i] * k[i]; }
+                for i in 0..D_MODEL {
+                    d[i] = decay[i] * state.denominator[i] + u[i] * k[i];
+                }
                 d
             },
         };
@@ -126,21 +136,16 @@ impl RwkvChannelMix {
         let r = {
             let raw = self.receptance.forward(x);
             let mut out = [0.0f32; D_MODEL];
-            for i in 0..D_MODEL { out[i] = sigmoid(raw[i]); }
+            for i in 0..D_MODEL {
+                out[i] = sigmoid(raw[i]);
+            }
             out
         };
         let mut out = [0.0f32; D_MODEL];
-        for i in 0..D_MODEL { out[i] = r[i] * v[i]; }
-        out
-    }
-
-    pub(super) fn load_from_arrays(key_w: &[f32], value_w: &[f32], receptance_w: &[f32]) -> Self {
-        let hidden = D_MODEL * HIDDEN_FACTOR;
-        Self {
-            key: Linear::load_weights(key_w, None, D_MODEL, hidden),
-            value: Linear::load_weights(value_w, None, hidden, D_MODEL),
-            receptance: Linear::load_weights(receptance_w, None, D_MODEL, D_MODEL),
+        for i in 0..D_MODEL {
+            out[i] = r[i] * v[i];
         }
+        out
     }
 }
 
@@ -171,13 +176,17 @@ impl RwkvLayer {
         let (time_out, new_state) = self.time_mix.forward(&x_norm, state);
 
         let mut x_after_time = [0.0f32; D_MODEL];
-        for i in 0..D_MODEL { x_after_time[i] = x[i] + time_out[i]; }
+        for i in 0..D_MODEL {
+            x_after_time[i] = x[i] + time_out[i];
+        }
 
         let x_norm2 = self.ln2.forward(&x_after_time);
         let channel_out = self.channel_mix.forward(&x_norm2);
 
         let mut out = [0.0f32; D_MODEL];
-        for i in 0..D_MODEL { out[i] = x_after_time[i] + channel_out[i]; }
+        for i in 0..D_MODEL {
+            out[i] = x_after_time[i] + channel_out[i];
+        }
 
         (out, new_state)
     }

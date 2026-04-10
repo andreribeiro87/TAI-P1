@@ -10,7 +10,7 @@ use std::ops::Range;
 
 use arithmetic_coding::Model;
 
-use helpers::{build_fenwick_alphabet, ContextEntry, FenwickTree};
+use helpers::{ContextEntry, FenwickTree, build_fenwick_alphabet};
 
 use super::ALPHABET_SIZE;
 
@@ -21,7 +21,6 @@ pub const MAX_DENOM: u32 = 1 << 14;
 pub struct FenwickOrder0Model {
     byte_to_slot: [u16; ALPHABET_SIZE],
     slot_to_byte: Vec<u8>,
-    num_slots: usize,
     counts: Vec<u32>,
     tree: FenwickTree,
 }
@@ -37,7 +36,6 @@ impl FenwickOrder0Model {
         Self {
             byte_to_slot,
             slot_to_byte,
-            num_slots,
             counts: vec![1u32; num_slots],
             tree: FenwickTree::uniform(num_slots, 1),
         }
@@ -113,7 +111,6 @@ impl Model for FenwickOrder0Model {
 pub struct FenwickOrder1Model {
     byte_to_slot: [u16; ALPHABET_SIZE],
     slot_to_byte: Vec<u8>,
-    num_slots: usize,
     trees: Vec<FenwickTree>,
     counts: Vec<Vec<u32>>,
     context: usize,
@@ -130,13 +127,10 @@ impl FenwickOrder1Model {
         let trees: Vec<FenwickTree> = (0..ALPHABET_SIZE)
             .map(|_| FenwickTree::uniform(num_slots, 1))
             .collect();
-        let counts: Vec<Vec<u32>> = (0..ALPHABET_SIZE)
-            .map(|_| vec![1u32; num_slots])
-            .collect();
+        let counts: Vec<Vec<u32>> = (0..ALPHABET_SIZE).map(|_| vec![1u32; num_slots]).collect();
         Self {
             byte_to_slot,
             slot_to_byte,
-            num_slots,
             trees,
             counts,
             context: 0,

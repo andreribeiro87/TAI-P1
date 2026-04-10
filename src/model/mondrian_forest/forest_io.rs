@@ -8,14 +8,14 @@ use rand::prelude::*;
 
 use crate::model::feature_vec::FeatureVecBuilder;
 
-use super::{FEATURE_DIM, MONDRIAN_BOOTSTRAP_MAGIC, MONDRIAN_BOOTSTRAP_VERSION, REGIME_COUNT};
 use super::forest::MondrianForest;
 use super::io::{
-    mondrian_weights_dir, read_f32, read_i32, read_i64, read_u32, read_u64, read_u8,
+    mondrian_weights_dir, read_f32, read_i32, read_i64, read_u8, read_u32, read_u64,
     rebuild_mondrian_node,
 };
 use super::tree::MondrianTree;
 use super::types::{FlatMondrianNode, MondrianNode, TreeStats};
+use super::{FEATURE_DIM, MONDRIAN_BOOTSTRAP_MAGIC, MONDRIAN_BOOTSTRAP_VERSION, REGIME_COUNT};
 
 impl MondrianForest {
     pub fn load_bootstrap(path: &Path) -> io::Result<Self> {
@@ -73,11 +73,20 @@ impl MondrianForest {
         let rng_seed = read_u64(&mut cursor)?;
 
         let trees = (0..n_trees)
-            .map(|index| parse_tree(&mut cursor, index, n_classes, feature_dim, discount_param, max_depth, rng_seed))
+            .map(|index| {
+                parse_tree(
+                    &mut cursor,
+                    index,
+                    n_classes,
+                    feature_dim,
+                    discount_param,
+                    max_depth,
+                    rng_seed,
+                )
+            })
             .collect::<io::Result<Vec<_>>>()?;
 
         Ok(Self {
-            n_trees,
             n_classes,
             feature_dim,
             discount_param,

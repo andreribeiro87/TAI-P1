@@ -7,7 +7,6 @@ use super::types::RegimeType;
 
 #[derive(Debug, Clone)]
 pub struct MondrianForest {
-    pub(crate) n_trees: usize,
     pub(crate) n_classes: usize,
     #[allow(dead_code)]
     pub(crate) feature_dim: usize,
@@ -51,7 +50,6 @@ impl MondrianForest {
             .collect();
 
         Self {
-            n_trees,
             n_classes,
             feature_dim,
             discount_param,

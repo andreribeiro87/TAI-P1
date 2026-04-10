@@ -241,7 +241,6 @@ mod tests {
         fs::write(&path, bytes).expect("failed to write Mondrian bootstrap fixture");
 
         let forest = MondrianForest::load_bootstrap(&path).expect("failed to load bootstrap");
-        assert_eq!(forest.n_trees, 1);
         assert_eq!(forest.total_samples, 3);
 
         let probs = forest.predict_proba(&[0.5f32; FEATURE_DIM]);
