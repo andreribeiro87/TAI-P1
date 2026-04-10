@@ -9,7 +9,7 @@
 mod types;
 
 pub use types::{
-    xgb_weights_dir, RankedModelCandidate, RuntimeModelRecommendation, SelectorTransformMode,
+    RankedModelCandidate, RuntimeModelRecommendation, SelectorTransformMode, xgb_weights_dir,
 };
 
 use std::{
@@ -20,6 +20,7 @@ use std::{
 };
 
 use crate::{
+    embedded_weights::{XgbWeightAssets, list_embedded_paths, read_embedded_string},
     model::ModelKind,
     transformation::{
         Transformation, apply_forward_chain,
@@ -64,9 +65,16 @@ impl EmpiricalXgbSelector {
     }
 
     pub fn load() -> io::Result<Self> {
-        let dir = xgb_weights_dir();
+        let maybe_dir = std::env::var("XGB_WEIGHTS_DIR").ok().map(PathBuf::from);
+        if let Some(dir) = maybe_dir {
+            return Self::load_from_dir(&dir);
+        }
+        Self::load_from_embedded()
+    }
+
+    fn load_from_dir(dir: &Path) -> io::Result<Self> {
         eprintln!("[xgb] loading empirical selector from {}", dir.display());
-        let (metadata_path, metadata) = load_latest_empirical_metadata(&dir)?;
+        let (metadata_path, metadata) = load_latest_empirical_metadata_from_dir(dir)?;
         eprintln!(
             "[xgb] metadata: {} (feature_dim={}, {} candidates)",
             metadata_path.display(),
@@ -91,6 +99,53 @@ impl EmpiricalXgbSelector {
             })?;
             let regressor_path = dir.join(format!("xgb_{name}.json"));
             let regressor = XgbRegressorModel::load(&regressor_path)?;
+            candidates.push(CandidateRegressor {
+                name: name.clone(),
+                model_kind,
+                regressor,
+            });
+        }
+
+        Ok(Self {
+            feature_dim: metadata.feature_dim,
+            top_k: metadata.top_k.unwrap_or(3).max(1),
+            block_size: metadata.block_size.unwrap_or(65_536).max(1),
+            objective: metadata.objective,
+            transform_mode: SelectorTransformMode::from_metadata(
+                metadata.transform_mode.as_deref(),
+            ),
+            candidates,
+        })
+    }
+
+    fn load_from_embedded() -> io::Result<Self> {
+        eprintln!("[xgb] loading empirical selector from embedded ml/weights/xgb");
+        let (metadata_name, metadata) = load_latest_empirical_metadata_from_embedded()?;
+        eprintln!(
+            "[xgb] metadata: {} (feature_dim={}, {} candidates)",
+            metadata_name,
+            metadata.feature_dim,
+            metadata.candidate_names.len()
+        );
+        if metadata.feature_dim != REORDER_INPUT_DIM {
+            eprintln!(
+                "[xgb] WARNING: metadata feature_dim={} but runtime produces REORDER_INPUT_DIM={}; \
+                 will zero-pad runtime features to {} to match trained model",
+                metadata.feature_dim, REORDER_INPUT_DIM, metadata.feature_dim
+            );
+        }
+
+        let mut candidates = Vec::with_capacity(metadata.candidate_names.len());
+        for name in &metadata.candidate_names {
+            let model_kind = candidate_name_to_model_kind(name).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("unknown empirical selector candidate '{name}'"),
+                )
+            })?;
+            let asset_name = format!("xgb_{name}.json");
+            let content = read_embedded_string::<XgbWeightAssets>(&asset_name)?;
+            let regressor = XgbRegressorModel::load_from_json(&asset_name, &content)?;
             candidates.push(CandidateRegressor {
                 name: name.clone(),
                 model_kind,
@@ -228,7 +283,9 @@ fn transform_sample<'a>(data: &'a [u8], actions: &[TransformAction]) -> Cow<'a, 
     Cow::Owned(transformed.into_owned())
 }
 
-fn load_latest_empirical_metadata(dir: &Path) -> io::Result<(PathBuf, EmpiricalSelectorMetadata)> {
+fn load_latest_empirical_metadata_from_dir(
+    dir: &Path,
+) -> io::Result<(PathBuf, EmpiricalSelectorMetadata)> {
     let mut best: Option<(SystemTime, PathBuf, EmpiricalSelectorMetadata)> = None;
 
     for entry in fs::read_dir(dir)? {
@@ -247,7 +304,7 @@ fn load_latest_empirical_metadata(dir: &Path) -> io::Result<(PathBuf, EmpiricalS
         let Ok(content) = fs::read_to_string(&path) else {
             continue;
         };
-        let Ok(metadata) = serde_json::from_str::<EmpiricalSelectorMetadata>(&content) else {
+        let Ok(metadata) = parse_empirical_metadata(&path.display().to_string(), &content) else {
             continue;
         };
         if metadata.mode.as_deref() != Some("empirical-models")
@@ -277,6 +334,63 @@ fn load_latest_empirical_metadata(dir: &Path) -> io::Result<(PathBuf, EmpiricalS
     };
 
     Ok((path, metadata))
+}
+
+fn load_latest_empirical_metadata_from_embedded() -> io::Result<(String, EmpiricalSelectorMetadata)>
+{
+    let mut best: Option<(Option<u64>, String, EmpiricalSelectorMetadata)> = None;
+
+    for path in list_embedded_paths::<XgbWeightAssets>() {
+        if !path.ends_with("_metadata.json") {
+            continue;
+        }
+
+        let Ok(content) = read_embedded_string::<XgbWeightAssets>(&path) else {
+            continue;
+        };
+        let Ok(metadata) = parse_empirical_metadata(&path, &content) else {
+            continue;
+        };
+        if metadata.mode.as_deref() != Some("empirical-models")
+            || metadata.candidate_names.is_empty()
+        {
+            continue;
+        }
+
+        let modified = XgbWeightAssets::get(&path).and_then(|file| file.metadata.last_modified());
+        match &best {
+            Some((best_modified, best_path, _))
+                if embedded_candidate_precedes((modified, &path), (*best_modified, best_path)) => {}
+            _ => best = Some((modified, path.clone(), metadata)),
+        }
+    }
+
+    let Some((_, path, metadata)) = best else {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "no empirical XGBoost selector metadata found in embedded ml/weights/xgb",
+        ));
+    };
+
+    Ok((path, metadata))
+}
+
+fn parse_empirical_metadata(source: &str, content: &str) -> io::Result<EmpiricalSelectorMetadata> {
+    serde_json::from_str::<EmpiricalSelectorMetadata>(content).map_err(|err| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("failed to parse selector metadata at {source}: {err}"),
+        )
+    })
+}
+
+fn embedded_candidate_precedes(current: (Option<u64>, &str), best: (Option<u64>, &str)) -> bool {
+    match (current.0, best.0) {
+        (Some(current_ts), Some(best_ts)) => current_ts < best_ts,
+        (Some(_), None) => false,
+        (None, Some(_)) => true,
+        (None, None) => current.1 <= best.1,
+    }
 }
 
 #[cfg(test)]

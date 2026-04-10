@@ -33,6 +33,7 @@ pub mod benchmark;
 pub mod bins;
 pub mod compress;
 pub mod decompress;
+pub mod embedded_weights;
 pub mod header;
 pub mod heuristic;
 pub mod image_frontend;

@@ -6,10 +6,7 @@ use std::{
 
 use serde::Deserialize;
 
-use crate::{
-    model::ModelKind,
-    transformation::learned_reorder::TransformAction,
-};
+use crate::{model::ModelKind, transformation::learned_reorder::TransformAction};
 
 static XGB_WEIGHTS_DIR: OnceLock<PathBuf> = OnceLock::new();
 
@@ -162,10 +159,14 @@ pub(super) struct XgbRegressorModel {
 impl XgbRegressorModel {
     pub(super) fn load(path: &Path) -> io::Result<Self> {
         let content = fs::read_to_string(path)?;
-        let json: XgbJsonRoot = serde_json::from_str(&content).map_err(|err| {
+        Self::load_from_json(&path.display().to_string(), &content)
+    }
+
+    pub(super) fn load_from_json(source: &str, content: &str) -> io::Result<Self> {
+        let json: XgbJsonRoot = serde_json::from_str(content).map_err(|err| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("failed to parse XGBoost JSON at {}: {err}", path.display()),
+                format!("failed to parse XGBoost JSON at {source}: {err}"),
             )
         })?;
 

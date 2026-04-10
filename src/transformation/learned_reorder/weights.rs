@@ -4,6 +4,7 @@ use std::{path::Path, sync::OnceLock};
 
 use super::REORDER_INPUT_DIM;
 use super::chains::{media_chain_recipes, reorder_chain_recipes, text_chain_recipes};
+use crate::embedded_weights::{ReorderWeightAssets, read_embedded_bytes};
 
 pub struct ReorderMlpWeights {
     pub hidden_dim: usize,
@@ -38,7 +39,7 @@ pub fn get_reorder_mlp() -> &'static Option<ReorderMlpWeights> {
 
 pub fn get_text_bin_mlp() -> &'static Option<ReorderMlpWeights> {
     TEXT_BIN_MLP.get_or_init(|| {
-        let dir = reorder_weights_dir();
+        let source = reorder_weights_source();
         let result = init_named_domain_mlp(
             &[
                 (
@@ -50,8 +51,8 @@ pub fn get_text_bin_mlp() -> &'static Option<ReorderMlpWeights> {
             text_chain_recipes().len(),
         );
         match &result {
-            Some(_) => eprintln!("[reorder] text/bin MLP loaded from '{dir}'"),
-            None => eprintln!("[reorder] text/bin MLP not found in '{dir}'"),
+            Some(_) => eprintln!("[reorder] text/bin MLP loaded from '{source}'"),
+            None => eprintln!("[reorder] text/bin MLP not found in '{source}'"),
         }
         result
     })
@@ -59,7 +60,7 @@ pub fn get_text_bin_mlp() -> &'static Option<ReorderMlpWeights> {
 
 pub fn get_media_mlp() -> &'static Option<ReorderMlpWeights> {
     MEDIA_MLP.get_or_init(|| {
-        let dir = reorder_weights_dir();
+        let source = reorder_weights_source();
         let result = init_named_domain_mlp(
             &[
                 ("media_reorder_layer", Some("media_reorder_present_classes")),
@@ -68,30 +69,29 @@ pub fn get_media_mlp() -> &'static Option<ReorderMlpWeights> {
             media_chain_recipes().len(),
         );
         match &result {
-            Some(_) => eprintln!("[reorder] media MLP loaded from '{dir}'"),
-            None => eprintln!("[reorder] media MLP not found in '{dir}'"),
+            Some(_) => eprintln!("[reorder] media MLP loaded from '{source}'"),
+            None => eprintln!("[reorder] media MLP not found in '{source}'"),
         }
         result
     })
 }
 
-fn reorder_weights_dir() -> String {
-    std::env::var("REORDER_WEIGHTS_DIR").unwrap_or_else(|_| {
-        let cwd = std::env::current_dir()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|_| ".".to_string());
-        format!("{cwd}/ml/weights/reorder/bin")
-    })
+fn reorder_weights_override_dir() -> Option<String> {
+    std::env::var("REORDER_WEIGHTS_DIR").ok()
+}
+
+fn reorder_weights_source() -> String {
+    reorder_weights_override_dir().unwrap_or_else(|| "embedded ml/weights/reorder/bin".to_string())
 }
 
 fn init_reorder_mlp() -> Option<ReorderMlpWeights> {
     let num_chains = reorder_chain_recipes().len();
-    let dir = reorder_weights_dir();
+    let source = reorder_weights_source();
     let result = try_load_mlp_from_stem("reorder_layer", None, num_chains)
         .or_else(|| try_load_mlp_from_stem("learned_reorder_layer", None, num_chains));
     match &result {
-        Some(_) => eprintln!("[reorder] generic reorder MLP loaded from '{dir}'"),
-        None => eprintln!("[reorder] generic reorder MLP not found in '{dir}'"),
+        Some(_) => eprintln!("[reorder] generic reorder MLP loaded from '{source}'"),
+        None => eprintln!("[reorder] generic reorder MLP not found in '{source}'"),
     }
     result
 }
@@ -110,16 +110,21 @@ fn try_load_mlp_from_stem(
     mask_stem: Option<&str>,
     num_chains: usize,
 ) -> Option<ReorderMlpWeights> {
-    let dir = reorder_weights_dir();
-    let base = format!("{dir}/{stem}");
+    let base = match reorder_weights_override_dir() {
+        Some(dir) => format!("{dir}/{stem}"),
+        None => stem.to_string(),
+    };
     let l1w_path = format!("{base}1_weight.bin");
-    if !Path::new(&l1w_path).exists() {
+    if !weight_exists(&l1w_path) {
         return None;
     }
 
     let mut weights = load_mlp_weights(&base, num_chains)?;
     if let Some(mask_stem) = mask_stem {
-        let mask_path = format!("{dir}/{mask_stem}.bin");
+        let mask_path = match reorder_weights_override_dir() {
+            Some(dir) => format!("{dir}/{mask_stem}.bin"),
+            None => format!("{mask_stem}.bin"),
+        };
         weights.logit_mask = load_present_class_mask(&mask_path, num_chains);
     }
     Some(weights)
@@ -186,9 +191,9 @@ fn load_mlp_weights(base: &str, num_chains: usize) -> Option<ReorderMlpWeights> 
 }
 
 fn load_present_class_mask(path: &str, num_chains: usize) -> Vec<f32> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(_) => return Vec::new(),
+    let bytes = match load_weight_bytes(path) {
+        Some(bytes) => bytes,
+        None => return Vec::new(),
     };
     if bytes.len() < 4 {
         return Vec::new();
@@ -213,9 +218,29 @@ fn load_present_class_mask(path: &str, num_chains: usize) -> Vec<f32> {
 }
 
 fn load_f32_bin(path: &str) -> Vec<f32> {
-    let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("Cannot read {path}: {e}"));
+    let bytes = load_weight_bytes(path).unwrap_or_else(|| panic!("Cannot read {path}"));
     bytes
         .chunks_exact(4)
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect()
+}
+
+fn load_weight_bytes(path: &str) -> Option<Vec<u8>> {
+    if is_filesystem_path(path) {
+        std::fs::read(path).ok()
+    } else {
+        read_embedded_bytes::<ReorderWeightAssets>(path).ok()
+    }
+}
+
+fn weight_exists(path: &str) -> bool {
+    if is_filesystem_path(path) {
+        Path::new(path).exists()
+    } else {
+        ReorderWeightAssets::get(path).is_some()
+    }
+}
+
+fn is_filesystem_path(path: &str) -> bool {
+    Path::new(path).is_absolute() || path.contains(std::path::MAIN_SEPARATOR)
 }
