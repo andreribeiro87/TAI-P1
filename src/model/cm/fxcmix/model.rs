@@ -62,9 +62,7 @@ use std::collections::HashMap;
 
 use crate::model::mondrian_forest::MondrianForest;
 
-use super::super::{
-    ALPHABET_SIZE, MAX_O3, MAX_O4, SubEntry, build_alphabet, normalize_log_weights, softmax_into,
-};
+use super::super::{ALPHABET_SIZE, SubEntry, build_alphabet, normalize_log_weights, softmax_into};
 
 /// Number of sub-models in the mixture.
 pub(super) const K: usize = 8;
