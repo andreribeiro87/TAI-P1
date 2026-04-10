@@ -11,7 +11,6 @@ use tai_p1::{
     model::ModelKind,
     transformation::{
         Transformation, TransformationKind, apply_forward_chain,
-        bpe::BpeTransformation,
         bwt::BwtM03Transformation,
         byte_plane::BytePlaneTransform,
         color::ColorTransform,
@@ -40,7 +39,6 @@ pub enum PyTransformKind {
     DeltaSecondOrder = 4,
     DeltaXor = 5,
     Repair = 6,
-    Bpe = 7,
     ColorYCoCg = 8,
     RowPredictor = 9,
     BytePlane = 10,
@@ -59,7 +57,6 @@ impl From<PyTransformKind> for TransformationKind {
             PyTransformKind::DeltaSecondOrder => TransformationKind::DeltaSecondOrder,
             PyTransformKind::DeltaXor => TransformationKind::DeltaXor,
             PyTransformKind::Repair => TransformationKind::Repair,
-            PyTransformKind::Bpe => TransformationKind::Bpe,
             PyTransformKind::ColorYCoCg => TransformationKind::ColorYCoCg,
             PyTransformKind::RowPredictor => TransformationKind::RowPredictor,
             PyTransformKind::BytePlane => TransformationKind::BytePlane,
@@ -80,7 +77,6 @@ impl From<TransformationKind> for PyTransformKind {
             TransformationKind::DeltaSecondOrder => PyTransformKind::DeltaSecondOrder,
             TransformationKind::DeltaXor => PyTransformKind::DeltaXor,
             TransformationKind::Repair => PyTransformKind::Repair,
-            TransformationKind::Bpe => PyTransformKind::Bpe,
             TransformationKind::ColorYCoCg => PyTransformKind::ColorYCoCg,
             TransformationKind::RowPredictor => PyTransformKind::RowPredictor,
             TransformationKind::BytePlane => PyTransformKind::BytePlane,
@@ -168,7 +164,6 @@ fn build_transform(kind: PyTransformKind) -> Box<dyn Transformation> {
         PyTransformKind::DeltaSecondOrder => Box::new(DeltaTransformation::second_order()),
         PyTransformKind::DeltaXor => Box::new(DeltaTransformation::xor()),
         PyTransformKind::Repair => Box::new(RepairTransformation {}),
-        PyTransformKind::Bpe => Box::new(BpeTransformation::new()),
         PyTransformKind::ColorYCoCg => Box::new(ColorTransform {}),
         PyTransformKind::RowPredictor => Box::new(RowPredictorTransformation {}),
         PyTransformKind::BytePlane => Box::new(BytePlaneTransform {}),
@@ -191,7 +186,6 @@ fn transform_action_to_py_kind(action: TransformAction) -> PyTransformKind {
         TransformAction::DeltaSecondOrder => PyTransformKind::DeltaSecondOrder,
         TransformAction::DeltaXor => PyTransformKind::DeltaXor,
         TransformAction::Repair => PyTransformKind::Repair,
-        TransformAction::Bpe => PyTransformKind::Bpe,
         TransformAction::ColorYCoCg => PyTransformKind::ColorYCoCg,
         TransformAction::RowPredictor => PyTransformKind::RowPredictor,
         TransformAction::BytePlane => PyTransformKind::BytePlane,
@@ -565,11 +559,6 @@ pub fn repair_transform<'py>(py: Python<'py>, data: &[u8]) -> TransformResult {
 }
 
 #[pyfunction]
-pub fn bpe_transform<'py>(py: Python<'py>, data: &[u8]) -> TransformResult {
-    apply_single_transform(py, data, PyTransformKind::Bpe)
-}
-
-#[pyfunction]
 pub fn color_ycocg_transform<'py>(py: Python<'py>, data: &[u8]) -> TransformResult {
     apply_single_transform(py, data, PyTransformKind::ColorYCoCg)
 }
@@ -828,7 +817,6 @@ fn tai_p1_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(delta_second_order_transform, m)?)?;
     m.add_function(wrap_pyfunction!(delta_xor_transform, m)?)?;
     m.add_function(wrap_pyfunction!(repair_transform, m)?)?;
-    m.add_function(wrap_pyfunction!(bpe_transform, m)?)?;
     m.add_function(wrap_pyfunction!(color_ycocg_transform, m)?)?;
     m.add_function(wrap_pyfunction!(row_predictor_transform, m)?)?;
     m.add_function(wrap_pyfunction!(byte_plane_transform, m)?)?;
