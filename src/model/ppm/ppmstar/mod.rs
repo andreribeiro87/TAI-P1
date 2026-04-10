@@ -57,11 +57,11 @@
 //! <https://crates.io/crates/arithmetic-coding>.
 //! PPM* algorithm: Cleary, Teahan & Witten (1997); Shkarin (2002).
 
-use std::collections::hash_map::Entry;
+mod impl_ppmstar;
+
 use std::collections::HashMap;
 
-use super::{build_alphabet, scale_blend_to_cumul, ContextEntry, LaplaceEntry};
-use super::ALPHABET_SIZE;
+use super::{build_alphabet, ContextEntry, LaplaceEntry, ALPHABET_SIZE};
 
 /// Maximum context order used by [`PpmStarModel`].
 pub const MAX_ORDER: usize = 16;
@@ -69,17 +69,12 @@ pub const MAX_ORDER: usize = 16;
 /// Denominator cap shared with all models in this crate.
 pub const MAX_DENOM: u32 = 1 << 14;
 
-/// Fixed-point fractional bits for intermediate weight blending.
 const FP_BITS: u32 = 24;
 
-/// 1.0 in fixed-point.
 const FP_ONE: u64 = 1u64 << FP_BITS;
 
 /// Minimum total occurrences in a context before a `unique == 1` situation is
 /// treated as **deterministic** (escape probability set to zero).
-///
-/// A value of 2 allows determinism after the second observation of the same
-/// (context, symbol) pair; higher values require more evidence.
 pub const MIN_TOTAL_DETERMINISTIC: u32 = 2;
 
 /// Maximum context-table entries per order level.
@@ -107,10 +102,6 @@ const MAX_CONTEXTS: [usize; MAX_ORDER - 1] = [
 
 /// PPM* model: unbounded context order (up to [`MAX_ORDER`] = 16), full
 /// exclusion, Method D escape, and a deterministic-context shortcut.
-///
-/// Construct with [`PpmStarModel::new_with_active`] for both compression and
-/// decompression using the same active-byte mask.  Use [`PpmStarModel::new`]
-/// in unit tests.
 pub struct PpmStarModel {
     /// Number of coding slots = active bytes + 1 (EOF sentinel).
     num_slots: usize,
@@ -122,39 +113,26 @@ pub struct PpmStarModel {
     /// Laplace-initialised order-0 global entry.
     entry0: LaplaceEntry,
     /// Order-1 counts — one flat allocation of `256 × num_slots` u16 values.
-    ///
-    /// Context `ctx` occupies indices `ctx * num_slots .. (ctx+1) * num_slots`.
-    /// Replaces 256 separate `Vec<u16>` allocations with one contiguous block.
     entries1_counts: Box<[u16]>,
     /// Distinct non-zero slot count per order-1 context (length 256).
     entries1_unique: Box<[u16]>,
     /// Sum of counts per order-1 context (length 256).
     entries1_total: Box<[u32]>,
     /// Orders 2–[`MAX_ORDER`]: one lazy `HashMap` per order.
-    ///
-    /// Index `i` corresponds to order `i + 2`.  Keys pack the last `k` bytes
-    /// into a `u64` with the most-recent byte in the lowest 8 bits.
     entries_high: Box<[HashMap<u64, ContextEntry>]>,
 
-    /// Shift-register: most-recent byte is `ctx_buf & 0xFF`,
-    /// updated as `ctx_buf = (ctx_buf << 8) | byte`.
-    ///
-    /// Supports orders up to 8.  For orders 9–16 a second register
-    /// `ctx_buf_hi` carries bytes 9–16 (most-recent in lowest byte).
+    /// Shift-register: most-recent byte is `ctx_buf & 0xFF`.
     ctx_buf: u64,
-    /// High bytes for orders 9–[`MAX_ORDER`]: most-recent in lowest byte,
-    /// updated with a carry from `ctx_buf` at each step.
+    /// High bytes for orders 9–[`MAX_ORDER`].
     ctx_buf_hi: u64,
     /// Number of bytes seen so far, capped at [`MAX_ORDER`].
     seen: usize,
 
-    /// Cached cumulative distribution (`cumul[i]` = sum of weights for slots `0..i`).
+    /// Cached cumulative distribution.
     cumul: Vec<u32>,
 }
 
 impl PpmStarModel {
-    /// Constructs a model covering only the bytes flagged `true` in `active`
-    /// plus the EOF sentinel.
     pub fn new_with_alphabet(alphabet: &[u8]) -> Self {
         let (byte_to_slot, slot_to_byte, num_slots) = build_alphabet(alphabet);
 
@@ -185,8 +163,6 @@ impl PpmStarModel {
         model
     }
 
-    /// Increments `slot` in the order-1 table for context `ctx`,
-    /// rescaling first if the total has reached [`MAX_DENOM`].
     #[inline]
     fn update_e1(&mut self, ctx: usize, slot: usize) {
         if self.entries1_total[ctx] >= MAX_DENOM {
@@ -215,10 +191,6 @@ impl PpmStarModel {
         Self::new_with_alphabet(&alphabet)
     }
 
-    /// Returns the order-k context key packed into a `u64`.
-    ///
-    /// For orders 1–8 the key is the low `k` bytes of `ctx_buf`.
-    /// For orders 9–16 the key combines bytes from both registers.
     #[inline]
     fn ctx_key(ctx_buf: u64, ctx_buf_hi: u64, k: usize) -> u64 {
         if k <= 8 {
@@ -229,8 +201,6 @@ impl PpmStarModel {
             };
             ctx_buf & mask
         } else {
-            // Lower 8 bytes always from ctx_buf (full u64).
-            // Upper (k-8) bytes from ctx_buf_hi, stored in the low bits of ctx_buf_hi.
             let hi_bytes = k - 8;
             let hi_mask = if hi_bytes >= 8 {
                 u64::MAX
@@ -238,172 +208,9 @@ impl PpmStarModel {
                 (1u64 << (8 * hi_bytes)) - 1
             };
             let hi_part = ctx_buf_hi & hi_mask;
-            // XOR-fold to produce a unique 64-bit key.
             hi_part.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ ctx_buf
         }
     }
-
-    /// Recomputes the cumulative distribution.
-    fn rebuild_cumul(&mut self) {
-        let ns = self.num_slots;
-
-        let mut blend_arr = [0u64; ALPHABET_SIZE];
-        let blend = &mut blend_arr[..ns];
-
-        let mut excl_arr = [false; ALPHABET_SIZE];
-        let excl = &mut excl_arr[..ns];
-
-        let mut weight: u64 = FP_ONE;
-
-        let ctx_buf = self.ctx_buf;
-        let ctx_buf_hi = self.ctx_buf_hi;
-        let active_orders = self.seen.min(MAX_ORDER);
-
-        for k in (1..=active_orders).rev() {
-            if weight == 0 {
-                break;
-            }
-
-            if k == 1 {
-                let idx = (ctx_buf & 0xFF) as usize;
-                let base = idx * ns;
-                apply_order(
-                    &self.entries1_counts[base..base + ns],
-                    self.entries1_unique[idx],
-                    self.entries1_total[idx],
-                    excl,
-                    ns,
-                    &mut weight,
-                    blend,
-                );
-            } else {
-                let key = Self::ctx_key(ctx_buf, ctx_buf_hi, k);
-                if let Some(e) = self.entries_high[k - 2].get(&key) {
-                    apply_order(&e.counts, e.unique, e.total, excl, ns, &mut weight, blend);
-                }
-            }
-        }
-
-        // Order-0 Laplace fallback.
-        if weight > 0 {
-            let mut active_total_0: u64 = 0;
-            for s in 0..ns {
-                if !excl[s] {
-                    active_total_0 += self.entry0.counts[s] as u64;
-                }
-            }
-            if active_total_0 > 0 {
-                for s in 0..ns {
-                    if !excl[s] {
-                        blend[s] += weight * self.entry0.counts[s] as u64 / active_total_0;
-                    }
-                }
-            } else {
-                let per_slot = weight / ns as u64;
-                for b in &mut blend[..ns] {
-                    *b += per_slot;
-                }
-            }
-        }
-
-        scale_blend_to_cumul(blend, &mut self.cumul);
-
-        debug_assert!(
-            self.cumul[ns] <= MAX_DENOM,
-            "ppmstar: blended denominator {} exceeded MAX_DENOM {}",
-            self.cumul[ns],
-            MAX_DENOM,
-        );
-    }
-
-    /// Updates all matching context tables and advances the context registers.
-    fn update_tables_and_advance(&mut self, symbol: Option<&u8>) {
-        let b = *symbol.expect("EOF not supported");
-        let slot = self.byte_to_slot[b as usize] as usize;
-
-        self.entry0.update(slot);
-
-        if self.seen >= 1 {
-            let idx = (self.ctx_buf & 0xFF) as usize;
-            self.update_e1(idx, slot);
-        }
-
-        for k in 2..=self.seen.min(MAX_ORDER) {
-            let key = Self::ctx_key(self.ctx_buf, self.ctx_buf_hi, k);
-            let at_cap = self.entries_high[k - 2].len() >= MAX_CONTEXTS[k - 2];
-            match self.entries_high[k - 2].entry(key) {
-                Entry::Occupied(mut occ) => {
-                    occ.get_mut().update(slot);
-                }
-                Entry::Vacant(vac) if !at_cap => {
-                    let mut e = ContextEntry::new_empty(self.num_slots);
-                    e.update(slot);
-                    vac.insert(e);
-                }
-                _ => {}
-            }
-        }
-
-        self.ctx_buf_hi = (self.ctx_buf_hi << 8) | (self.ctx_buf >> 56);
-        self.ctx_buf = (self.ctx_buf << 8) | b as u64;
-        self.seen = (self.seen + 1).min(MAX_ORDER);
-    }
-}
-
-/// Applies one order's contribution to the blend, with the PPM* deterministic
-/// shortcut and Method D escape for non-deterministic contexts.
-///
-/// Accepts the raw count slice `counts` plus pre-extracted `unique` and
-/// `total` (from the flat order-1 arrays or from a `ContextEntry`).
-///
-/// * **Deterministic** (`unique == 1` and sufficient evidence): escape = 0,
-///   full `weight` flows to the one known symbol.
-/// * **Non-deterministic**: Method D escape `unique / (total + 1)`, partial
-///   `weight` flows to seen symbols; remainder escapes to lower orders.
-///
-/// Marks contributed slots as excluded so lower orders skip them.
-#[inline]
-fn apply_order(
-    counts: &[u16],
-    entry_unique: u16,
-    entry_total: u32,
-    excl: &mut [bool],
-    ns: usize,
-    weight: &mut u64,
-    blend: &mut [u64],
-) {
-    let mut active_unique: u16 = 0;
-    let mut active_total: u32 = 0;
-    for s in 0..ns {
-        if !excl[s] && counts[s] > 0 {
-            active_unique += 1;
-            active_total += counts[s] as u32;
-        }
-    }
-    if active_unique == 0 {
-        return;
-    }
-
-    let deterministic =
-        active_unique == 1 && entry_unique == 1 && entry_total >= MIN_TOTAL_DETERMINISTIC;
-
-    let (match_w, new_weight) = if deterministic {
-        (*weight, 0u64)
-    } else {
-        let esc_fp = (active_unique as u64 * FP_ONE) / (active_total as u64 + 1);
-        let mw = (*weight * (FP_ONE - esc_fp)) >> FP_BITS;
-        let nw = (*weight * esc_fp) >> FP_BITS;
-        (mw, nw)
-    };
-
-    let at = active_total as u64;
-    for s in 0..ns {
-        if !excl[s] && counts[s] > 0 {
-            blend[s] += match_w * counts[s] as u64 / at;
-            excl[s] = true;
-        }
-    }
-    *weight = new_weight;
 }
 
 impl Default for PpmStarModel {

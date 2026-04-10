@@ -29,7 +29,7 @@ use std::{path::Path, sync::OnceLock};
 
 use crate::prng::analyze_glibc_random_bytes;
 use crate::transformation::{
-    Transformation, bpe::BpeTransformation, bwt::BwtM03Transformation,
+    Transformation, bwt::BwtM03Transformation,
     byte_plane::BytePlaneTransform, color::ColorTransform, delta::DeltaTransformation,
     mtf::MtfTransformation, predictor::RowPredictorTransformation, repair::RepairTransformation,
     rle::RleTransformation, stereo::StereoMidSideTransform, wavelet::Wavelet53Transformation,
@@ -840,7 +840,6 @@ pub enum TransformAction {
     DeltaSecondOrder,
     DeltaXor,
     Repair,
-    Bpe,
     ColorYCoCg,
     RowPredictor,
     BytePlane,
@@ -1025,33 +1024,6 @@ const CHAIN_DELTA_XOR_BWT_MTF: &[TransformAction] = &[
     TransformAction::Mtf,
 ];
 const CHAIN_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::DeltaXor,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-    TransformAction::Rle,
-];
-const CHAIN_BPE: &[TransformAction] = &[TransformAction::Bpe];
-const CHAIN_BPE_BWT_MTF: &[TransformAction] = &[
-    TransformAction::Bpe,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-];
-const CHAIN_BPE_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Bpe,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-    TransformAction::Rle,
-];
-
-const CHAIN_BPE_DELTA_FIRST_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Bpe,
-    TransformAction::DeltaFirstOrder,
-    TransformAction::Bwt,
-    TransformAction::Mtf,
-    TransformAction::Rle,
-];
-const CHAIN_BPE_DELTA_XOR_BWT_MTF_RLE: &[TransformAction] = &[
-    TransformAction::Bpe,
     TransformAction::DeltaXor,
     TransformAction::Bwt,
     TransformAction::Mtf,
@@ -1315,9 +1287,6 @@ impl TransformPolicy {
                 if features.run_density > 0.3 {
                     actions.push(TransformAction::Rle);
                 }
-                if features.entropy < 6.0 {
-                    actions.push(TransformAction::Bpe);
-                }
             }
             BlockType::Binary => {
                 if features.bwt_benefit_estimate > 0.3 {
@@ -1378,9 +1347,6 @@ impl TransformPolicy {
                 }
                 TransformAction::Repair => {
                     Box::new(RepairTransformation {}) as Box<dyn Transformation>
-                }
-                TransformAction::Bpe => {
-                    Box::new(BpeTransformation::new()) as Box<dyn Transformation>
                 }
                 TransformAction::ColorYCoCg => {
                     Box::new(ColorTransform {}) as Box<dyn Transformation>

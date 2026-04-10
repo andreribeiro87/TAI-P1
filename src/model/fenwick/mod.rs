@@ -3,117 +3,18 @@
 //! Credit: Jordan – <https://crates.io/crates/arithmetic-coding>
 //! Fenwick tree design inspired by the `fenwick-model` crate by danieleades.
 
+mod helpers;
+
 use std::collections::HashMap;
 use std::ops::Range;
 
 use arithmetic_coding::Model;
 
+use helpers::{build_fenwick_alphabet, ContextEntry, FenwickTree};
+
 use super::ALPHABET_SIZE;
 
 pub const MAX_DENOM: u32 = 1 << 14;
-
-// ── Low-level Fenwick tree helpers ────────────────────────────────────────────
-
-#[inline(always)]
-fn lsb(i: usize) -> usize {
-    i & i.wrapping_neg()
-}
-
-#[derive(Clone)]
-struct FenwickTree {
-    tree: Vec<u32>,
-    num_slots: usize,
-}
-
-impl FenwickTree {
-    fn uniform(num_slots: usize, init: u32) -> Self {
-        let counts: Vec<u32> = vec![init; num_slots];
-        Self {
-            tree: Self::build_from_slice(&counts, num_slots),
-            num_slots,
-        }
-    }
-
-    fn build_from_slice(counts: &[u32], num_slots: usize) -> Vec<u32> {
-        let mut tree = vec![0u32; num_slots + 1];
-        for i in 1..=num_slots {
-            tree[i] += counts[i - 1];
-            let parent = i + lsb(i);
-            if parent <= num_slots {
-                let v = tree[i];
-                tree[parent] += v;
-            }
-        }
-        tree
-    }
-
-    fn rebuild(&mut self, counts: &[u32]) {
-        self.tree = Self::build_from_slice(counts, self.num_slots);
-    }
-
-    #[inline]
-    fn prefix_sum(&self, mut i: usize) -> u32 {
-        let mut s = 0u32;
-        while i > 0 {
-            s += self.tree[i];
-            i -= lsb(i);
-        }
-        s
-    }
-
-    #[inline]
-    fn update(&mut self, mut i: usize, delta: u32) {
-        while i <= self.num_slots {
-            self.tree[i] += delta;
-            i += lsb(i);
-        }
-    }
-
-    #[inline]
-    fn range(&self, slot: usize) -> Range<u32> {
-        let low = self.prefix_sum(slot);
-        let high = self.prefix_sum(slot + 1);
-        low..high
-    }
-
-    #[inline]
-    fn total(&self) -> u32 {
-        self.prefix_sum(self.num_slots)
-    }
-
-    fn find_slot(&self, mut value: u32) -> usize {
-        debug_assert!(value < self.total(), "value out of range");
-
-        let mut pos = 0usize;
-        let mut bit = {
-            let mut b = 1usize;
-            while b <= self.num_slots {
-                b <<= 1;
-            }
-            b >> 1
-        };
-
-        while bit > 0 {
-            let next = pos + bit;
-            if next <= self.num_slots && self.tree[next] <= value {
-                pos = next;
-                value -= self.tree[next];
-            }
-            bit >>= 1;
-        }
-        pos
-    }
-}
-
-fn build_fenwick_alphabet(alphabet: &[u8]) -> ([u16; ALPHABET_SIZE], Vec<u8>, usize) {
-    let mut byte_to_slot = [u16::MAX; ALPHABET_SIZE];
-    let slot_to_byte: Vec<u8> = alphabet.to_vec();
-    let num_slots = alphabet.len();
-    for (i, &b) in alphabet.iter().enumerate() {
-        byte_to_slot[b as usize] = i as u16;
-    }
-    (byte_to_slot, slot_to_byte, num_slots)
-}
 
 // ── FenwickOrder0Model ────────────────────────────────────────────────────────
 
@@ -313,27 +214,6 @@ impl Model for FenwickOrder1Model {
 }
 
 // ── FenwickOrder2Model ────────────────────────────────────────────────────────
-
-struct ContextEntry {
-    tree: FenwickTree,
-    counts: Vec<u32>,
-}
-
-impl ContextEntry {
-    fn uniform(num_slots: usize) -> Self {
-        Self {
-            tree: FenwickTree::uniform(num_slots, 1),
-            counts: vec![1u32; num_slots],
-        }
-    }
-
-    fn rescale(&mut self) {
-        for c in self.counts.iter_mut() {
-            *c = (*c / 2).max(1);
-        }
-        self.tree.rebuild(&self.counts);
-    }
-}
 
 pub struct FenwickOrder2Model {
     byte_to_slot: [u16; ALPHABET_SIZE],

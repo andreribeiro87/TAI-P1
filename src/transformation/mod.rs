@@ -13,7 +13,6 @@
 //! | [`rle::RleTransformation`] | Run-Length Encoding - collapses zero runs |
 //! | [`delta::DeltaTransformation`] | Delta Encoding - differencing for numerical data |
 //! | [`repair::RepairTransformation`] | Re-Pair - grammar-based compression |
-//! | [`bpe::BpeTransformation`] | Byte-Pair Encoding - frequent pattern merging |
 //! | [`color::ColorTransform`] | Reversible YCoCg-R decorrelation for RGB/RGBA-like data |
 //! | [`image_native::ImageNativeStillTransform`] | Decode supported still images to raw pixels and emit canonical PNG on inverse |
 //! | [`predictor::RowPredictorTransformation`] | PNG-style row prediction for image-like blocks |
@@ -35,7 +34,6 @@
 //! let (transformed, records) = apply_forward_chain(data, &transforms);
 //! ```
 
-pub mod bpe;
 pub mod bwt;
 pub mod byte_plane;
 pub mod color;
@@ -125,7 +123,6 @@ pub fn inverse_by_kind(
             Ok(delta::DeltaTransformation::xor().inverse(data, metadata))
         }
         TransformationKind::Repair => Ok(repair::RepairTransformation {}.inverse(data, metadata)),
-        TransformationKind::Bpe => Ok(bpe::BpeTransformation::new().inverse(data, metadata)),
         TransformationKind::ColorYCoCg => {
             if metadata.is_empty() {
                 return Err(io::Error::new(
@@ -206,7 +203,6 @@ define_transformation_kind! {
     DeltaSecondOrder = 4,
     DeltaXor = 5,
     Repair = 6,
-    Bpe = 7,
     ColorYCoCg = 8,
     RowPredictor = 9,
     BytePlane = 10,
