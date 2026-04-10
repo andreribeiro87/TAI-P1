@@ -33,8 +33,7 @@ target
 
 plots/
 plots*/
-results.csv
-results*.csv
+results*/
 
 src/bin/*
 !src/bin/.gitkeep

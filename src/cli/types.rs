@@ -170,10 +170,10 @@ pub enum Command {
         #[arg(long, default_value = "data")]
         data_dir: String,
         /// Path for the output CSV file with all metrics.
-        #[arg(long, default_value = "results.csv")]
+        #[arg(long, default_value = "results/latest.csv")]
         output: String,
         /// Directory where the PNG plots are written.
-        #[arg(long, default_value = "plots")]
+        #[arg(long, default_value = "plots/latest")]
         plots_dir: String,
         /// Models to include.  Repeat the flag to select multiple models.
         /// Omit entirely to run all built-in models.
