@@ -10,24 +10,6 @@ use rayon::prelude::*;
 use std::fs::File;
 use std::io::Read;
 
-// pub fn infer_model_by_file_type(path: &str) -> ModelKind {
-//     let kind = FileType::try_from_file(path);
-
-//     println!("kind: {:?}", &kind.as_ref().unwrap());
-
-//     match kind {
-//         Ok(kind) => match kind.media_types().first() {
-//             Some(&"application/octet-stream") => ModelKind::Order2,
-//             Some(&"text/plain") => ModelKind::FxCmix,
-//             Some(&"elf") => ModelKind::FenwickOrder1,
-//             Some(&"image/jpeg") => ModelKind::PpmLite,
-//             Some(&"image/png") => ModelKind::PpmLite,
-//             _ => ModelKind::Order2,
-//         },
-//         Err(_) => ModelKind::Order2,
-//     }
-// }
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeuristicMode {
     Fast,
@@ -155,8 +137,8 @@ fn sample_budget_for_mode(selector: &EmpiricalXgbSelector, mode: HeuristicMode) 
 fn shortlist_len_for_mode(selector: &EmpiricalXgbSelector, mode: HeuristicMode) -> usize {
     match mode {
         HeuristicMode::Fast => 1,
-        HeuristicMode::NormalFast => 1,
-        HeuristicMode::NormalAccurate => selector.top_k().max(2).min(selector.candidate_count()),
+        HeuristicMode::NormalFast => selector.top_k().max(2).min(selector.candidate_count()),
+        HeuristicMode::NormalAccurate => selector.top_k().max(3).min(selector.candidate_count()),
         HeuristicMode::Accurate => selector.top_k().max(5).min(selector.candidate_count()),
     }
 }
