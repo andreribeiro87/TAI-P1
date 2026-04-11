@@ -55,6 +55,24 @@ uv run nexus-ml train-reorder \
   --mixup-alpha 0.3 \
   --device auto 2>&1
 
+uv run nexus-ml train-reorder-xgb \
+  --chunk-labels-dir eda_output/chunk_labels_text_full_ratio \
+  --domain text \
+  --output-dir ml/weights \
+  --n-estimators 500 \
+  --max-depth 8 \
+  --lr 0.05 \
+  --subsample 0.8 \
+  --colsample-bytree 0.8 \
+  --min-child-weight 5 \
+  --reg-alpha 0.1 \
+  --reg-lambda 1.0 \
+  --gamma 0.1 \
+  --weight-cap 3.0 \
+  --validation-ratio 0.1 \
+  --early-stopping-rounds 50 \
+  --device auto 2>&1
+
 uv run nexus-ml train-xgb \
   --chunk-labels-dir eda_output/chunk_labels_text_full_ratio \
   --output-dir ml/weights \

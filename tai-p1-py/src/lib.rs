@@ -19,7 +19,8 @@ use tai_p1::{
         image_native::ImageNativeStillTransform,
         inverse_by_kind,
         learned_reorder::{
-            BlockFeatures, BlockType, TransformAction, extract_mlp_features, select_transformations,
+            BlockFeatures, BlockType, TransformAction, extract_mlp_features,
+            compute_xgb_reorder_features, select_transformations,
         },
         mtf::MtfTransformation,
         predictor::RowPredictorTransformation,
@@ -616,6 +617,11 @@ pub fn compute_mlp_features(data: &[u8]) -> Vec<f32> {
 }
 
 #[pyfunction]
+pub fn compute_xgb_reorder_features_py(data: &[u8]) -> Vec<f32> {
+    compute_xgb_reorder_features(data).to_vec()
+}
+
+#[pyfunction]
 #[pyo3(signature = (data, kinds, verify_roundtrip=true))]
 pub fn profile_transform_chain(
     data: &[u8],
@@ -849,6 +855,7 @@ fn tai_p1_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add_function(wrap_pyfunction!(compute_block_features, m)?)?;
     m.add_function(wrap_pyfunction!(compute_mlp_features, m)?)?;
+    m.add_function(wrap_pyfunction!(compute_xgb_reorder_features_py, m)?)?;
     m.add_function(wrap_pyfunction!(profile_transform_chain, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_model, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_models, m)?)?;

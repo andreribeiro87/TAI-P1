@@ -1,8 +1,9 @@
-//! MLP inference for transform selection.
+//! MLP and XGBoost inference for transform selection.
 
 use super::REORDER_INPUT_DIM;
 use super::chains::TransformAction;
 use super::weights::ReorderMlpWeights;
+use crate::model::xgboost::XgbMulticlassModel;
 
 pub fn mlp_predict(features: &[f32; REORDER_INPUT_DIM], mlp: &ReorderMlpWeights) -> Vec<f32> {
     let mut hidden = vec![0.0f32; mlp.hidden_dim];
@@ -72,4 +73,18 @@ fn silu(x: f32) -> f32 {
 
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
+}
+
+pub fn select_actions_from_xgb(
+    features: &[f32],
+    model: &XgbMulticlassModel,
+    recipes: &'static [&'static [TransformAction]],
+    num_top: Option<usize>,
+) -> Vec<Vec<TransformAction>> {
+    let ranked = model.predict_ranked_indices(features);
+    let top_n = num_top.unwrap_or(1).min(ranked.len()).min(recipes.len());
+    ranked[..top_n]
+        .iter()
+        .filter_map(|&idx| recipes.get(idx).map(|r| r.to_vec()))
+        .collect()
 }

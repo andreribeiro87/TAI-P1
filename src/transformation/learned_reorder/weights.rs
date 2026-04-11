@@ -4,7 +4,8 @@ use std::{path::Path, sync::OnceLock};
 
 use super::REORDER_INPUT_DIM;
 use super::chains::{media_chain_recipes, reorder_chain_recipes, text_chain_recipes};
-use crate::embedded_weights::{ReorderWeightAssets, read_embedded_bytes};
+use crate::embedded_weights::{ReorderWeightAssets, ReorderXgbAssets, read_embedded_bytes, read_embedded_string};
+use crate::model::xgboost::XgbMulticlassModel;
 
 pub struct ReorderMlpWeights {
     pub hidden_dim: usize,
@@ -243,4 +244,34 @@ fn weight_exists(path: &str) -> bool {
 
 fn is_filesystem_path(path: &str) -> bool {
     Path::new(path).is_absolute() || path.contains(std::path::MAIN_SEPARATOR)
+}
+
+static TEXT_XGB_REORDER: OnceLock<Option<XgbMulticlassModel>> = OnceLock::new();
+
+pub fn get_text_xgb_reorder() -> &'static Option<XgbMulticlassModel> {
+    TEXT_XGB_REORDER.get_or_init(|| {
+        let result = load_xgb_reorder_model("text");
+        match &result {
+            Some(m) => eprintln!(
+                "[reorder] XGBoost text reorder loaded ({} classes)",
+                m.num_classes()
+            ),
+            None => eprintln!("[reorder] XGBoost text reorder not found"),
+        }
+        result
+    })
+}
+
+fn load_xgb_reorder_model(domain: &str) -> Option<XgbMulticlassModel> {
+    let json_name = format!("xgb_reorder_{domain}.json");
+
+    if let Some(dir) = reorder_weights_override_dir() {
+        let path = Path::new(&dir).parent()?.join(&json_name);
+        if path.exists() {
+            return XgbMulticlassModel::load(&path).ok();
+        }
+    }
+
+    let content = read_embedded_string::<ReorderXgbAssets>(&json_name).ok()?;
+    XgbMulticlassModel::load_from_json(&json_name, &content).ok()
 }

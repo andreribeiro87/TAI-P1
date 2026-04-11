@@ -80,6 +80,10 @@ REORDER_FEATURE_NAMES: list[str] = [
     "run_count_ratio",
     "h1_entropy_norm",
     "h2_entropy_norm",
+    "h1_h0_ratio",
+    "h2_h1_ratio",
+    "lz_match_ratio",
+    "lz_mean_match_length",
 ]
 
 RAW_REORDER_COLUMNS: list[str] = [f"raw_mlp_{name}" for name in REORDER_FEATURE_NAMES]
@@ -308,7 +312,10 @@ def _build_chunk_tasks(
 
 def _feature_mapping(prefix: str, vector: Iterable[float]) -> dict[str, float]:
     columns = RAW_REORDER_COLUMNS if prefix == "raw" else TRANSFORMED_REORDER_COLUMNS
-    return {column: float(value) for column, value in zip(columns, vector, strict=False)}
+    mapping: dict[str, float] = {}
+    for column, value in zip(columns, vector):
+        mapping[column] = float(value)
+    return mapping
 
 
 def _chunk_identifier(relative_path: str, chunk_index: int, chunk_offset: int) -> str:

@@ -40,6 +40,7 @@ from ml.sampler import (
 from ml.train_knn import train as train_knn_bootstrap
 from ml.train_learned_reorder import train as train_reorder_model
 from ml.train_mondrian import train as train_mondrian_bootstrap
+from ml.train_reorder_xgb import train_reorder_xgb as _train_reorder_xgb
 from ml.train_rwkv import RWKVPretrainConfig
 from ml.train_rwkv import train_rwkv_pretrain as _train_rwkv_pretrain
 from ml.train_rwkv_maml import RWKVMAMLConfig
@@ -222,6 +223,103 @@ def train_reorder(
         mixup_alpha=mixup_alpha,
         warmup_epochs=warmup_epochs,
         dropout=dropout,
+    )
+
+
+@app.command()
+def train_reorder_xgb(
+    corpus_dir: Path | None = typer.Option(
+        None,
+        "--corpus-dir",
+        "-c",
+        help="Directory with corpus files; optional when --chunk-labels-dir is provided",
+    ),
+    chunk_labels_dir: Path | None = typer.Option(
+        None,
+        "--chunk-labels-dir",
+        help="Directory produced by label-chunks; when set, trains from saved supervision data",
+    ),
+    output_dir: Path = typer.Option(
+        Path("ml/weights"), "--output-dir", "-o", help="Output directory for weights"
+    ),
+    domain: str = typer.Option(
+        "text",
+        "--domain",
+        help="Training domain: 'text' for text/binary transforms",
+    ),
+    n_estimators: int = typer.Option(500, "--n-estimators", help="Number of boosting rounds"),
+    max_depth: int = typer.Option(8, "--max-depth", help="Maximum tree depth"),
+    learning_rate: float = typer.Option(0.05, "--lr", help="XGBoost learning rate"),
+    subsample: float = typer.Option(0.8, "--subsample", help="Row subsampling ratio"),
+    colsample_bytree: float = typer.Option(
+        0.8, "--colsample-bytree", help="Column subsampling per tree"
+    ),
+    min_child_weight: int = typer.Option(5, "--min-child-weight", help="Minimum child weight"),
+    reg_alpha: float = typer.Option(0.1, "--reg-alpha", help="L1 regularization"),
+    reg_lambda: float = typer.Option(1.0, "--reg-lambda", help="L2 regularization"),
+    gamma: float = typer.Option(0.1, "--gamma", help="Min split loss reduction"),
+    weight_cap: float = typer.Option(
+        3.0,
+        "--weight-cap",
+        help="Max per-class weight multiplier",
+    ),
+    validation_ratio: float = typer.Option(
+        0.1, "--validation-ratio", help="Validation split ratio"
+    ),
+    device: str = typer.Option(
+        "auto", "--device", "-d", help="XGBoost device: auto, cpu, or cuda"
+    ),
+    block_size: int = typer.Option(65536, "--block-size", help="Chunk size for corpus mode"),
+    max_docs: int | None = typer.Option(
+        None, "--max-docs", "-n", help="Maximum number of documents"
+    ),
+    max_chunks: int | None = typer.Option(
+        None, "--max-chunks", help="Maximum number of chunks"
+    ),
+    io_workers: int | None = typer.Option(None, "--io-workers", help="Parallel I/O workers"),
+    parallel_workers: int | None = typer.Option(
+        None, "--parallel-workers", help="Parallel labeling workers"
+    ),
+    extended_features: bool = typer.Option(
+        False, "--extended-features", help="Use 48-dim extended feature set"
+    ),
+    wandb_project: str | None = typer.Option(
+        "nexus-compress", "--wandb-project", help="W&B project name"
+    ),
+    wandb_run_name: str | None = typer.Option(
+        None, "--wandb-run-name", help="W&B run name"
+    ),
+    early_stopping_rounds: int = typer.Option(
+        50, "--early-stopping-rounds", help="Early stopping patience"
+    ),
+) -> None:
+    """Train XGBoost multiclass classifier for transform-chain selection."""
+    _train_reorder_xgb(
+        corpus_dir=corpus_dir,
+        chunk_labels_dir=chunk_labels_dir,
+        output_dir=output_dir,
+        domain=domain,
+        n_estimators=n_estimators,
+        max_depth=max_depth,
+        learning_rate=learning_rate,
+        subsample=subsample,
+        colsample_bytree=colsample_bytree,
+        min_child_weight=min_child_weight,
+        reg_alpha=reg_alpha,
+        reg_lambda=reg_lambda,
+        gamma=gamma,
+        weight_cap=weight_cap,
+        validation_ratio=validation_ratio,
+        device=device,
+        block_size=block_size,
+        max_docs=max_docs,
+        max_chunks=max_chunks,
+        io_workers=io_workers,
+        parallel_workers=parallel_workers,
+        extended_features=extended_features,
+        wandb_project=wandb_project,
+        wandb_run_name=wandb_run_name,
+        early_stopping_rounds=early_stopping_rounds,
     )
 
 

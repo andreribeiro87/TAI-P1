@@ -12,7 +12,7 @@ mod policy;
 mod weights;
 
 pub use chains::{TransformAction, format_transform_actions, media_transform_chain_recipes};
-pub use compute::extract_mlp_features;
+pub use compute::{extract_mlp_features, XGB_REORDER_INPUT_DIM, compute_xgb_reorder_features};
 pub use detectors::detect_reorder_domain;
 pub use features::{BlockFeatures, BlockType};
 pub use policy::TransformPolicy;

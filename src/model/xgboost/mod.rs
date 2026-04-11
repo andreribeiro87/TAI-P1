@@ -9,7 +9,8 @@
 mod types;
 
 pub use types::{
-    RankedModelCandidate, RuntimeModelRecommendation, SelectorTransformMode, xgb_weights_dir,
+    RankedModelCandidate, RuntimeModelRecommendation, SelectorTransformMode, XgbMulticlassModel,
+    xgb_weights_dir,
 };
 
 use std::{

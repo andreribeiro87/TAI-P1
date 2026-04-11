@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 REORDER_INPUT_DIM: int = 38
 
+XGB_REORDER_INPUT_DIM: int = 48
+
 
 class BlockType(Enum):
     """Classification of block content type."""
@@ -321,6 +323,162 @@ def extract_reorder_feature_vector(data: bytes) -> "NDArray[np.float32]":
     lz_match_ratio, mean_match_length = _compute_lz_features(data)
     feat[36] = lz_match_ratio
     feat[37] = mean_match_length
+
+    return feat
+
+
+def _compute_delta_entropy_ratio(data: bytes) -> float:
+    if len(data) < 2:
+        return 1.0
+    arr = np.frombuffer(data, dtype=np.uint8).astype(np.int16)
+    deltas = np.diff(arr)
+    deltas_u8 = np.mod(deltas, 256).astype(np.uint8)
+    delta_hist = np.bincount(deltas_u8, minlength=256)
+    delta_probs = delta_hist[delta_hist > 0] / len(deltas_u8)
+    delta_entropy = float(-np.sum(delta_probs * np.log2(delta_probs)))
+    orig_hist = np.bincount(np.frombuffer(data, dtype=np.uint8), minlength=256)
+    orig_probs = orig_hist[orig_hist > 0] / len(data)
+    orig_entropy = float(-np.sum(orig_probs * np.log2(orig_probs)))
+    if orig_entropy < 1e-9:
+        return 1.0
+    return min(delta_entropy / orig_entropy, 2.0) / 2.0
+
+
+def _compute_autocorrelation_lag1(data: bytes) -> float:
+    if len(data) < 2:
+        return 0.0
+    arr = np.frombuffer(data, dtype=np.uint8).astype(np.float32)
+    mean = np.mean(arr)
+    var = np.var(arr)
+    if var < 1e-9:
+        return 1.0
+    cov = np.mean((arr[:-1] - mean) * (arr[1:] - mean))
+    return float(np.clip(cov / var, -1.0, 1.0) * 0.5 + 0.5)
+
+
+def _compute_bigram_gini(data: bytes) -> float:
+    if len(data) < 2:
+        return 0.0
+    arr = np.frombuffer(data, dtype=np.uint8)
+    bigram_counts = np.zeros(65536, dtype=np.int64)
+    indices = arr[:-1].astype(np.int64) * 256 + arr[1:].astype(np.int64)
+    np.add.at(bigram_counts, indices, 1)
+    nonzero = bigram_counts[bigram_counts > 0].astype(np.float64)
+    if len(nonzero) <= 1:
+        return 0.0
+    total = nonzero.sum()
+    nonzero.sort()
+    n = len(nonzero)
+    cumulative = np.cumsum(nonzero)
+    gini = 1.0 - 2.0 * np.sum(cumulative) / (total * n) + 1.0 / n
+    return float(np.clip(gini, 0.0, 1.0))
+
+
+def _compute_chi_squared_uniform(data: bytes) -> float:
+    if len(data) == 0:
+        return 0.0
+    hist = np.bincount(np.frombuffer(data, dtype=np.uint8), minlength=256).astype(np.float64)
+    expected = len(data) / 256.0
+    chi2 = float(np.sum((hist - expected) ** 2 / expected))
+    return float(min(chi2 / (len(data) * 4.0), 1.0))
+
+
+def _compute_nibble_entropy_ratio(data: bytes) -> float:
+    if len(data) == 0:
+        return 1.0
+    arr = np.frombuffer(data, dtype=np.uint8)
+    low = arr & 0x0F
+    low_hist = np.bincount(low, minlength=16).astype(np.float64)
+    low_probs = low_hist[low_hist > 0] / len(arr)
+    low_entropy = float(-np.sum(low_probs * np.log2(low_probs)))
+    full_hist = np.bincount(arr, minlength=256).astype(np.float64)
+    full_probs = full_hist[full_hist > 0] / len(arr)
+    full_entropy = float(-np.sum(full_probs * np.log2(full_probs)))
+    if full_entropy < 1e-9:
+        return 1.0
+    return min(low_entropy / full_entropy, 1.0)
+
+
+def _compute_zero_block_ratio(data: bytes, block_size: int = 8) -> float:
+    if len(data) < block_size:
+        return 0.0
+    arr = np.frombuffer(data, dtype=np.uint8)
+    n_full_blocks = len(arr) // block_size
+    if n_full_blocks == 0:
+        return 0.0
+    blocks = arr[: n_full_blocks * block_size].reshape(n_full_blocks, block_size)
+    zero_blocks = int(np.sum(np.all(blocks == 0, axis=1)))
+    return zero_blocks / n_full_blocks
+
+
+def _compute_word_boundary_density(data: bytes) -> float:
+    if len(data) < 2:
+        return 0.0
+    transitions = 0
+    for i in range(len(data) - 1):
+        is_word_a = (65 <= data[i] <= 90) or (97 <= data[i] <= 122) or (48 <= data[i] <= 57)
+        is_word_b = (65 <= data[i + 1] <= 90) or (97 <= data[i + 1] <= 122) or (48 <= data[i + 1] <= 57)
+        if is_word_a != is_word_b:
+            transitions += 1
+    return min(transitions / (len(data) - 1), 1.0)
+
+
+def _compute_sorted_freq_entropy(data: bytes) -> float:
+    if len(data) == 0:
+        return 0.0
+    hist = np.bincount(np.frombuffer(data, dtype=np.uint8), minlength=256).astype(np.float64)
+    sorted_freqs = np.sort(hist[hist > 0])[::-1]
+    probs = sorted_freqs / sorted_freqs.sum()
+    entropy = float(-np.sum(probs * np.log2(probs)))
+    max_ent = np.log2(len(sorted_freqs)) if len(sorted_freqs) > 1 else 1.0
+    return min(entropy / max_ent, 1.0) if max_ent > 0 else 0.0
+
+
+def _compute_stride2_equality(data: bytes) -> float:
+    if len(data) < 3:
+        return 0.0
+    arr = np.frombuffer(data, dtype=np.uint8)
+    matches = int(np.sum(arr[:-2] == arr[2:]))
+    return matches / (len(arr) - 2)
+
+
+def extract_xgb_reorder_features(data: bytes) -> "NDArray[np.float32]":
+    """Extract the 48-dimensional XGBoost reorder feature vector.
+
+    Features 0-37 are identical to `extract_reorder_feature_vector`.
+    Features 38-47 are additional transform-discriminative features:
+      38: delta_entropy_ratio  - H(delta(data)) / H(data), normalized
+      39: autocorrelation_lag1 - lag-1 autocorrelation, mapped to [0,1]
+      40: bigram_gini          - Gini coefficient of bigram frequencies
+      41: chi_squared_uniform  - chi-squared vs uniform, normalized
+      42: nibble_entropy_ratio - H(low_nibble) / H(full_byte)
+      43: zero_block_ratio     - fraction of 8-byte zero blocks
+      44: word_boundary_density- alphanum/non-alphanum transitions
+      45: byte_range_norm      - (max - min) / 255
+      46: sorted_freq_entropy  - entropy of sorted frequency distribution
+      47: stride2_equality     - fraction where data[i] == data[i+2]
+    """
+    if RUST_BINDINGS_AVAILABLE and hasattr(tai_p1_py, "compute_xgb_reorder_features_py"):
+        return np.asarray(tai_p1_py.compute_xgb_reorder_features_py(data), dtype=np.float32)
+
+    feat = np.zeros(XGB_REORDER_INPUT_DIM, dtype=np.float32)
+    base = extract_reorder_feature_vector(data)
+    feat[:REORDER_INPUT_DIM] = base
+
+    if not data:
+        return feat
+
+    feat[38] = _compute_delta_entropy_ratio(data)
+    feat[39] = _compute_autocorrelation_lag1(data)
+    feat[40] = _compute_bigram_gini(data)
+    feat[41] = _compute_chi_squared_uniform(data)
+    feat[42] = _compute_nibble_entropy_ratio(data)
+    feat[43] = _compute_zero_block_ratio(data)
+    feat[44] = _compute_word_boundary_density(data)
+    arr = np.frombuffer(data, dtype=np.uint8)
+    feat[45] = (float(arr.max()) - float(arr.min())) / 255.0
+    feat[46] = _compute_sorted_freq_entropy(data)
+    feat[47] = _compute_stride2_equality(data)
 
     return feat
 

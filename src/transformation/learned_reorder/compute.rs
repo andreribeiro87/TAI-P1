@@ -266,3 +266,213 @@ pub fn compute_mlp_features(data: &[u8]) -> [f32; REORDER_INPUT_DIM] {
 pub fn extract_mlp_features(data: &[u8]) -> [f32; REORDER_INPUT_DIM] {
     compute_mlp_features(data)
 }
+
+pub const XGB_REORDER_INPUT_DIM: usize = 48;
+
+pub fn compute_xgb_reorder_features(data: &[u8]) -> [f32; XGB_REORDER_INPUT_DIM] {
+    let base = compute_mlp_features(data);
+    let mut feat = [0.0f32; XGB_REORDER_INPUT_DIM];
+    feat[..REORDER_INPUT_DIM].copy_from_slice(&base);
+
+    if data.len() < 2 {
+        return feat;
+    }
+
+    // feat[38]: delta_entropy_ratio
+    {
+        let mut delta_hist = [0u32; 256];
+        for w in data.windows(2) {
+            let d = w[1].wrapping_sub(w[0]);
+            delta_hist[d as usize] += 1;
+        }
+        let n_deltas = (data.len() - 1) as f64;
+        let mut delta_entropy = 0.0f64;
+        for &c in &delta_hist {
+            if c > 0 {
+                let p = c as f64 / n_deltas;
+                delta_entropy -= p * p.log2();
+            }
+        }
+        let mut orig_entropy = 0.0f64;
+        let mut hist = [0u32; 256];
+        for &b in data {
+            hist[b as usize] += 1;
+        }
+        for &c in &hist {
+            if c > 0 {
+                let p = c as f64 / data.len() as f64;
+                orig_entropy -= p * p.log2();
+            }
+        }
+        feat[38] = if orig_entropy > 1e-9 {
+            ((delta_entropy / orig_entropy).min(2.0) / 2.0) as f32
+        } else {
+            1.0
+        };
+    }
+
+    // feat[39]: autocorrelation_lag1
+    {
+        let byte_sum: f64 = data.iter().map(|&b| b as f64).sum();
+        let mean = byte_sum / data.len() as f64;
+        let var: f64 =
+            data.iter().map(|&b| (b as f64 - mean).powi(2)).sum::<f64>() / data.len() as f64;
+        if var > 1e-9 {
+            let mut cov = 0.0f64;
+            for w in data.windows(2) {
+                cov += (w[0] as f64 - mean) * (w[1] as f64 - mean);
+            }
+            cov /= (data.len() - 1) as f64;
+            feat[39] = ((cov / var).clamp(-1.0, 1.0) * 0.5 + 0.5) as f32;
+        } else {
+            feat[39] = 1.0;
+        }
+    }
+
+    // feat[40]: bigram_gini
+    {
+        let max_bigrams = 65536;
+        let mut bigram_counts = vec![0u32; max_bigrams];
+        for w in data.windows(2) {
+            let idx = (w[0] as usize) * 256 + w[1] as usize;
+            bigram_counts[idx] += 1;
+        }
+        let mut nonzero: Vec<f64> = bigram_counts
+            .iter()
+            .filter(|&&c| c > 0)
+            .map(|&c| c as f64)
+            .collect();
+        if nonzero.len() > 1 {
+            nonzero.sort_by(|a, b| a.total_cmp(b));
+            let total: f64 = nonzero.iter().sum();
+            let n_nz = nonzero.len() as f64;
+            let mut gini_sum = 0.0f64;
+            for (i, &val) in nonzero.iter().enumerate() {
+                gini_sum += (2.0 * (i as f64 + 1.0) - n_nz - 1.0) * val;
+            }
+            feat[40] = (gini_sum / (n_nz * total)).max(0.0).min(1.0) as f32;
+        }
+    }
+
+    // feat[41]: chi_squared_uniform
+    {
+        let mut hist = [0u32; 256];
+        for &b in data {
+            hist[b as usize] += 1;
+        }
+        let expected = data.len() as f64 / 256.0;
+        let chi_sq: f64 = hist
+            .iter()
+            .map(|&c| {
+                let d = c as f64 - expected;
+                d * d / expected
+            })
+            .sum();
+        feat[41] = (chi_sq / (256.0 * data.len() as f64)).min(1.0) as f32;
+    }
+
+    // feat[42]: nibble_entropy_ratio
+    {
+        let mut lo_hist = [0u32; 16];
+        let mut full_entropy = 0.0f64;
+        let mut full_hist = [0u32; 256];
+        for &b in data {
+            lo_hist[(b & 0x0F) as usize] += 1;
+            full_hist[b as usize] += 1;
+        }
+        for &c in &full_hist {
+            if c > 0 {
+                let p = c as f64 / data.len() as f64;
+                full_entropy -= p * p.log2();
+            }
+        }
+        let mut lo_entropy = 0.0f64;
+        for &c in &lo_hist {
+            if c > 0 {
+                let p = c as f64 / data.len() as f64;
+                lo_entropy -= p * p.log2();
+            }
+        }
+        feat[42] = if full_entropy > 1e-9 {
+            (lo_entropy / full_entropy).min(1.0) as f32
+        } else {
+            1.0
+        };
+    }
+
+    // feat[43]: zero_block_ratio
+    {
+        let block_count = data.len() / 8;
+        if block_count > 0 {
+            let mut zero_blocks = 0u32;
+            for chunk in data.chunks_exact(8) {
+                if chunk.iter().all(|&b| b == 0) {
+                    zero_blocks += 1;
+                }
+            }
+            feat[43] = zero_blocks as f32 / block_count as f32;
+        }
+    }
+
+    // feat[44]: word_boundary_density
+    {
+        let mut boundaries = 0u32;
+        for w in data.windows(2) {
+            let a_alpha = w[0].is_ascii_alphanumeric();
+            let b_space = w[1] == b' ' || w[1] == b'\t' || w[1] == b'\n' || w[1] == b'\r';
+            let a_space = w[0] == b' ' || w[0] == b'\t' || w[0] == b'\n' || w[0] == b'\r';
+            let b_alpha = w[1].is_ascii_alphanumeric();
+            if (a_alpha && b_space) || (a_space && b_alpha) {
+                boundaries += 1;
+            }
+        }
+        feat[44] = boundaries as f32 / (data.len() - 1) as f32;
+    }
+
+    // feat[45]: byte_range_normalized
+    {
+        let min_b = *data.iter().min().unwrap() as f32;
+        let max_b = *data.iter().max().unwrap() as f32;
+        feat[45] = (max_b - min_b) / 255.0;
+    }
+
+    // feat[46]: sorted_freq_entropy
+    {
+        let mut hist = [0u32; 256];
+        for &b in data {
+            hist[b as usize] += 1;
+        }
+        let mut freqs: Vec<f64> = hist
+            .iter()
+            .filter(|&&c| c > 0)
+            .map(|&c| c as f64 / data.len() as f64)
+            .collect();
+        freqs.sort_by(|a, b| b.total_cmp(a));
+        let mut s_entropy = 0.0f64;
+        let k = freqs.len() as f64;
+        if k > 1.0 {
+            for (i, &p) in freqs.iter().enumerate() {
+                let rank_p = (i as f64 + 1.0) / k;
+                if rank_p > 0.0 && rank_p < 1.0 {
+                    s_entropy -= p * rank_p.log2();
+                }
+            }
+        }
+        feat[46] = (s_entropy / 8.0).min(1.0) as f32;
+    }
+
+    // feat[47]: stride2_equality_ratio
+    {
+        if data.len() >= 3 {
+            let mut equal = 0u32;
+            for i in 0..data.len() - 2 {
+                if data[i] == data[i + 2] {
+                    equal += 1;
+                }
+            }
+            feat[47] = equal as f32 / (data.len() - 2) as f32;
+        }
+    }
+
+    feat
+}

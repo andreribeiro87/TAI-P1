@@ -12,13 +12,13 @@ use crate::{compress::compress_silent, model::ModelKind};
 use super::chains::{
     TransformAction, media_chain_recipes, reorder_chain_recipes, text_chain_recipes,
 };
-use super::compute::compute_mlp_features;
+use super::compute::{compute_mlp_features, compute_xgb_reorder_features};
 use super::detectors::{
     detect_reorder_domain, is_likely_random_or_encrypted, looks_like_precompressed_media_container,
 };
 use super::features::{BlockFeatures, BlockType};
-use super::inference::select_actions_from_mlp;
-use super::weights::{ReorderDomain, get_media_mlp, get_reorder_mlp, get_text_bin_mlp};
+use super::inference::{select_actions_from_mlp, select_actions_from_xgb};
+use super::weights::{ReorderDomain, get_media_mlp, get_reorder_mlp, get_text_bin_mlp, get_text_xgb_reorder};
 
 const TRANSFORM_REFINE_SAMPLE_BYTES: usize = 65_536;
 const TRANSFORM_REFINE_MARGIN: f64 = 0.995;
@@ -81,13 +81,23 @@ impl TransformPolicy {
                 }
             }
             ReorderDomain::TextBinary => {
-                if let Some(mlp) = get_text_bin_mlp() {
+                if let Some(xgb) = get_text_xgb_reorder() {
+                    let xgb_feats = compute_xgb_reorder_features(data);
+                    let actions = select_actions_from_xgb(
+                        &xgb_feats,
+                        xgb,
+                        text_chain_recipes(),
+                        num_top,
+                    );
+                    eprintln!("[reorder] text/bin XGBoost selected: {:?}", actions);
+                    Some(actions)
+                } else if let Some(mlp) = get_text_bin_mlp() {
                     let actions =
                         select_actions_from_mlp(&mlp_feats, mlp, text_chain_recipes(), num_top);
                     eprintln!("[reorder] text/bin MLP selected: {:?}", actions);
                     Some(actions)
                 } else {
-                    eprintln!("[reorder] text/bin MLP weights not found — will try fallback");
+                    eprintln!("[reorder] text/bin weights not found — will try fallback");
                     None
                 }
             }

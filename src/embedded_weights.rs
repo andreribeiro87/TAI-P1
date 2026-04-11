@@ -7,6 +7,11 @@ use rust_embed::{Embed, RustEmbed};
 pub struct ReorderWeightAssets;
 
 #[derive(Embed)]
+#[folder = "ml/weights/reorder/"]
+#[include = "*.json"]
+pub struct ReorderXgbAssets;
+
+#[derive(Embed)]
 #[folder = "ml/weights/xgb/"]
 pub struct XgbWeightAssets;
 

@@ -143,11 +143,13 @@ def _feature_columns(column_names: list[str], prefix: str) -> list[str]:
     return [name for name in column_names if name.startswith(prefix)]
 
 
-def _validate_feature_count(columns: list[str], expected_dim: int = 34) -> None:
-    if len(columns) != expected_dim:
+def _validate_feature_count(columns: list[str], expected_dim: int | None = None) -> None:
+    if expected_dim is not None and len(columns) != expected_dim:
         raise ValueError(
             f"Expected {expected_dim} feature columns, found {len(columns)}: {columns}"
         )
+    if len(columns) == 0:
+        raise ValueError("No feature columns found")
 
 
 def load_reorder_chunk_label_dataset(
