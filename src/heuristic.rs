@@ -53,12 +53,7 @@ pub fn infer_compression_plan(path: &str, mode: HeuristicMode) -> InferredCompre
     }
 
     eprintln!("[heuristic] XGBoost selector unavailable — using default model");
-    InferredCompressionPlan {
-        model: ModelKind::FenwickOrder1,
-        transform_actions: None,
-        shortlist: vec![ModelKind::FenwickOrder1],
-        used_empirical_selector: false,
-    }
+    fallback_plan_for_mode(mode)
 }
 
 pub fn infer_model_by_file(path: &str, mode: HeuristicMode) -> ModelKind {
@@ -87,6 +82,7 @@ fn infer_with_empirical_selector(
         .take(shortlist_len)
         .map(|candidate| candidate.model_kind)
         .collect::<Vec<_>>();
+    let shortlist = enrich_shortlist(mode, shortlist);
 
     eprintln!(
         "[heuristic] shortlist ({} models for mode={:?}): {}",
@@ -111,7 +107,7 @@ fn infer_with_empirical_selector(
         HeuristicMode::NormalAccurate | HeuristicMode::Accurate => evaluate_shortlist(
             &sample,
             &recommendation.transform_actions,
-            &ranked_candidates,
+            &ranked_candidates_with_overrides(&shortlist, &ranked_candidates),
         )
         .unwrap_or_else(|| shortlist.first().copied().unwrap()),
     };
@@ -129,8 +125,8 @@ fn sample_budget_for_mode(selector: &EmpiricalXgbSelector, mode: HeuristicMode) 
     match mode {
         HeuristicMode::Fast => (base / 4).clamp(4096, 16 * 1024),
         HeuristicMode::NormalFast => base,
-        HeuristicMode::NormalAccurate => base.max(32 * 1024),
-        HeuristicMode::Accurate => base.saturating_mul(2).max(64 * 1024),
+        HeuristicMode::NormalAccurate => base.saturating_mul(2).max(64 * 1024),
+        HeuristicMode::Accurate => base.saturating_mul(4).max(128 * 1024),
     }
 }
 
@@ -141,6 +137,67 @@ fn shortlist_len_for_mode(selector: &EmpiricalXgbSelector, mode: HeuristicMode) 
         HeuristicMode::NormalAccurate => selector.top_k().max(3).min(selector.candidate_count()),
         HeuristicMode::Accurate => selector.top_k().max(5).min(selector.candidate_count()),
     }
+}
+
+fn fallback_plan_for_mode(mode: HeuristicMode) -> InferredCompressionPlan {
+    let shortlist = fallback_shortlist_for_mode(mode);
+    InferredCompressionPlan {
+        model: shortlist[0],
+        transform_actions: None,
+        shortlist,
+        used_empirical_selector: false,
+    }
+}
+
+fn fallback_shortlist_for_mode(mode: HeuristicMode) -> Vec<ModelKind> {
+    match mode {
+        HeuristicMode::Fast => vec![ModelKind::FenwickOrder1],
+        HeuristicMode::NormalFast => vec![ModelKind::FxCmix, ModelKind::FenwickOrder2],
+        HeuristicMode::NormalAccurate => vec![
+            ModelKind::HyperMega,
+            ModelKind::FxCmix,
+            ModelKind::PpmZ,
+            ModelKind::PpmStar,
+            ModelKind::FenwickOrder2,
+        ],
+        HeuristicMode::Accurate => vec![
+            ModelKind::HyperMega,
+            ModelKind::FxCmix,
+            ModelKind::PpmZ,
+            ModelKind::PpmStar,
+            ModelKind::PpmD,
+        ],
+    }
+}
+
+fn enrich_shortlist(mode: HeuristicMode, shortlist: Vec<ModelKind>) -> Vec<ModelKind> {
+    let mut merged = shortlist;
+    if matches!(mode, HeuristicMode::NormalAccurate | HeuristicMode::Accurate) {
+        for candidate in fallback_shortlist_for_mode(mode) {
+            if !merged.contains(&candidate) {
+                merged.push(candidate);
+            }
+        }
+    }
+    merged
+}
+
+fn ranked_candidates_with_overrides(
+    shortlist: &[ModelKind],
+    ranked_candidates: &[(ModelKind, f32)],
+) -> Vec<(ModelKind, f32)> {
+    shortlist
+        .iter()
+        .map(|model_kind| {
+            let predicted_cost = ranked_candidates
+                .iter()
+                .find_map(|(candidate, predicted_cost)| {
+                    (*candidate == *model_kind).then_some(*predicted_cost)
+                })
+                .unwrap_or(f32::INFINITY);
+            (*model_kind, predicted_cost)
+        })
+        .collect()
 }
 
 fn read_file_prefix(path: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {

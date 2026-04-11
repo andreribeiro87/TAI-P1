@@ -48,6 +48,7 @@ pub mod feature_vec;
 pub mod fenwick;
 pub mod gated_mlp;
 pub mod glibc_rand;
+pub mod hyper;
 pub mod lookahead;
 pub mod lz;
 pub mod markov;
@@ -65,6 +66,7 @@ use arithmetic_coding::Model;
 use cm::{CMixModel, FxCmixModel};
 use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};
 use glibc_rand::GlibcRandByteModel;
+use hyper::HyperMegaModel;
 use lookahead::{DepletingModel, LookaheadModel};
 use lz::{Lz77Model, Lz78Model};
 use markov::{Order1Model, Order2Model, Order3Model};
@@ -209,6 +211,7 @@ impl_alphabet_compress_model!(
     Lz78Model,
     CMixModel,
     FxCmixModel,
+    HyperMegaModel,
 );
 
 // ── Single-source model registry ─────────────────────────────────────────────
@@ -382,6 +385,8 @@ define_models! {
     HeuristicNormalFast = 20, "heuristic-normal-fast (inferred from file type, normal fast)", Order0Model;
     HeuristicNormalAccurate = 21, "heuristic-normal-accurate (inferred from file type, normal accurate)", Order0Model;
     HeuristicAccurate = 22, "heuristic-accurate (inferred from file type, accurate)", Order0Model;
+    /// Heavyweight geometric ensemble over FxCmix, PPM, Fenwick, and LZ experts.
+    HyperMega = 23, "hyper-mega (geometric ensemble over fxcmix + ppm + fenwick + lz77)", HyperMegaModel;
 }
 
 impl ModelKind {
