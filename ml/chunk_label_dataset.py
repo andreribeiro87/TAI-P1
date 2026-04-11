@@ -86,9 +86,6 @@ RAW_REORDER_COLUMNS: list[str] = [f"raw_mlp_{name}" for name in REORDER_FEATURE_
 TRANSFORMED_REORDER_COLUMNS: list[str] = [
     f"transformed_mlp_{name}" for name in REORDER_FEATURE_NAMES
 ]
-SELECTOR_REORDER_COLUMNS: list[str] = [
-    f"selector_mlp_{name}" for name in REORDER_FEATURE_NAMES
-]
 
 COARSE_FEATURE_COLUMNS: list[str] = [
     "raw_entropy",
@@ -310,12 +307,7 @@ def _build_chunk_tasks(
 
 
 def _feature_mapping(prefix: str, vector: Iterable[float]) -> dict[str, float]:
-    if prefix == "raw":
-        columns = RAW_REORDER_COLUMNS
-    elif prefix == "selector":
-        columns = SELECTOR_REORDER_COLUMNS
-    else:
-        columns = TRANSFORMED_REORDER_COLUMNS
+    columns = RAW_REORDER_COLUMNS if prefix == "raw" else TRANSFORMED_REORDER_COLUMNS
     return {column: float(value) for column, value in zip(columns, vector, strict=False)}
 
 
@@ -331,10 +323,6 @@ def _valid_pair_rank(row: dict[str, Any]) -> tuple[float, float, float, int, int
         int(row["transform_chain_index"]),
         int(row["model_index"]),
     )
-
-
-def _transform_signature(kinds: Iterable[object]) -> tuple[str, ...]:
-    return tuple(_enum_name(kind) for kind in kinds)
 
 
 def _chain_rank(row: dict[str, Any]) -> tuple[float, float, float, int]:
@@ -357,10 +345,6 @@ def _chunk_row_from_metrics(
     raw_vector: NDArray[np.float32],
     best_pair_row: dict[str, Any],
     entropy_best_chain_row: dict[str, Any],
-    selector_chain_index: int,
-    selector_chain_name: str,
-    selector_vector: NDArray[np.float32],
-    selector_best_pair_row: dict[str, Any],
     num_pairs: int,
     num_valid_pairs: int,
 ) -> dict[str, Any]:
@@ -411,34 +395,10 @@ def _chunk_row_from_metrics(
         "objective_gain_vs_entropy_chain_score": float(
             entropy_best_chain_row["best_objective_score"] - best_pair_row["objective_score"]
         ),
-        "selector_chain_index": int(selector_chain_index),
-        "selector_chain_name": selector_chain_name,
-        "selector_chain_in_catalog": bool(selector_chain_index >= 0),
-        "selector_best_model_index": int(selector_best_pair_row["model_index"]),
-        "selector_best_model_name": str(selector_best_pair_row["model_name"]),
-        "selector_best_score": float(selector_best_pair_row["objective_score"]),
-        "selector_best_bits_per_byte": float(selector_best_pair_row["bits_per_byte"]),
-        "selector_best_ratio": float(selector_best_pair_row["compression_ratio"]),
-        "selector_best_compressed_size": int(selector_best_pair_row["compressed_size"]),
-        "selector_best_total_time_ms": float(
-            selector_best_pair_row["compression_time_ms"]
-            + selector_best_pair_row["decompression_time_ms"]
-        ),
-        "selector_best_transformed_entropy": float(selector_best_pair_row["transformed_entropy"]),
-        "selector_matches_objective_chain": bool(
-            selector_chain_name == best_pair_chain_name
-        ),
-        "selector_regret_bits_per_byte": float(
-            selector_best_pair_row["bits_per_byte"] - best_pair_row["bits_per_byte"]
-        ),
-        "selector_regret_score": float(
-            selector_best_pair_row["objective_score"] - best_pair_row["objective_score"]
-        ),
         "num_pair_evaluations": int(num_pairs),
         "num_valid_pair_evaluations": int(num_valid_pairs),
     }
     chunk_row.update(_feature_mapping("raw", raw_vector))
-    chunk_row.update(_feature_mapping("selector", selector_vector))
     return chunk_row
 
 
@@ -459,43 +419,12 @@ def _evaluate_chunk_grid(
     chain_names = chain_names_for_domain(domain)
     chain_recipes = chain_recipes_for_domain(domain)
     chunk_id = _chunk_identifier(relative_path, chunk_index, chunk_offset)
-    catalog_signatures = {
-        _transform_signature(transform_kinds_for_actions(actions)): index
-        for index, actions in enumerate(chain_recipes)
-    }
-
-    selector_selected = local_tai_p1_py.select_transform_chain(chunk)
-    selector_transform_kinds = list(selector_selected.transform_kinds)
-    selector_transform_kind_names = [_enum_name(kind) for kind in selector_transform_kinds]
-    selector_signature = tuple(selector_transform_kind_names)
-    selector_chain_index = int(catalog_signatures.get(selector_signature, -1))
-    selector_chain_name = (
-        "identity"
-        if not selector_transform_kind_names
-        else "selector_" + "_".join(_snake_case(name) for name in selector_transform_kind_names)
-    )
-    selector_transformed_bytes = bytes(selector_selected.data)
-    selector_metadata_size = int(sum(int(size) for size in selector_selected.metadata_sizes))
-    selector_summary = extract_features(selector_transformed_bytes)
-    selector_vector = np.asarray(
-        local_tai_p1_py.compute_mlp_features(selector_transformed_bytes),
-        dtype=np.float32,
-    )
-    selector_results: list[Any] = local_tai_p1_py.evaluate_models(
-        chunk,
-        candidate_kinds,
-        selector_transform_kinds or None,
-        True,
-    )
-    selector_scores = _score_results(selector_results, objective)
 
     chain_rows: list[dict[str, Any]] = []
     pair_rows: list[dict[str, Any]] = []
     best_pair_row: dict[str, Any] | None = None
     best_pair_rank: tuple[float, float, float, int, int] | None = None
     entropy_best_chain_row: dict[str, Any] | None = None
-    selector_best_pair_row: dict[str, Any] | None = None
-    selector_best_pair_rank: tuple[float, float, float, int, int] | None = None
 
     for transform_chain_index, (transform_chain_name, actions) in enumerate(
         zip(chain_names, chain_recipes, strict=True)
@@ -553,7 +482,6 @@ def _evaluate_chunk_grid(
                 "error": getattr(result, "error", None),
                 "transformed_entropy": float(transformed_summary["entropy"]),
                 "metadata_size": int(metadata_size),
-                "is_runtime_selector_chain": False,
             }
             pair_rows.append(pair_row)
 
@@ -599,7 +527,6 @@ def _evaluate_chunk_grid(
                 + best_chain_pair_row["decompression_time_ms"]
             ),
             "valid_model_count": int(valid_model_count),
-            "is_runtime_selector_chain": False,
         }
         chain_row.update(_feature_mapping("transformed", transformed_vector))
         chain_rows.append(chain_row)
@@ -612,83 +539,6 @@ def _evaluate_chunk_grid(
     if best_pair_row is None or entropy_best_chain_row is None:
         raise RuntimeError(f"No evaluation rows produced for chunk {chunk_id}")
 
-    selector_valid_model_count = 0
-    for model_index, (model_name, result, objective_score) in enumerate(
-        zip(candidate_names, selector_results, selector_scores, strict=True)
-    ):
-        selector_pair_row: dict[str, Any] = {
-            "chunk_id": chunk_id,
-            "corpus_path": relative_path,
-            "chunk_index": int(chunk_index),
-            "chunk_offset": int(chunk_offset),
-            "chunk_size": int(len(chunk)),
-            "transform_chain_index": int(selector_chain_index),
-            "transform_chain_name": selector_chain_name,
-            "transform_actions": "identity"
-            if not selector_transform_kind_names
-            else "|".join(selector_transform_kind_names),
-            "model_index": int(model_index),
-            "model_name": model_name,
-            "objective_score": float(objective_score),
-            "compressed_size": int(result.compressed_size),
-            "compression_ratio": float(result.ratio),
-            "bits_per_byte": float(result.bits_per_byte),
-            "compression_time_ms": float(result.compression_time_ms),
-            "decompression_time_ms": float(result.decompression_time_ms),
-            "lossless": bool(result.lossless),
-            "error": getattr(result, "error", None),
-            "transformed_entropy": float(selector_summary["entropy"]),
-            "metadata_size": int(selector_metadata_size),
-            "is_runtime_selector_chain": True,
-        }
-        pair_rows.append(selector_pair_row)
-
-        if selector_pair_row["lossless"] and selector_pair_row["error"] is None:
-            selector_valid_model_count += 1
-
-        pair_rank = _valid_pair_rank(selector_pair_row)
-        if selector_best_pair_rank is None or pair_rank < selector_best_pair_rank:
-            selector_best_pair_rank = pair_rank
-            selector_best_pair_row = selector_pair_row
-
-    if selector_best_pair_row is None:
-        raise RuntimeError(f"No selector evaluation rows produced for chunk {chunk_id}")
-
-    selector_chain_row: dict[str, Any] = {
-        "chunk_id": chunk_id,
-        "corpus_path": relative_path,
-        "chunk_index": int(chunk_index),
-        "chunk_offset": int(chunk_offset),
-        "chunk_size": int(len(chunk)),
-        "transform_chain_index": int(selector_chain_index),
-        "transform_chain_name": selector_chain_name,
-        "transform_actions": "identity"
-        if not selector_transform_kind_names
-        else "|".join(selector_transform_kind_names),
-        "metadata_size": int(selector_metadata_size),
-        "transformed_size": int(len(selector_transformed_bytes)),
-        "transformed_entropy": float(selector_summary["entropy"]),
-        "transformed_histogram_variance": float(selector_summary["histogram_variance"]),
-        "transformed_run_density": float(selector_summary["run_density"]),
-        "transformed_zero_density": float(selector_summary["zero_density"]),
-        "transformed_text_ratio": float(selector_summary["text_ratio"]),
-        "transformed_repetition_ratio": float(selector_summary["repetition_ratio"]),
-        "best_model_index": int(selector_best_pair_row["model_index"]),
-        "best_model_name": str(selector_best_pair_row["model_name"]),
-        "best_objective_score": float(selector_best_pair_row["objective_score"]),
-        "best_bits_per_byte": float(selector_best_pair_row["bits_per_byte"]),
-        "best_ratio": float(selector_best_pair_row["compression_ratio"]),
-        "best_compressed_size": int(selector_best_pair_row["compressed_size"]),
-        "best_total_time_ms": float(
-            selector_best_pair_row["compression_time_ms"]
-            + selector_best_pair_row["decompression_time_ms"]
-        ),
-        "valid_model_count": int(selector_valid_model_count),
-        "is_runtime_selector_chain": True,
-    }
-    selector_chain_row.update(_feature_mapping("transformed", selector_vector))
-    chain_rows.append(selector_chain_row)
-
     chunk_row = _chunk_row_from_metrics(
         relative_path=relative_path,
         file_name=file_name,
@@ -700,10 +550,6 @@ def _evaluate_chunk_grid(
         raw_vector=raw_vector,
         best_pair_row=best_pair_row,
         entropy_best_chain_row=entropy_best_chain_row,
-        selector_chain_index=selector_chain_index,
-        selector_chain_name=selector_chain_name,
-        selector_vector=selector_vector,
-        selector_best_pair_row=selector_best_pair_row,
         num_pairs=len(pair_rows),
         num_valid_pairs=sum(1 for row in pair_rows if row["lossless"] and row["error"] is None),
     )
@@ -1304,8 +1150,6 @@ def build_chunk_label_dataset(
             "objective_best_model_name",
             "entropy_best_chain_name",
             "entropy_chain_best_model_name",
-            "selector_chain_name",
-            "selector_best_model_name",
         ],
     )
     chain_df = _categoricalize(

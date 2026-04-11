@@ -71,18 +71,6 @@ EMPIRICAL_MODEL_SPECS: list[tuple[str, str]] = [
 ]
 
 _EMPIRICAL_TRANSFORM_MODES = frozenset({"learned-reorder", "raw"})
-_EMPIRICAL_CHAIN_SOURCES = frozenset({"raw", "selector", "oracle"})
-_EMPIRICAL_FEATURE_MODES = frozenset(
-    {
-        "raw",
-        "selector-transformed",
-        "oracle-transformed",
-        "raw+selector-transformed",
-        "raw+oracle-transformed",
-        "raw+selector-transformed+delta",
-        "raw+oracle-transformed+delta",
-    }
-)
 
 
 def _normalize_transform_mode(mode: str) -> str:
@@ -94,226 +82,6 @@ def _normalize_transform_mode(mode: str) -> str:
     raise ValueError(
         f"Unsupported transform mode: {mode}. Expected one of: {sorted(_EMPIRICAL_TRANSFORM_MODES)}"
     )
-
-
-def _normalize_chain_source(chain_source: str) -> str:
-    normalized = chain_source.strip().lower()
-    if normalized not in _EMPIRICAL_CHAIN_SOURCES:
-        raise ValueError(
-            f"Unsupported chain source: {chain_source}. Expected one of: {sorted(_EMPIRICAL_CHAIN_SOURCES)}"
-        )
-    return normalized
-
-
-def _normalize_feature_mode(feature_mode: str) -> str:
-    normalized = feature_mode.strip().lower()
-    if normalized not in _EMPIRICAL_FEATURE_MODES:
-        raise ValueError(
-            f"Unsupported feature mode: {feature_mode}. Expected one of: {sorted(_EMPIRICAL_FEATURE_MODES)}"
-        )
-    return normalized
-
-
-def _combine_context_features(
-    raw_features: NDArray[np.float32],
-    transformed_features: NDArray[np.float32] | None,
-    feature_mode: str,
-) -> NDArray[np.float32]:
-    if feature_mode == "raw":
-        return raw_features.astype(np.float32)
-    if transformed_features is None:
-        raise ValueError(f"feature_mode={feature_mode!r} requires transformed features")
-
-    if feature_mode in {"selector-transformed", "oracle-transformed"}:
-        return transformed_features.astype(np.float32)
-    if feature_mode in {"raw+selector-transformed", "raw+oracle-transformed"}:
-        return np.concatenate([raw_features, transformed_features], axis=-1).astype(np.float32)
-    if feature_mode in {
-        "raw+selector-transformed+delta",
-        "raw+oracle-transformed+delta",
-    }:
-        return np.concatenate(
-            [raw_features, transformed_features, transformed_features - raw_features],
-            axis=-1,
-        ).astype(np.float32)
-
-    raise ValueError(f"Unsupported feature mode: {feature_mode!r}")
-
-
-def _model_family_name(model_name: str) -> str:
-    if model_name.startswith("order"):
-        return "order"
-    if model_name.startswith("fenwick"):
-        return "fenwick"
-    if model_name.startswith("ppm"):
-        return "ppm"
-    if model_name.startswith("lz"):
-        return "lz"
-    if model_name in {"cmix", "fxcmix"}:
-        return "cmix"
-    if model_name == "glibc_rand_byte":
-        return "random"
-    return "other"
-
-
-def _model_order_value(model_name: str) -> float:
-    if model_name.startswith("order"):
-        tail = model_name.removeprefix("order")
-        return float(tail.replace("_adaptive", "") or 0)
-    if model_name.startswith("fenwick_order"):
-        return float(model_name.removeprefix("fenwick_order") or 0)
-    return 0.0
-
-
-def _candidate_prior_table() -> dict[str, tuple[float, float]]:
-    return {
-        "order0": (0.10, 0.95),
-        "order0_adaptive": (0.22, 0.92),
-        "order1": (0.30, 0.84),
-        "order2": (0.36, 0.76),
-        "order3": (0.41, 0.68),
-        "ppm_lite": (0.63, 0.46),
-        "ppm_z": (0.72, 0.32),
-        "fenwick_order0": (0.28, 0.90),
-        "fenwick_order1": (0.40, 0.78),
-        "fenwick_order2": (0.46, 0.66),
-        "ppm_d": (0.68, 0.28),
-        "ppm_star": (0.75, 0.18),
-        "lz77": (0.44, 0.56),
-        "lz78": (0.38, 0.52),
-        "cmix": (0.82, 0.10),
-        "fxcmix": (0.86, 0.08),
-        "glibc_rand_byte": (0.02, 0.99),
-    }
-
-
-def _candidate_descriptor_matrix(candidate_names: list[str]) -> NDArray[np.float32]:
-    priors = _candidate_prior_table()
-    families = ["order", "fenwick", "ppm", "lz", "cmix", "random", "other"]
-    family_index = {name: idx for idx, name in enumerate(families)}
-    num_candidates = len(candidate_names)
-    descriptors: list[NDArray[np.float32]] = []
-
-    for candidate_index, candidate_name in enumerate(candidate_names):
-        one_hot = np.zeros(num_candidates, dtype=np.float32)
-        one_hot[candidate_index] = 1.0
-
-        family = _model_family_name(candidate_name)
-        family_one_hot = np.zeros(len(families), dtype=np.float32)
-        family_one_hot[family_index[family]] = 1.0
-
-        ratio_prior, speed_prior = priors.get(candidate_name, (0.0, 0.0))
-        descriptor = np.concatenate(
-            [
-                one_hot,
-                family_one_hot,
-                np.asarray(
-                    [
-                        candidate_index / max(1, num_candidates - 1),
-                        _model_order_value(candidate_name) / 8.0,
-                        1.0 if "adaptive" in candidate_name else 0.0,
-                        ratio_prior,
-                        speed_prior,
-                    ],
-                    dtype=np.float32,
-                ),
-            ]
-        )
-        descriptors.append(descriptor.astype(np.float32))
-
-    return np.stack(descriptors).astype(np.float32)
-
-
-def _graded_relevance_from_costs(costs: NDArray[np.float32]) -> NDArray[np.float32]:
-    order = np.argsort(costs)
-    relevance = np.zeros_like(costs, dtype=np.float32)
-    for gain, model_index in enumerate(order[::-1]):
-        relevance[model_index] = float(gain)
-    return relevance
-
-
-def _build_ranking_examples(
-    context_features: NDArray[np.float32],
-    costs: NDArray[np.float32],
-    candidate_names: list[str],
-) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.uint32], NDArray[np.float32]]:
-    candidate_descriptors = _candidate_descriptor_matrix(candidate_names)
-    n_chunks, n_candidates = costs.shape
-    rows = np.repeat(context_features, n_candidates, axis=0)
-    tiled_descriptors = np.tile(candidate_descriptors, (n_chunks, 1))
-    features = np.concatenate([rows, tiled_descriptors], axis=1).astype(np.float32)
-
-    relevance_rows: list[NDArray[np.float32]] = []
-    flat_costs: list[NDArray[np.float32]] = []
-    qid = np.repeat(np.arange(n_chunks, dtype=np.uint32), n_candidates)
-    for row_costs in costs:
-        relevance_rows.append(_graded_relevance_from_costs(row_costs))
-        flat_costs.append(row_costs.astype(np.float32))
-
-    relevance = np.concatenate(relevance_rows).astype(np.float32)
-    flat_cost_array = np.concatenate(flat_costs).astype(np.float32)
-    return features, relevance, qid, flat_cost_array
-
-
-def _dcg_at_k(relevance: NDArray[np.float32], ranking: NDArray[np.int64], k: int) -> float:
-    if k <= 0:
-        return 0.0
-    topk = ranking[:k]
-    gains = (2.0 ** relevance[topk]) - 1.0
-    discounts = 1.0 / np.log2(np.arange(2, 2 + len(topk), dtype=np.float32))
-    return float(np.sum(gains * discounts))
-
-
-def _evaluate_ranker_predictions(
-    scores: NDArray[np.float32],
-    costs: NDArray[np.float32],
-    top_k: int,
-) -> dict[str, float]:
-    actual_best = np.argmin(costs, axis=1)
-    predicted_order = np.argsort(scores, axis=1)[:, ::-1]
-    predicted_best = predicted_order[:, 0]
-
-    ndcg1 = []
-    ndcgk = []
-    regrets = []
-    topk_hits = []
-    family_confusions = 0.0
-
-    for row_index in range(len(costs)):
-        relevance = _graded_relevance_from_costs(costs[row_index])
-        best_order = np.argsort(relevance)[::-1]
-        ideal_dcg1 = _dcg_at_k(relevance, best_order, 1)
-        ideal_dcgk = _dcg_at_k(relevance, best_order, top_k)
-        pred_order = predicted_order[row_index]
-        ndcg1.append(_dcg_at_k(relevance, pred_order, 1) / max(ideal_dcg1, 1e-6))
-        ndcgk.append(_dcg_at_k(relevance, pred_order, top_k) / max(ideal_dcgk, 1e-6))
-        regrets.append(costs[row_index, predicted_best[row_index]] - np.min(costs[row_index]))
-        topk_hits.append(float(actual_best[row_index] in pred_order[:top_k]))
-
-    return {
-        "top1_accuracy": float(np.mean(actual_best == predicted_best)),
-        f"top{top_k}_hit_rate": float(np.mean(topk_hits)),
-        "oracle_regret": float(np.mean(regrets)),
-        "median_regret": float(np.median(regrets)),
-        "ndcg@1": float(np.mean(ndcg1)),
-        f"ndcg@{top_k}": float(np.mean(ndcgk)),
-        "family_confusion_placeholder": family_confusions,
-    }
-
-
-def _learning_rate_schedule(
-    round_index: int,
-    total_rounds: int,
-    learning_rate: float,
-    warmup_rounds: int,
-    final_lr_factor: float,
-) -> float:
-    if warmup_rounds > 0 and round_index < warmup_rounds:
-        return learning_rate * max(0.1, (round_index + 1) / max(1, warmup_rounds))
-
-    progress = (round_index - warmup_rounds) / float(max(1, total_rounds - warmup_rounds))
-    cosine = 0.5 * (1.0 + np.cos(np.pi * min(max(progress, 0.0), 1.0)))
-    return learning_rate * max(final_lr_factor, final_lr_factor + (1.0 - final_lr_factor) * cosine)
 
 
 def _normalize_xgb_device(device: str) -> str:
@@ -488,8 +256,6 @@ def _cache_path(
     objective: str,
     candidate_names: list[str],
     transform_mode: str,
-    chain_source: str,
-    feature_mode: str,
     reorder_weights_signature: str,
 ) -> Path:
     payload = json.dumps(
@@ -502,8 +268,6 @@ def _cache_path(
             "objective": objective,
             "candidate_names": candidate_names,
             "transform_mode": transform_mode,
-            "chain_source": chain_source,
-            "feature_mode": feature_mode,
             "reorder_weights_signature": reorder_weights_signature,
         },
         sort_keys=True,
@@ -616,27 +380,22 @@ def _score_results(results: list[object], objective: str) -> NDArray[np.float32]
 
 def _evaluate_chunk(
     args: tuple[bytes, list[str], str, str],
-) -> tuple[NDArray[np.float32], NDArray[np.float32] | None, NDArray[np.float32], str]:
+) -> tuple[NDArray[np.float32], NDArray[np.float32], str]:
     if not RUST_BINDINGS_AVAILABLE:
         raise RuntimeError("tai_p1_py is required for empirical XGBoost training")
 
     chunk, candidate_attr_names, objective, transform_mode = args
     local_tai_p1_py = __import__("tai_p1_py")
     kinds = [getattr(local_tai_p1_py.PyModelKind, name) for name in candidate_attr_names]
-    raw_features = np.asarray(local_tai_p1_py.compute_mlp_features(chunk), dtype=np.float32)
     transformed_chunk, transform_kinds, transform_name = _select_chunk_payload(
         local_tai_p1_py,
         chunk,
         transform_mode,
     )
-    transformed_features = (
-        None
-        if transform_mode == "raw"
-        else np.asarray(local_tai_p1_py.compute_mlp_features(transformed_chunk), dtype=np.float32)
-    )
+    features = np.asarray(local_tai_p1_py.compute_mlp_features(transformed_chunk), dtype=np.float32)
     results = local_tai_p1_py.evaluate_models(chunk, kinds, transform_kinds, True)
     costs = _score_results(results, objective)
-    return raw_features, transformed_features, costs, transform_name
+    return features, costs, transform_name
 
 
 def _prepare_empirical_training_data(
@@ -652,14 +411,7 @@ def _prepare_empirical_training_data(
     parallel_mode: str,
     cache_dir: Path,
     transform_mode: str,
-    chain_source: str,
-    feature_mode: str,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32], dict[str, int], dict[str, int]]:
-    if chain_source == "oracle":
-        raise ValueError(
-            "chain_source='oracle' requires --chunk-labels-dir because exhaustive chain labels are unavailable in direct corpus mode"
-        )
-
     reorder_signature = _reorder_weights_signature(transform_mode)
     cache_path = _cache_path(
         corpus_dir,
@@ -671,8 +423,6 @@ def _prepare_empirical_training_data(
         objective,
         candidate_names,
         transform_mode,
-        chain_source,
-        feature_mode,
         reorder_signature,
     )
     if cache_path.exists():
@@ -735,21 +485,15 @@ def _prepare_empirical_training_data(
                 )
             )
 
-    raw_features = np.stack([row[0] for row in rows]).astype(np.float32)
-    transformed_features = (
-        None
-        if transform_mode == "raw"
-        else np.stack([row[1] for row in rows if row[1] is not None]).astype(np.float32)
-    )
-    features = _combine_context_features(raw_features, transformed_features, feature_mode)
-    costs = np.stack([row[2] for row in rows]).astype(np.float32)
+    features = np.stack([row[0] for row in rows]).astype(np.float32)
+    costs = np.stack([row[1] for row in rows]).astype(np.float32)
     winners = np.argmin(costs, axis=1)
     winner_histogram = {
         candidate_names[index]: int(np.sum(winners == index))
         for index in range(len(candidate_names))
     }
     transform_histogram: dict[str, int] = {}
-    for _, _, _, transform_name in rows:
+    for _, _, transform_name in rows:
         transform_histogram[transform_name] = transform_histogram.get(transform_name, 0) + 1
 
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -757,8 +501,6 @@ def _prepare_empirical_training_data(
         pickle.dump(
             {
                 "features": features,
-                "raw_features": raw_features,
-                "transformed_features": transformed_features,
                 "costs": costs,
                 "winner_histogram": winner_histogram,
                 "transform_histogram": transform_histogram,
@@ -808,9 +550,6 @@ def _build_model_base_name(
     learning_rate: float,
     objective: str,
     block_size: int,
-    chain_source: str,
-    feature_mode: str,
-    rank_objective: str,
 ) -> str:
     return "_".join(
         [
@@ -820,9 +559,6 @@ def _build_model_base_name(
             f"lr-{learning_rate:g}".replace(".", "p"),
             f"obj-{objective}",
             f"blk-{block_size}",
-            f"chain-{chain_source}",
-            f"feat-{feature_mode.replace('+', '_').replace('-', '_')}",
-            rank_objective.replace(":", "-"),
         ]
     )
 
@@ -841,13 +577,6 @@ def train_empirical_xgboost_selector(
     validation_ratio: float = 0.2,
     top_k: int = 3,
     transform_mode: str = "learned-reorder",
-    chain_source: str = "selector",
-    feature_mode: str = "raw+selector-transformed+delta",
-    rank_objective: str = "rank:pairwise",
-    eta_schedule: str = "warmup-cosine",
-    warmup_round_fraction: float = 0.1,
-    final_lr_factor: float = 0.1,
-    early_stopping_rounds: int = 30,
     device: str = "auto",
     io_workers: int | None = None,
     parallel_mode: str = "auto",
@@ -869,16 +598,6 @@ def train_empirical_xgboost_selector(
     candidate_names = [name for name, _ in EMPIRICAL_MODEL_SPECS]
     candidate_attr_names = [attr for _, attr in EMPIRICAL_MODEL_SPECS]
     transform_mode = _normalize_transform_mode(transform_mode)
-    chain_source = _normalize_chain_source(chain_source)
-    feature_mode = _normalize_feature_mode(feature_mode)
-    rank_objective = rank_objective.strip().lower()
-    if rank_objective not in {"rank:pairwise", "rank:ndcg", "rank:map"}:
-        raise ValueError("rank_objective must be one of: rank:pairwise, rank:ndcg, rank:map")
-    eta_schedule = eta_schedule.strip().lower()
-    if eta_schedule not in {"constant", "warmup-cosine", "cosine"}:
-        raise ValueError("eta_schedule must be one of: constant, warmup-cosine")
-    if eta_schedule == "cosine":
-        eta_schedule = "warmup-cosine"
     xgb_backend = _resolve_xgb_training_backend(device)
     model_base_name = _build_model_base_name(
         n_estimators=n_estimators,
@@ -886,9 +605,6 @@ def train_empirical_xgboost_selector(
         learning_rate=learning_rate,
         objective=objective,
         block_size=block_size,
-        chain_source=chain_source,
-        feature_mode=feature_mode,
-        rank_objective=rank_objective,
     )
 
     use_wandb = wandb_project is not None and WANDB_AVAILABLE
@@ -909,13 +625,6 @@ def train_empirical_xgboost_selector(
                 "validation_ratio": validation_ratio,
                 "top_k": top_k,
                 "transform_mode": transform_mode,
-                "chain_source": chain_source,
-                "feature_mode": feature_mode,
-                "rank_objective": rank_objective,
-                "eta_schedule": eta_schedule,
-                "warmup_round_fraction": warmup_round_fraction,
-                "final_lr_factor": final_lr_factor,
-                "early_stopping_rounds": early_stopping_rounds,
                 "xgb_device_request": _normalize_xgb_device(device),
                 "xgb_training_backend": xgb_backend,
                 "candidate_names": candidate_names,
@@ -930,15 +639,11 @@ def train_empirical_xgboost_selector(
         chunk_labels_dir = chunk_labels_dir.resolve()
         print(f"Preparing empirical XGBoost data from saved chunk labels in {chunk_labels_dir}...")
         print(f"  Transform mode: {transform_mode}")
-        print(f"  Chain source: {chain_source}")
-        print(f"  Feature mode: {feature_mode}")
         print(f"  XGBoost backend: {xgb_backend}")
         features, costs, winner_histogram, transform_histogram, dataset_metadata = (
             load_xgboost_chunk_label_dataset(
                 chunk_labels_dir,
                 transform_mode=transform_mode,
-                feature_mode=feature_mode,
-                chain_source=chain_source,
                 max_chunks=max_chunks,
             )
         )
@@ -952,8 +657,6 @@ def train_empirical_xgboost_selector(
             raise ValueError("Provide either corpus_dir or chunk_labels_dir")
         print(f"Preparing empirical XGBoost data from {corpus_dir}...")
         print(f"  Transform mode: {transform_mode}")
-        print(f"  Chain source: {chain_source}")
-        print(f"  Feature mode: {feature_mode}")
         print(f"  XGBoost backend: {xgb_backend}")
         features, costs, winner_histogram, transform_histogram = _prepare_empirical_training_data(
             corpus_dir=corpus_dir,
@@ -968,105 +671,61 @@ def train_empirical_xgboost_selector(
             parallel_mode=parallel_mode,
             cache_dir=cache_dir,
             transform_mode=transform_mode,
-            chain_source=chain_source,
-            feature_mode=feature_mode,
         )
 
     x_train, y_train, x_val, y_val = _split_train_validation(features, costs, validation_ratio)
     top_k = max(1, min(top_k, len(candidate_names)))
-    rank_train_x, rank_train_y, _rank_train_qid, _train_flat_costs = _build_ranking_examples(
-        x_train,
-        y_train,
-        candidate_names,
-    )
-
-    train_group_sizes = np.full(len(x_train), len(candidate_names), dtype=np.uint32)
-    dtrain = xgb.DMatrix(rank_train_x, label=rank_train_y)
-    dtrain.set_group(train_group_sizes)
-
-    evals: list[tuple[xgb.DMatrix, str]] = []
-    dval: xgb.DMatrix | None = None
-    validation_scores = np.zeros((len(x_val), len(candidate_names)), dtype=np.float32)
-    if len(x_val) > 0:
-        rank_val_x, rank_val_y, _rank_val_qid, _val_flat_costs = _build_ranking_examples(
-            x_val,
-            y_val,
-            candidate_names,
-        )
-        val_group_sizes = np.full(len(x_val), len(candidate_names), dtype=np.uint32)
-        dval = xgb.DMatrix(rank_val_x, label=rank_val_y)
-        dval.set_group(val_group_sizes)
-        evals.append((dval, "valid"))
-
-    params: dict[str, object] = {
-        "objective": rank_objective,
-        "max_depth": max_depth,
-        "eta": learning_rate,
-        "verbosity": 0,
-        "seed": 42,
-        "eval_metric": ["ndcg@1", f"ndcg@{top_k}"],
-        "lambdarank_pair_method": "mean",
-        "lambdarank_num_pair_per_sample": max(1, min(8, len(candidate_names) - 1)),
-        **xgb_backend,
-    }
-    if xgb_backend.get("tree_method") == "hist":
-        params.setdefault("max_bin", 256)
-
-    callbacks: list[object] = []
-    if eta_schedule != "constant" and hasattr(xgb.callback, "LearningRateScheduler"):
-        warmup_rounds = max(1, int(n_estimators * warmup_round_fraction))
-        callbacks.append(
-            xgb.callback.LearningRateScheduler(
-                lambda round_index: _learning_rate_schedule(
-                    round_index,
-                    n_estimators,
-                    learning_rate,
-                    warmup_rounds,
-                    final_lr_factor,
-                )
-            )
-        )
-
-    print(
-        f"  Training single XGBoost ranker ({rank_objective}) with {len(candidate_names)} candidates, "
-        f"context_dim={features.shape[1]}, rows={len(rank_train_x):,}"
-    )
-    booster = xgb.train(
-        params,
-        dtrain,
-        num_boost_round=n_estimators,
-        evals=evals,
-        callbacks=callbacks,
-        early_stopping_rounds=early_stopping_rounds if len(evals) > 0 else None,
-        verbose_eval=False,
-    )
 
     model_paths: dict[str, Path] = {}
-    model_path = output_dir / "xgb_ranker.json"
-    booster.save_model(str(model_path))
-    model_paths["ranker"] = model_path
+    predictions = np.zeros((len(x_val), len(candidate_names)), dtype=np.float32)
+
+    for index, candidate_name in enumerate(candidate_names):
+        print(f"  [{index + 1}/{len(candidate_names)}] Training selector for {candidate_name}...")
+        model = XGBRegressor(
+            n_estimators=n_estimators,
+            max_depth=max_depth,
+            learning_rate=learning_rate,
+            objective="reg:squarederror",
+            n_jobs=-1,
+            random_state=42,
+            verbosity=0,
+            **xgb_backend,
+        )
+        model.fit(x_train, y_train[:, index])
+
+        if len(x_val) > 0:
+            predictions[:, index] = model.predict(x_val)
+
+        model_path = output_dir / f"xgb_{candidate_name}.json"
+        model.save_model(str(model_path))
+        model_paths[candidate_name] = model_path
 
     validation_metrics: dict[str, float] = {}
-    if dval is not None:
-        validation_scores = booster.predict(dval).reshape(len(x_val), len(candidate_names))
-        validation_metrics = _evaluate_ranker_predictions(validation_scores, y_val, top_k)
+    if len(x_val) > 0:
+        actual_best = np.argmin(y_val, axis=1)
+        predicted_best = np.argmin(predictions, axis=1)
+        predicted_topk = np.argsort(predictions, axis=1)[:, :top_k]
+
+        validation_metrics = {
+            "val_mae": float(np.mean(np.abs(predictions - y_val))),
+            "top1_accuracy": float(np.mean(actual_best == predicted_best)),
+            f"top{top_k}_hit_rate": float(
+                np.mean([actual_best[i] in predicted_topk[i] for i in range(len(actual_best))])
+            ),
+            "oracle_regret": float(
+                np.mean(y_val[np.arange(len(y_val)), predicted_best] - np.min(y_val, axis=1))
+            ),
+        }
         print(
             "Validation: "
             f"top1={validation_metrics['top1_accuracy']:.3f} "
             f"top{top_k}={validation_metrics[f'top{top_k}_hit_rate']:.3f} "
-            f"regret={validation_metrics['oracle_regret']:.4f} "
-            f"ndcg@1={validation_metrics['ndcg@1']:.4f} "
-            f"ndcg@{top_k}={validation_metrics[f'ndcg@{top_k}']:.4f}"
+            f"regret={validation_metrics['oracle_regret']:.4f}"
         )
-
-    candidate_descriptor_dim = int(_candidate_descriptor_matrix(candidate_names).shape[1])
 
     metadata = {
         "mode": "empirical-models",
-        "selector_type": "ranker",
-        "feature_dim": int(features.shape[1] + candidate_descriptor_dim),
-        "context_feature_dim": int(features.shape[1]),
-        "candidate_feature_dim": candidate_descriptor_dim,
+        "feature_dim": int(features.shape[1]),
         "candidate_names": candidate_names,
         "candidate_attr_names": candidate_attr_names,
         "n_estimators": n_estimators,
@@ -1080,13 +739,6 @@ def train_empirical_xgboost_selector(
         "validation_ratio": validation_ratio,
         "top_k": top_k,
         "transform_mode": transform_mode,
-        "chain_source": chain_source,
-        "feature_mode": feature_mode,
-        "rank_objective": rank_objective,
-        "eta_schedule": eta_schedule,
-        "warmup_round_fraction": warmup_round_fraction,
-        "final_lr_factor": final_lr_factor,
-        "early_stopping_rounds": early_stopping_rounds,
         "transform_weights_signature": _reorder_weights_signature(transform_mode),
         "transform_histogram": transform_histogram,
         "xgb_device_request": _normalize_xgb_device(device),
@@ -1100,11 +752,9 @@ def train_empirical_xgboost_selector(
         if dataset_metadata
         else None,
         "num_samples": int(len(features)),
-        "num_candidate_rows": int(len(rank_train_x) + (len(x_val) * len(candidate_names))),
         "winner_histogram": winner_histogram,
         "validation_metrics": validation_metrics,
         "model_base_name": model_base_name,
-        "model_filename": model_path.name,
     }
     metadata_path = output_dir / f"{model_base_name}_metadata.json"
     metadata_path.write_text(json.dumps(metadata, indent=2))
@@ -1114,8 +764,6 @@ def train_empirical_xgboost_selector(
             {
                 "num_samples": len(features),
                 "num_transform_chains": len(transform_histogram),
-                "context_feature_dim": int(features.shape[1]),
-                "candidate_feature_dim": candidate_descriptor_dim,
                 **validation_metrics,
             }
         )
