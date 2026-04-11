@@ -91,6 +91,7 @@ pub enum CliTransform {
     BytePlane,
     StereoMidSide,
     Wavelet53,
+    Identity,
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]

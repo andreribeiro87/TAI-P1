@@ -43,7 +43,7 @@ pub fn action_to_boxed(a: &TransformAction) -> Box<dyn Transformation> {
 
 pub fn cli_transform_to_action(transform: CliTransform) -> Option<TransformAction> {
     match transform {
-        CliTransform::Auto | CliTransform::ImageNativeStill => None,
+        CliTransform::Auto | CliTransform::ImageNativeStill | CliTransform::Identity => None,
         CliTransform::BcjX86 => Some(TransformAction::BcjX86),
         CliTransform::BwtM03 => Some(TransformAction::Bwt),
         CliTransform::Mtf => Some(TransformAction::Mtf),
@@ -74,22 +74,46 @@ pub fn auto_transform_pipeline(data: &[u8]) -> (Vec<Box<dyn Transformation>>, Ve
 pub fn boxed_transform_pipeline(spec: &[CliTransform]) -> Vec<Box<dyn Transformation>> {
     spec.iter()
         .filter_map(|t| match t {
-            CliTransform::Auto => None,
-            CliTransform::BcjX86 => Some(Box::new(BcjX86Transformation {}) as Box<dyn Transformation>),
-            CliTransform::BwtM03 => Some(Box::new(BwtM03Transformation {}) as Box<dyn Transformation>),
+            CliTransform::Auto | CliTransform::Identity => None,
+            CliTransform::BcjX86 => {
+                Some(Box::new(BcjX86Transformation {}) as Box<dyn Transformation>)
+            }
+            CliTransform::BwtM03 => {
+                Some(Box::new(BwtM03Transformation {}) as Box<dyn Transformation>)
+            }
             CliTransform::Mtf => Some(Box::new(MtfTransformation {}) as Box<dyn Transformation>),
             CliTransform::Wfc => Some(Box::new(WfcTransformation {}) as Box<dyn Transformation>),
             CliTransform::Rle => Some(Box::new(RleTransformation {}) as Box<dyn Transformation>),
-            CliTransform::Delta1 => Some(Box::new(DeltaTransformation::first_order()) as Box<dyn Transformation>),
-            CliTransform::Delta2 => Some(Box::new(DeltaTransformation::second_order()) as Box<dyn Transformation>),
-            CliTransform::DeltaXor => Some(Box::new(DeltaTransformation::xor()) as Box<dyn Transformation>),
-            CliTransform::Repair => Some(Box::new(RepairTransformation {}) as Box<dyn Transformation>),
-            CliTransform::ColorYcocg => Some(Box::new(ColorTransform {}) as Box<dyn Transformation>),
-            CliTransform::ImageNativeStill => Some(Box::new(ImageNativeStillTransform {}) as Box<dyn Transformation>),
-            CliTransform::RowPredictor => Some(Box::new(RowPredictorTransformation {}) as Box<dyn Transformation>),
-            CliTransform::BytePlane => Some(Box::new(BytePlaneTransform {}) as Box<dyn Transformation>),
-            CliTransform::StereoMidSide => Some(Box::new(StereoMidSideTransform {}) as Box<dyn Transformation>),
-            CliTransform::Wavelet53 => Some(Box::new(Wavelet53Transformation {}) as Box<dyn Transformation>),
+            CliTransform::Delta1 => {
+                Some(Box::new(DeltaTransformation::first_order()) as Box<dyn Transformation>)
+            }
+            CliTransform::Delta2 => {
+                Some(Box::new(DeltaTransformation::second_order()) as Box<dyn Transformation>)
+            }
+            CliTransform::DeltaXor => {
+                Some(Box::new(DeltaTransformation::xor()) as Box<dyn Transformation>)
+            }
+            CliTransform::Repair => {
+                Some(Box::new(RepairTransformation {}) as Box<dyn Transformation>)
+            }
+            CliTransform::ColorYcocg => {
+                Some(Box::new(ColorTransform {}) as Box<dyn Transformation>)
+            }
+            CliTransform::ImageNativeStill => {
+                Some(Box::new(ImageNativeStillTransform {}) as Box<dyn Transformation>)
+            }
+            CliTransform::RowPredictor => {
+                Some(Box::new(RowPredictorTransformation {}) as Box<dyn Transformation>)
+            }
+            CliTransform::BytePlane => {
+                Some(Box::new(BytePlaneTransform {}) as Box<dyn Transformation>)
+            }
+            CliTransform::StereoMidSide => {
+                Some(Box::new(StereoMidSideTransform {}) as Box<dyn Transformation>)
+            }
+            CliTransform::Wavelet53 => {
+                Some(Box::new(Wavelet53Transformation {}) as Box<dyn Transformation>)
+            }
         })
         .collect()
 }
@@ -105,7 +129,9 @@ pub fn default_transform_pipeline_for_model(
     }
 }
 
-pub fn actions_to_pipeline(actions: &[TransformAction]) -> (Vec<Box<dyn Transformation>>, Vec<String>) {
+pub fn actions_to_pipeline(
+    actions: &[TransformAction],
+) -> (Vec<Box<dyn Transformation>>, Vec<String>) {
     let names: Vec<String> = if actions.is_empty() {
         vec!["Identity".to_string()]
     } else {
@@ -132,7 +158,8 @@ pub fn prepend_image_native_transform(
 }
 
 pub fn contains_image_native_transform(spec: &[CliTransform]) -> bool {
-    spec.iter().any(|t| matches!(t, CliTransform::ImageNativeStill))
+    spec.iter()
+        .any(|t| matches!(t, CliTransform::ImageNativeStill))
 }
 
 pub fn shortlist_text(shortlist: &[ModelKind]) -> String {
