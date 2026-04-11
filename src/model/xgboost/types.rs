@@ -35,6 +35,21 @@ impl SelectorTransformMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectorType {
+    Regressors,
+    Ranker,
+}
+
+impl SelectorType {
+    pub(super) fn from_metadata(value: Option<&str>) -> Self {
+        match value.unwrap_or("regressors") {
+            "ranker" => SelectorType::Ranker,
+            _ => SelectorType::Regressors,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct RankedModelCandidate {
     pub name: String,
@@ -55,12 +70,18 @@ pub struct RuntimeModelRecommendation {
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct EmpiricalSelectorMetadata {
     pub(super) mode: Option<String>,
+    pub(super) selector_type: Option<String>,
     pub(super) feature_dim: usize,
+    pub(super) context_feature_dim: Option<usize>,
+    pub(super) candidate_feature_dim: Option<usize>,
     pub(super) candidate_names: Vec<String>,
     pub(super) top_k: Option<usize>,
     pub(super) block_size: Option<usize>,
     pub(super) objective: Option<String>,
     pub(super) transform_mode: Option<String>,
+    pub(super) chain_source: Option<String>,
+    pub(super) feature_mode: Option<String>,
+    pub(super) model_filename: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -220,11 +241,4 @@ impl XgbRegressorModel {
         }
         sum
     }
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct CandidateRegressor {
-    pub(super) name: String,
-    pub(super) model_kind: ModelKind,
-    pub(super) regressor: XgbRegressorModel,
 }

@@ -159,6 +159,36 @@ def train_reorder(
         "--weight-cap",
         help="Max per-class weight multiplier (clips inverse-frequency weights). Default 3.0.",
     ),
+    scheduler: str = typer.Option(
+        "onecycle",
+        "--scheduler",
+        help="Learning-rate schedule: constant, onecycle, or warmup-cosine",
+    ),
+    warmup_fraction: float = typer.Option(
+        0.12,
+        "--warmup-fraction",
+        help="Fraction of total training reserved for LR warmup and delayed early stopping",
+    ),
+    final_lr_factor: float = typer.Option(
+        0.02,
+        "--final-lr-factor",
+        help="Final LR as a fraction of the peak LR for scheduled training",
+    ),
+    soft_target_alpha: float = typer.Option(
+        0.35,
+        "--soft-target-alpha",
+        help="Blend weight for regret-aware soft targets when chunk-label supervision is available",
+    ),
+    soft_target_temperature: float = typer.Option(
+        0.35,
+        "--soft-target-temperature",
+        help="Temperature used to convert chain regret into soft training targets",
+    ),
+    top_k_metric: int = typer.Option(
+        3,
+        "--top-k-metric",
+        help="Top-k validation hit-rate to report alongside top-1 accuracy",
+    ),
     chunk_labels_dir: Path | None = typer.Option(
         None,
         "--chunk-labels-dir",
@@ -190,7 +220,14 @@ def train_reorder(
         patience=patience,
         min_delta=min_delta,
         domain=domain,
+        label_smoothing=label_smoothing,
         weight_cap=weight_cap,
+        scheduler=scheduler,
+        warmup_fraction=warmup_fraction,
+        final_lr_factor=final_lr_factor,
+        soft_target_alpha=soft_target_alpha,
+        soft_target_temperature=soft_target_temperature,
+        top_k_metric=top_k_metric,
         chunk_labels_dir=chunk_labels_dir,
     )
 
@@ -820,6 +857,41 @@ def train_xgb(
         "--transform-mode",
         help="Transform stage for empirical training: learned-reorder or raw",
     ),
+    chain_source: str = typer.Option(
+        "selector",
+        "--chain-source",
+        help="Context alignment for transformed features: selector, raw, or oracle",
+    ),
+    feature_mode: str = typer.Option(
+        "raw+selector-transformed+delta",
+        "--feature-mode",
+        help="Feature view for ranking: raw, selector-transformed, oracle-transformed, or combined variants",
+    ),
+    rank_objective: str = typer.Option(
+        "rank:pairwise",
+        "--rank-objective",
+        help="XGBoost ranking objective: rank:pairwise or rank:ndcg",
+    ),
+    eta_schedule: str = typer.Option(
+        "warmup-cosine",
+        "--eta-schedule",
+        help="Boosting LR schedule: constant, cosine, or warmup-cosine",
+    ),
+    warmup_round_fraction: float = typer.Option(
+        0.1,
+        "--warmup-round-fraction",
+        help="Warmup fraction for scheduled XGBoost eta updates",
+    ),
+    final_lr_factor: float = typer.Option(
+        0.1,
+        "--final-lr-factor",
+        help="Final eta as a fraction of the initial learning rate when scheduling is enabled",
+    ),
+    early_stopping_rounds: int = typer.Option(
+        30,
+        "--early-stopping-rounds",
+        help="Validation rounds without improvement before stopping ranker training",
+    ),
     device: str = typer.Option(
         "auto",
         "--device",
@@ -855,6 +927,13 @@ def train_xgb(
         validation_ratio=validation_ratio,
         top_k=top_k,
         transform_mode=transform_mode,
+        chain_source=chain_source,
+        feature_mode=feature_mode,
+        rank_objective=rank_objective,
+        eta_schedule=eta_schedule,
+        warmup_round_fraction=warmup_round_fraction,
+        final_lr_factor=final_lr_factor,
+        early_stopping_rounds=early_stopping_rounds,
         device=device,
         io_workers=io_workers,
         parallel_mode=parallel_mode,

@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 import torch.optim as optim
 from torch.utils.data import DataLoader, Dataset, TensorDataset
 from tqdm import tqdm
@@ -899,12 +900,106 @@ def split_train_val_indices(
     return train_idx, val_idx
 
 
+def _normalize_scheduler_name(name: str) -> str:
+    normalized = name.strip().lower()
+    aliases = {
+        "none": "constant",
+        "off": "constant",
+        "const": "constant",
+        "constant": "constant",
+        "one-cycle": "onecycle",
+        "onecycle": "onecycle",
+        "warmup-cosine": "warmup-cosine",
+        "cosine": "warmup-cosine",
+    }
+    if normalized not in aliases:
+        raise ValueError(
+            "scheduler must be one of: constant, onecycle, warmup-cosine"
+        )
+    return aliases[normalized]
+
+
+def build_reorder_scheduler(
+    optimizer: optim.Optimizer,
+    scheduler_name: str,
+    learning_rate: float,
+    total_steps: int,
+    warmup_fraction: float,
+    final_lr_factor: float,
+) -> optim.lr_scheduler.LRScheduler | None:
+    normalized = _normalize_scheduler_name(scheduler_name)
+    if normalized == "constant" or total_steps <= 0:
+        return None
+
+    if normalized == "onecycle":
+        return optim.lr_scheduler.OneCycleLR(
+            optimizer,
+            max_lr=learning_rate,
+            total_steps=total_steps,
+            pct_start=max(0.01, min(0.8, warmup_fraction)),
+            anneal_strategy="cos",
+            cycle_momentum=False,
+            div_factor=25.0,
+            final_div_factor=max(1.0, 1.0 / max(final_lr_factor, 1e-6)),
+        )
+
+    warmup_steps = max(1, int(total_steps * warmup_fraction))
+
+    def lr_lambda(step: int) -> float:
+        if step < warmup_steps:
+            return max(1e-4, float(step + 1) / float(max(1, warmup_steps)))
+
+        progress = (step - warmup_steps) / float(max(1, total_steps - warmup_steps))
+        cosine = 0.5 * (1.0 + np.cos(np.pi * min(max(progress, 0.0), 1.0)))
+        return max(final_lr_factor, final_lr_factor + (1.0 - final_lr_factor) * cosine)
+
+    return optim.lr_scheduler.LambdaLR(optimizer, lr_lambda=lr_lambda)
+
+
+def build_soft_targets_from_chain_scores(
+    chain_scores: np.ndarray,
+    temperature: float,
+) -> np.ndarray:
+    if chain_scores.size == 0:
+        return np.zeros_like(chain_scores, dtype=np.float32)
+
+    finite_mask = np.isfinite(chain_scores)
+    safe_scores = np.where(finite_mask, chain_scores, np.inf)
+    row_best = np.min(safe_scores, axis=1, keepdims=True)
+    regrets = np.where(finite_mask, safe_scores - row_best, np.inf)
+    row_max = np.max(np.where(finite_mask, regrets, 0.0), axis=1, keepdims=True)
+    scaled_regrets = np.where(
+        finite_mask,
+        regrets / np.maximum(row_max, 1e-6),
+        np.inf,
+    )
+    logits = np.where(
+        finite_mask,
+        -scaled_regrets / max(temperature, 1e-6),
+        -1e9,
+    )
+    logits -= np.max(logits, axis=1, keepdims=True)
+    probs = np.exp(logits)
+    probs *= finite_mask.astype(np.float32)
+    probs_sum = np.sum(probs, axis=1, keepdims=True)
+    probs_sum = np.maximum(probs_sum, 1e-6)
+    return (probs / probs_sum).astype(np.float32)
+
+
+def soft_cross_entropy(logits: torch.Tensor, soft_targets: torch.Tensor) -> torch.Tensor:
+    return -(soft_targets * F.log_softmax(logits, dim=1)).sum(dim=1).mean()
+
+
 def evaluate_model_on_data(
     model: nn.Module,
     features: torch.Tensor,
     labels: torch.Tensor,
     device: torch.device,
     criterion: nn.Module,
+    soft_targets: torch.Tensor | None = None,
+    soft_target_alpha: float = 0.0,
+    chain_scores: np.ndarray | None = None,
+    top_k: int = 3,
     batch_size: int = 256,
 ) -> dict:
     """Evaluate model on a dataset."""
@@ -912,6 +1007,8 @@ def evaluate_model_on_data(
     total_loss = 0.0
     total_correct = 0
     total_samples = 0
+    total_topk_correct = 0
+    regrets: list[np.ndarray] = []
 
     with torch.no_grad():
         n_samples = len(features)
@@ -922,24 +1019,53 @@ def evaluate_model_on_data(
             end = min(start + batch_size, n_samples)
             batch_feats = features[start:end].to(device)
             batch_labels = labels[start:end].to(device)
+            batch_soft_targets = (
+                soft_targets[start:end].to(device) if soft_targets is not None else None
+            )
 
             outputs = model(batch_feats)
-            loss = criterion(outputs, batch_labels)
+            hard_loss = criterion(outputs, batch_labels)
+            if batch_soft_targets is not None and soft_target_alpha > 0.0:
+                soft_loss = soft_cross_entropy(outputs, batch_soft_targets)
+                loss = (1.0 - soft_target_alpha) * hard_loss + soft_target_alpha * soft_loss
+            else:
+                loss = hard_loss
             total_loss += loss.item() * (end - start)
 
             preds = outputs.argmax(dim=1)
             correct = (preds == batch_labels).sum().item()
             total_correct += correct
+            k = max(1, min(top_k, outputs.shape[1]))
+            topk = torch.topk(outputs, k=k, dim=1).indices
+            topk_correct = (topk == batch_labels.unsqueeze(1)).any(dim=1).sum().item()
+            total_topk_correct += topk_correct
             total_samples += end - start
+
+            if chain_scores is not None:
+                batch_regret = (
+                    chain_scores[start:end, preds.cpu().numpy()]
+                    - np.min(chain_scores[start:end], axis=1)
+                )
+                regrets.append(batch_regret.astype(np.float32))
 
     avg_loss = total_loss / total_samples if total_samples > 0 else 0
     accuracy = total_correct / total_samples if total_samples > 0 else 0
+    topk_accuracy = total_topk_correct / total_samples if total_samples > 0 else 0
 
-    return {
+    result = {
         "loss": avg_loss,
         "accuracy": accuracy,
+        "topk_accuracy": topk_accuracy,
         "num_samples": total_samples,
     }
+
+    if regrets:
+        regret_values = np.concatenate(regrets)
+        result["mean_regret"] = float(np.mean(regret_values))
+        result["median_regret"] = float(np.median(regret_values))
+        result["max_regret"] = float(np.max(regret_values))
+
+    return result
 
 
 def compute_class_weights(
@@ -1066,6 +1192,12 @@ def train(
     domain: str = "text",
     label_smoothing: float = 0.05,
     weight_cap: float = 3.0,
+    scheduler: str = "onecycle",
+    warmup_fraction: float = 0.12,
+    final_lr_factor: float = 0.02,
+    soft_target_alpha: float = 0.35,
+    soft_target_temperature: float = 0.35,
+    top_k_metric: int = 3,
     chunk_labels_dir: Path | None = None,
 ) -> None:
     """Train the transform policy MLP with caching and logging.
@@ -1101,6 +1233,12 @@ def train(
         domain: Training domain ('text' or 'image').
         label_smoothing: Cross-entropy label smoothing.
         weight_cap: Maximum inverse-frequency class weight multiplier.
+        scheduler: Learning-rate schedule (constant, onecycle, warmup-cosine).
+        warmup_fraction: Fraction of training spent warming up the LR / delaying early stop.
+        final_lr_factor: Final LR as a fraction of the peak LR for scheduled training.
+        soft_target_alpha: Mixture weight for regret-aware soft targets when available.
+        soft_target_temperature: Soft-target temperature over normalized chain regret.
+        top_k_metric: Top-k chain hit rate to report on validation data.
         chunk_labels_dir: Directory produced by `label-chunks`; when set, trains from
             saved `chunk_labels` supervision instead of rebuilding labels from the corpus.
     """
@@ -1160,6 +1298,12 @@ def train(
                 "val_ratio": val_ratio,
                 "label_smoothing": label_smoothing,
                 "weight_cap": weight_cap,
+                "scheduler": scheduler,
+                "warmup_fraction": warmup_fraction,
+                "final_lr_factor": final_lr_factor,
+                "soft_target_alpha": soft_target_alpha,
+                "soft_target_temperature": soft_target_temperature,
+                "top_k_metric": top_k_metric,
             },
         )
     elif wandb_project is not None and not WANDB_AVAILABLE:
@@ -1187,6 +1331,10 @@ def train(
     train_labels: np.ndarray | None = None
     val_features: np.ndarray | None = None
     val_labels: np.ndarray | None = None
+    train_chain_scores: np.ndarray | None = None
+    val_chain_scores: np.ndarray | None = None
+    train_soft_targets_np: np.ndarray | None = None
+    val_soft_targets_np: np.ndarray | None = None
     train_groups: np.ndarray | None = None
     group_names: list[str] = []
     chunk_label_info: dict[str, object] = {}
@@ -1207,6 +1355,10 @@ def train(
         train_labels = all_labels[train_idx]
         val_features = all_features[val_idx]
         val_labels = all_labels[val_idx]
+        all_chain_scores = chunk_label_info.get("chain_scores")
+        if isinstance(all_chain_scores, np.ndarray) and len(all_chain_scores) == len(all_features):
+            train_chain_scores = all_chain_scores[train_idx]
+            val_chain_scores = all_chain_scores[val_idx]
         print(
             f"  Loaded {len(all_features)} labeled chunks "
             f"(train={len(train_features)}, val={len(val_features)})"
@@ -1405,6 +1557,16 @@ def train(
     if train_features is None or train_labels is None or val_features is None or val_labels is None:
         raise RuntimeError("Training dataset was not initialized")
 
+    if train_chain_scores is not None and val_chain_scores is not None:
+        train_soft_targets_np = build_soft_targets_from_chain_scores(
+            train_chain_scores,
+            soft_target_temperature,
+        )
+        val_soft_targets_np = build_soft_targets_from_chain_scores(
+            val_chain_scores,
+            soft_target_temperature,
+        )
+
     # Create tensor datasets
     train_dataset = TensorDataset(
         torch.tensor(train_features, dtype=torch.float32),
@@ -1443,7 +1605,21 @@ def train(
         weight=torch.tensor(class_weights_np, dtype=torch.float32, device=dev),
         label_smoothing=label_smoothing,
     )
-    optimizer = optim.Adam(model.parameters(), lr=learning_rate)
+    optimizer = optim.AdamW(model.parameters(), lr=learning_rate, weight_decay=1e-4)
+    estimated_steps_per_epoch = max(
+        1,
+        (max(1, int(len(train_features) * epoch_sample_ratio)) + batch_size - 1) // batch_size,
+    )
+    total_scheduler_steps = max(1, epochs * estimated_steps_per_epoch)
+    lr_scheduler = build_reorder_scheduler(
+        optimizer,
+        scheduler_name=scheduler,
+        learning_rate=learning_rate,
+        total_steps=total_scheduler_steps,
+        warmup_fraction=warmup_fraction,
+        final_lr_factor=final_lr_factor,
+    )
+    warmup_epochs = max(0, int(np.ceil(epochs * warmup_fraction)))
 
     print(f"Model name base: {model_base_name}")
 
@@ -1452,22 +1628,35 @@ def train(
     print(f"{'=' * 70}")
     print(f"Model: LearnedReorderMLP ({sum(p.numel() for p in model.parameters())} params)")
     print(f"Domain: {domain} ({num_classes} chains)")
-    print(f"Loss: cross_entropy (label_smoothing={label_smoothing}, weight_cap={weight_cap})")
+    print(
+        f"Loss: cross_entropy + soft targets "
+        f"(label_smoothing={label_smoothing}, weight_cap={weight_cap}, "
+        f"soft_target_alpha={soft_target_alpha if train_soft_targets_np is not None else 0.0}, "
+        f"soft_target_temperature={soft_target_temperature})"
+    )
+    print(
+        f"Scheduler: {_normalize_scheduler_name(scheduler)} "
+        f"(warmup_fraction={warmup_fraction}, final_lr_factor={final_lr_factor})"
+    )
     print(f"Train batches: {len(train_loader)}, Val batches: {len(val_loader)}")
 
     best_val_loss = float("inf")
+    best_monitor = float("inf")
     training_start_time = time.time()
 
     ema_loss: float | None = None
     ema_decay = 0.99
-    best_ema = float("inf")
-    steps_without_improvement = 0
+    epochs_without_improvement = 0
     best_state_dict = None
     early_stopped = False
     global_step = 0
+    monitor_name = "mean_regret" if val_chain_scores is not None else "loss"
 
     if patience > 0:
-        print(f"Early stopping: patience={patience} steps, min_delta={min_delta}")
+        print(
+            f"Early stopping: patience={patience} validation checks, min_delta={min_delta}, "
+            f"monitor={monitor_name}, warmup_epochs={warmup_epochs}"
+        )
 
     epoch_rng = np.random.RandomState(sampler_seed if sampler_seed is not None else 42)
 
@@ -1487,11 +1676,21 @@ def train(
         sample_size = len(sampled_idx)
         epoch_features = train_features[sampled_idx]
         epoch_labels = train_labels[sampled_idx]
-
-        epoch_dataset = TensorDataset(
-            torch.tensor(epoch_features, dtype=torch.float32),
-            torch.tensor(epoch_labels, dtype=torch.long),
+        epoch_soft_targets = (
+            train_soft_targets_np[sampled_idx] if train_soft_targets_np is not None else None
         )
+
+        if epoch_soft_targets is not None:
+            epoch_dataset = TensorDataset(
+                torch.tensor(epoch_features, dtype=torch.float32),
+                torch.tensor(epoch_labels, dtype=torch.long),
+                torch.tensor(epoch_soft_targets, dtype=torch.float32),
+            )
+        else:
+            epoch_dataset = TensorDataset(
+                torch.tensor(epoch_features, dtype=torch.float32),
+                torch.tensor(epoch_labels, dtype=torch.long),
+            )
         epoch_loader = DataLoader(
             epoch_dataset,
             batch_size=batch_size,
@@ -1509,15 +1708,25 @@ def train(
             unit="batch",
             leave=False,
         )
-        for features, labels in pbar:
-            features = features.to(dev, non_blocking=dev.type == "cuda")
-            labels = labels.to(dev, non_blocking=dev.type == "cuda")
+        for batch in pbar:
+            features = batch[0].to(dev, non_blocking=dev.type == "cuda")
+            labels = batch[1].to(dev, non_blocking=dev.type == "cuda")
+            batch_soft_targets = (
+                batch[2].to(dev, non_blocking=dev.type == "cuda") if len(batch) > 2 else None
+            )
 
             optimizer.zero_grad()
             outputs = model(features)
-            loss_val = criterion(outputs, labels)
+            hard_loss = criterion(outputs, labels)
+            if batch_soft_targets is not None and soft_target_alpha > 0.0:
+                soft_loss = soft_cross_entropy(outputs, batch_soft_targets)
+                loss_val = (1.0 - soft_target_alpha) * hard_loss + soft_target_alpha * soft_loss
+            else:
+                loss_val = hard_loss
             loss_val.backward()
             optimizer.step()
+            if lr_scheduler is not None:
+                lr_scheduler.step()
 
             step_loss = loss_val.item()
             train_loss += step_loss
@@ -1529,38 +1738,36 @@ def train(
                 else ema_decay * ema_loss + (1 - ema_decay) * step_loss
             )
 
-            if patience > 0:
-                if ema_loss < best_ema - min_delta:
-                    best_ema = ema_loss
-                    steps_without_improvement = 0
-                    best_state_dict = {
-                        k: v.detach().cpu().clone() for k, v in model.state_dict().items()
-                    }
-                else:
-                    steps_without_improvement += 1
-                    if steps_without_improvement >= patience:
-                        print(
-                            f"\nEarly stopping at step {global_step} "
-                            f"(no improvement for {patience} steps, best EMA={best_ema:.4f})"
-                        )
-                        early_stopped = True
-                        break
-
             postfix = {"loss": f"{step_loss:.4f}"}
             if ema_loss is not None:
                 postfix["ema"] = f"{ema_loss:.4f}"
-            if patience > 0:
-                postfix["wait"] = f"{steps_without_improvement}/{patience}"
+            postfix["lr"] = f"{optimizer.param_groups[0]['lr']:.5f}"
             pbar.set_postfix(postfix)
 
-        avg_train_loss = train_loss / len(epoch_loader)
+        avg_train_loss = train_loss / max(len(epoch_loader), 1)
 
         # Validation
         val_metrics = evaluate_model_on_data(
-            model, val_dataset.tensors[0], val_dataset.tensors[1], dev, criterion, batch_size * 2
+            model,
+            val_dataset.tensors[0],
+            val_dataset.tensors[1],
+            dev,
+            criterion,
+            soft_targets=(
+                torch.tensor(val_soft_targets_np, dtype=torch.float32)
+                if val_soft_targets_np is not None
+                else None
+            ),
+            soft_target_alpha=soft_target_alpha,
+            chain_scores=val_chain_scores,
+            top_k=top_k_metric,
+            batch_size=batch_size * 2,
         )
         val_loss = val_metrics["loss"]
         val_acc = val_metrics["accuracy"]
+        val_topk = val_metrics["topk_accuracy"]
+        best_val_loss = min(best_val_loss, val_loss)
+        monitor_value = float(val_metrics.get(monitor_name, val_loss))
 
         epoch_time = time.time() - epoch_start
 
@@ -1572,10 +1779,16 @@ def train(
                     "train_loss": avg_train_loss,
                     "val_loss": val_loss,
                     "val_accuracy": val_acc,
+                    f"val_top{top_k_metric}_accuracy": val_topk,
                     "epoch_time": epoch_time,
                     "learning_rate": optimizer.param_groups[0]["lr"],
                     "ema_loss": ema_loss,
                     "global_step": global_step,
+                    **{
+                        key: value
+                        for key, value in val_metrics.items()
+                        if key not in {"loss", "accuracy", "topk_accuracy", "num_samples"}
+                    },
                 }
             )
 
@@ -1586,24 +1799,42 @@ def train(
                 f"train_loss: {avg_train_loss:.4f} | "
                 f"val_loss: {val_loss:.4f} | "
                 f"val_acc: {val_acc:.4f} | "
+                f"val_top{top_k_metric}: {val_topk:.4f} | "
+                + (
+                    f"val_regret: {val_metrics['mean_regret']:.4f} | "
+                    if "mean_regret" in val_metrics
+                    else ""
+                )
+                + f"lr: {optimizer.param_groups[0]['lr']:.5f} | "
                 f"time: {epoch_time:.1f}s"
             )
 
-        # Save best model
-        if val_loss < best_val_loss:
-            best_val_loss = val_loss
+        if monitor_value < best_monitor - min_delta:
+            best_monitor = monitor_value
+            epochs_without_improvement = 0
+            best_state_dict = {
+                k: v.detach().cpu().clone() for k, v in model.state_dict().items()
+            }
             best_model_path = output_dir / f"{model_base_name}_best.pt"
             torch.save(
                 {k: v.detach().cpu() for k, v in model.state_dict().items()},
                 best_model_path,
             )
+        elif patience > 0 and epoch + 1 > warmup_epochs:
+            epochs_without_improvement += 1
+            if epochs_without_improvement >= patience:
+                print(
+                    f"\nEarly stopping at epoch {epoch + 1} "
+                    f"(best {monitor_name}={best_monitor:.4f})"
+                )
+                early_stopped = True
 
     total_time = time.time() - training_start_time
     print(f"\nTraining completed in {total_time / 60:.1f} minutes")
 
     if best_state_dict is not None:
         model.load_state_dict(best_state_dict)
-        print(f"Restored best model (EMA loss={best_ema:.4f})")
+        print(f"Restored best model ({monitor_name}={best_monitor:.4f})")
 
     # Save final model
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1632,11 +1863,28 @@ def train(
 
     # Final evaluation on validation set
     final_metrics = evaluate_model_on_data(
-        model, val_dataset.tensors[0], val_dataset.tensors[1], dev, criterion, batch_size
+        model,
+        val_dataset.tensors[0],
+        val_dataset.tensors[1],
+        dev,
+        criterion,
+        soft_targets=(
+            torch.tensor(val_soft_targets_np, dtype=torch.float32)
+            if val_soft_targets_np is not None
+            else None
+        ),
+        soft_target_alpha=soft_target_alpha,
+        chain_scores=val_chain_scores,
+        top_k=top_k_metric,
+        batch_size=batch_size,
     )
     print("\nFinal validation metrics:")
     print(f"  Loss: {final_metrics['loss']:.4f}")
     print(f"  Accuracy: {final_metrics['accuracy']:.4f}")
+    print(f"  Top-{top_k_metric} Accuracy: {final_metrics['topk_accuracy']:.4f}")
+    if "mean_regret" in final_metrics:
+        print(f"  Mean Regret: {final_metrics['mean_regret']:.4f}")
+        print(f"  Median Regret: {final_metrics['median_regret']:.4f}")
 
     # Metadata
     metadata = {
@@ -1668,6 +1916,12 @@ def train(
         "temperature": 1.0,
         "class_counts": class_counts.tolist(),
         "class_weights": class_weights_np.tolist(),
+        "scheduler": _normalize_scheduler_name(scheduler),
+        "warmup_fraction": warmup_fraction,
+        "final_lr_factor": final_lr_factor,
+        "soft_target_alpha": soft_target_alpha,
+        "soft_target_temperature": soft_target_temperature,
+        "top_k_metric": top_k_metric,
         "epochs": epochs,
         "use_empirical": use_empirical,
         "use_corpus_epoch_sampler": trained_with_epoch_sampler,
@@ -1694,7 +1948,12 @@ def train(
         "val_ratio": val_ratio,
         "final_val_loss": final_metrics["loss"],
         "final_val_accuracy": final_metrics["accuracy"],
+        f"final_val_top{top_k_metric}_accuracy": final_metrics["topk_accuracy"],
+        "final_val_mean_regret": final_metrics.get("mean_regret"),
+        "final_val_median_regret": final_metrics.get("median_regret"),
         "best_val_loss": best_val_loss,
+        "best_monitor_name": monitor_name,
+        "best_monitor_value": best_monitor,
         "training_time_minutes": total_time / 60,
         "num_train_samples": len(train_features),
         "num_val_samples": len(val_features),
