@@ -164,6 +164,31 @@ def train_reorder(
         "--chunk-labels-dir",
         help="Directory produced by label-chunks; when set, trains from chunk_labels supervision",
     ),
+    use_soft_labels: bool = typer.Option(
+        False,
+        "--soft-labels",
+        help="Use soft-label training (KLDiv) instead of hard cross-entropy",
+    ),
+    soft_label_temperature: float = typer.Option(
+        3.0,
+        "--soft-label-temp",
+        help="Temperature for soft-label smoothing (higher = softer)",
+    ),
+    mixup_alpha: float = typer.Option(
+        0.0,
+        "--mixup-alpha",
+        help="Mixup alpha parameter (0 = disabled, typical: 0.2–0.4)",
+    ),
+    warmup_epochs: int = typer.Option(
+        5,
+        "--warmup-epochs",
+        help="Number of linear warmup epochs for cosine LR scheduler",
+    ),
+    dropout: float = typer.Option(
+        0.1,
+        "--dropout",
+        help="Dropout rate for the MLP model (0 = disabled)",
+    ),
 ) -> None:
     """Train the transform-chain MLP using empirical evaluation."""
     train_reorder_model(
@@ -192,6 +217,11 @@ def train_reorder(
         domain=domain,
         weight_cap=weight_cap,
         chunk_labels_dir=chunk_labels_dir,
+        use_soft_labels=use_soft_labels,
+        soft_label_temperature=soft_label_temperature,
+        mixup_alpha=mixup_alpha,
+        warmup_epochs=warmup_epochs,
+        dropout=dropout,
     )
 
 

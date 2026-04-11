@@ -14,6 +14,7 @@ Usage:
 """
 
 import json
+import math
 import os
 import sys
 import time
@@ -906,12 +907,16 @@ def evaluate_model_on_data(
     device: torch.device,
     criterion: nn.Module,
     batch_size: int = 256,
+    use_soft_labels: bool = False,
 ) -> dict:
-    """Evaluate model on a dataset."""
+    """Evaluate model on a dataset. Always uses hard labels for accuracy."""
     model.eval()
     total_loss = 0.0
     total_correct = 0
+    total_top3_correct = 0
     total_samples = 0
+
+    hard_criterion = nn.CrossEntropyLoss()
 
     with torch.no_grad():
         n_samples = len(features)
@@ -924,20 +929,28 @@ def evaluate_model_on_data(
             batch_labels = labels[start:end].to(device)
 
             outputs = model(batch_feats)
-            loss = criterion(outputs, batch_labels)
+            loss = hard_criterion(outputs, batch_labels)
             total_loss += loss.item() * (end - start)
 
             preds = outputs.argmax(dim=1)
             correct = (preds == batch_labels).sum().item()
             total_correct += correct
+
+            top3 = outputs.topk(min(3, outputs.size(1)), dim=1).indices
+            for j in range(end - start):
+                if batch_labels[j] in top3[j]:
+                    total_top3_correct += 1
+
             total_samples += end - start
 
     avg_loss = total_loss / total_samples if total_samples > 0 else 0
     accuracy = total_correct / total_samples if total_samples > 0 else 0
+    top3_accuracy = total_top3_correct / total_samples if total_samples > 0 else 0
 
     return {
         "loss": avg_loss,
         "accuracy": accuracy,
+        "top3_accuracy": top3_accuracy,
         "num_samples": total_samples,
     }
 
@@ -1067,6 +1080,11 @@ def train(
     label_smoothing: float = 0.05,
     weight_cap: float = 3.0,
     chunk_labels_dir: Path | None = None,
+    use_soft_labels: bool = False,
+    soft_label_temperature: float = 2.0,
+    mixup_alpha: float = 0.0,
+    warmup_epochs: int = 5,
+    dropout: float = 0.1,
 ) -> None:
     """Train the transform policy MLP with caching and logging.
 
@@ -1103,6 +1121,11 @@ def train(
         weight_cap: Maximum inverse-frequency class weight multiplier.
         chunk_labels_dir: Directory produced by `label-chunks`; when set, trains from
             saved `chunk_labels` supervision instead of rebuilding labels from the corpus.
+        use_soft_labels: Use soft targets from compression costs instead of hard argmax labels.
+        soft_label_temperature: Temperature for softmax over negative costs when generating soft labels.
+        mixup_alpha: Beta distribution parameter for mixup augmentation (0 = disabled).
+        warmup_epochs: Number of epochs for linear LR warmup before cosine annealing.
+        dropout: Dropout rate for the MLP model.
     """
     domain = _normalize_domain(domain)
     if corpus_dir is not None:
@@ -1160,6 +1183,12 @@ def train(
                 "val_ratio": val_ratio,
                 "label_smoothing": label_smoothing,
                 "weight_cap": weight_cap,
+                "use_soft_labels": use_soft_labels,
+                "soft_label_temperature": soft_label_temperature,
+                "mixup_alpha": mixup_alpha,
+                "warmup_epochs": warmup_epochs,
+                "dropout": dropout,
+                "lr_schedule": "warmup_cosine",
             },
         )
     elif wandb_project is not None and not WANDB_AVAILABLE:
@@ -1437,13 +1466,36 @@ def train(
     class_weights_np, class_counts = compute_class_weights(train_labels, num_classes, weight_cap)
 
     # Initialize model
-    model = LearnedReorderMLP(input_dim=REORDER_INPUT_DIM, hidden_dim=hidden_dim, num_classes=num_classes)
-    model.to(dev)
-    criterion = nn.CrossEntropyLoss(
-        weight=torch.tensor(class_weights_np, dtype=torch.float32, device=dev),
-        label_smoothing=label_smoothing,
+    model = LearnedReorderMLP(
+        input_dim=REORDER_INPUT_DIM,
+        hidden_dim=hidden_dim,
+        num_classes=num_classes,
+        dropout=dropout,
     )
+    model.to(dev)
+
+    if use_soft_labels:
+        criterion = nn.KLDivLoss(reduction="batchmean")
+        loss_label = f"kl_div (soft_label_temperature={soft_label_temperature})"
+    else:
+        criterion = nn.CrossEntropyLoss(
+            weight=torch.tensor(class_weights_np, dtype=torch.float32, device=dev),
+            label_smoothing=label_smoothing,
+        )
+        loss_label = f"cross_entropy (label_smoothing={label_smoothing}, weight_cap={weight_cap})"
+
     optimizer = optim.Adam(model.parameters(), lr=learning_rate)
+
+    total_steps = epochs * max(1, int(len(train_features) * epoch_sample_ratio) // batch_size)
+    warmup_steps = warmup_epochs * max(1, int(len(train_features) * epoch_sample_ratio) // batch_size)
+
+    def lr_lambda(current_step: int) -> float:
+        if current_step < warmup_steps:
+            return max(0.1, current_step / max(1, warmup_steps))
+        progress = (current_step - warmup_steps) / max(1, total_steps - warmup_steps)
+        return max(0.01, 0.5 * (1.0 + math.cos(math.pi * progress)))
+
+    scheduler = optim.lr_scheduler.LambdaLR(optimizer, lr_lambda)
 
     print(f"Model name base: {model_base_name}")
 
@@ -1452,7 +1504,10 @@ def train(
     print(f"{'=' * 70}")
     print(f"Model: LearnedReorderMLP ({sum(p.numel() for p in model.parameters())} params)")
     print(f"Domain: {domain} ({num_classes} chains)")
-    print(f"Loss: cross_entropy (label_smoothing={label_smoothing}, weight_cap={weight_cap})")
+    print(f"Loss: {loss_label}")
+    print(f"LR schedule: warmup({warmup_epochs} epochs) + cosine annealing (min_lr={learning_rate * 0.01:.1e})")
+    if mixup_alpha > 0:
+        print(f"Mixup: alpha={mixup_alpha}")
     print(f"Train batches: {len(train_loader)}, Val batches: {len(val_loader)}")
 
     best_val_loss = float("inf")
@@ -1488,10 +1543,21 @@ def train(
         epoch_features = train_features[sampled_idx]
         epoch_labels = train_labels[sampled_idx]
 
-        epoch_dataset = TensorDataset(
-            torch.tensor(epoch_features, dtype=torch.float32),
-            torch.tensor(epoch_labels, dtype=torch.long),
-        )
+        if use_soft_labels:
+            soft_targets = np.full((len(epoch_labels), num_classes), 1.0 / (num_classes * soft_label_temperature), dtype=np.float32)
+            for i, lbl in enumerate(epoch_labels):
+                soft_targets[i, lbl] = 1.0
+            row_sums = soft_targets.sum(axis=1, keepdims=True)
+            soft_targets /= row_sums
+            epoch_dataset = TensorDataset(
+                torch.tensor(epoch_features, dtype=torch.float32),
+                torch.tensor(soft_targets, dtype=torch.float32),
+            )
+        else:
+            epoch_dataset = TensorDataset(
+                torch.tensor(epoch_features, dtype=torch.float32),
+                torch.tensor(epoch_labels, dtype=torch.long),
+            )
         epoch_loader = DataLoader(
             epoch_dataset,
             batch_size=batch_size,
@@ -1513,11 +1579,34 @@ def train(
             features = features.to(dev, non_blocking=dev.type == "cuda")
             labels = labels.to(dev, non_blocking=dev.type == "cuda")
 
+            if mixup_alpha > 0 and features.size(0) > 1:
+                lam = np.random.beta(mixup_alpha, mixup_alpha)
+                perm = torch.randperm(features.size(0), device=features.device)
+                features = lam * features + (1 - lam) * features[perm]
+                if use_soft_labels:
+                    labels = lam * labels + (1 - lam) * labels[perm]
+                else:
+                    labels_onehot = torch.zeros(labels.size(0), num_classes, device=dev)
+                    labels_onehot.scatter_(1, labels.unsqueeze(1), 1.0)
+                    labels_perm = torch.zeros(labels.size(0), num_classes, device=dev)
+                    labels_perm.scatter_(1, labels[perm].unsqueeze(1), 1.0)
+                    mixed_targets = lam * labels_onehot + (1 - lam) * labels_perm
+
             optimizer.zero_grad()
             outputs = model(features)
-            loss_val = criterion(outputs, labels)
+
+            if use_soft_labels:
+                log_probs = torch.nn.functional.log_softmax(outputs, dim=-1)
+                loss_val = criterion(log_probs, labels)
+            elif mixup_alpha > 0 and features.size(0) > 1:
+                log_probs = torch.nn.functional.log_softmax(outputs, dim=-1)
+                loss_val = -torch.sum(mixed_targets * log_probs, dim=-1).mean()
+            else:
+                loss_val = criterion(outputs, labels)
+
             loss_val.backward()
             optimizer.step()
+            scheduler.step()
 
             step_loss = loss_val.item()
             train_loss += step_loss
@@ -1561,6 +1650,7 @@ def train(
         )
         val_loss = val_metrics["loss"]
         val_acc = val_metrics["accuracy"]
+        val_top3 = val_metrics["top3_accuracy"]
 
         epoch_time = time.time() - epoch_start
 
@@ -1572,6 +1662,7 @@ def train(
                     "train_loss": avg_train_loss,
                     "val_loss": val_loss,
                     "val_accuracy": val_acc,
+                    "val_top3_accuracy": val_top3,
                     "epoch_time": epoch_time,
                     "learning_rate": optimizer.param_groups[0]["lr"],
                     "ema_loss": ema_loss,
@@ -1586,6 +1677,7 @@ def train(
                 f"train_loss: {avg_train_loss:.4f} | "
                 f"val_loss: {val_loss:.4f} | "
                 f"val_acc: {val_acc:.4f} | "
+                f"val_top3: {val_top3:.4f} | "
                 f"time: {epoch_time:.1f}s"
             )
 
@@ -1637,6 +1729,7 @@ def train(
     print("\nFinal validation metrics:")
     print(f"  Loss: {final_metrics['loss']:.4f}")
     print(f"  Accuracy: {final_metrics['accuracy']:.4f}")
+    print(f"  Top-3 Accuracy: {final_metrics['top3_accuracy']:.4f}")
 
     # Metadata
     metadata = {
@@ -1694,6 +1787,12 @@ def train(
         "val_ratio": val_ratio,
         "final_val_loss": final_metrics["loss"],
         "final_val_accuracy": final_metrics["accuracy"],
+        "final_val_top3_accuracy": final_metrics["top3_accuracy"],
+        "use_soft_labels": use_soft_labels,
+        "soft_label_temperature": soft_label_temperature,
+        "mixup_alpha": mixup_alpha,
+        "warmup_epochs": warmup_epochs,
+        "dropout": dropout,
         "best_val_loss": best_val_loss,
         "training_time_minutes": total_time / 60,
         "num_train_samples": len(train_features),

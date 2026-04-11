@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use super::REORDER_INPUT_DIM;
 
-/// Compute the 34-dimensional feature vector for the trained MLP.
+/// Compute the 38-dimensional feature vector for the trained MLP.
 ///
 /// Features match the Python training pipeline exactly.
 pub fn compute_mlp_features(data: &[u8]) -> [f32; REORDER_INPUT_DIM] {
@@ -197,6 +197,67 @@ pub fn compute_mlp_features(data: &[u8]) -> [f32; REORDER_INPUT_DIM] {
             }
             feat[33] = ((h_tri - h_bi) / 8.0) as f32;
         }
+    }
+
+    // feat[34]: H1/H0 ratio
+    let h0 = entropy;
+    let h1 = feat[32] as f64 * 8.0;
+    feat[34] = if h0 > 1e-9 {
+        (h1 / h0).min(1.0) as f32
+    } else {
+        1.0
+    };
+    // feat[35]: H2/H1 ratio
+    let h2 = feat[33] as f64 * 8.0;
+    feat[35] = if h1 > 1e-9 {
+        (h2 / h1).min(1.0) as f32
+    } else {
+        1.0
+    };
+
+    // feat[36..37]: LZ77 match features
+    {
+        let window: usize = 4096;
+        let min_match: usize = 3;
+        let mut matched_bytes: u64 = 0;
+        let mut total_match_length: u64 = 0;
+        let mut match_count: u64 = 0;
+        let mut pos: usize = 0;
+
+        while pos < data.len() {
+            let mut best_length: usize = 0;
+            let search_start = pos.saturating_sub(window);
+
+            for j in search_start..pos {
+                let mut length: usize = 0;
+                while pos + length < data.len()
+                    && length < 258
+                    && j + length < pos
+                    && data[j + length] == data[pos + length]
+                {
+                    length += 1;
+                }
+                if length > best_length {
+                    best_length = length;
+                }
+            }
+
+            if best_length >= min_match {
+                matched_bytes += best_length as u64;
+                total_match_length += best_length as u64;
+                match_count += 1;
+                pos += best_length;
+            } else {
+                pos += 1;
+            }
+        }
+
+        feat[36] = matched_bytes as f32 / n;
+        feat[37] = if match_count > 0 {
+            ((total_match_length as f32 / match_count as f32) / 256.0).min(1.0)
+        } else {
+            0.0
+        };
     }
 
     feat

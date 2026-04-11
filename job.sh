@@ -48,6 +48,11 @@ uv run nexus-ml train-reorder \
   --batch-size 512 \
   --hidden-dim 96 \
   --lr 0.001 \
+  --warmup-epochs 5 \
+  --dropout 0.1 \
+  --soft-labels \
+  --soft-label-temp 3.0 \
+  --mixup-alpha 0.3 \
   --device auto 2>&1
 
 uv run nexus-ml train-xgb \
@@ -57,5 +62,10 @@ uv run nexus-ml train-xgb \
   --objective ratio \
   --transform-mode learned-reorder \
   --block-size 65536 \
+  --n-estimators 300 \
+  --max-depth 6 \
+  --lr 0.05 \
+  --validation-ratio 0.2 \
+  --top-k 3 \
   --device auto 2>&1
   

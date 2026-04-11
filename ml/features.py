@@ -24,7 +24,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 
-REORDER_INPUT_DIM: int = 34
+REORDER_INPUT_DIM: int = 38
 
 
 class BlockType(Enum):
@@ -95,6 +95,43 @@ def compute_h2_entropy(data: bytes) -> float:
         p = count / n_bigrams
         h_bigram -= p * np.log2(p)
     return h_trigram - h_bigram
+
+
+def _compute_lz_features(data: bytes, window: int = 4096, min_match: int = 3) -> tuple[float, float]:
+    n = len(data)
+    if n < min_match:
+        return 0.0, 0.0
+
+    matched_bytes = 0
+    total_match_length = 0
+    match_count = 0
+    pos = 0
+
+    while pos < n:
+        best_length = 0
+        search_start = max(0, pos - window)
+
+        for j in range(search_start, pos):
+            length = 0
+            while pos + length < n and length < 258 and data[j + length] == data[pos + length]:
+                length += 1
+                if j + length >= pos:
+                    break
+
+            if length > best_length:
+                best_length = length
+
+        if best_length >= min_match:
+            matched_bytes += best_length
+            total_match_length += best_length
+            match_count += 1
+            pos += best_length
+        else:
+            pos += 1
+
+    lz_match_ratio = matched_bytes / n
+    mean_match_length = min((total_match_length / match_count) / 256.0, 1.0) if match_count > 0 else 0.0
+    return lz_match_ratio, mean_match_length
 
 
 def compute_histogram_variance(hist: "NDArray[np.int64]") -> float:
@@ -189,6 +226,8 @@ def extract_reorder_feature_vector(data: bytes) -> "NDArray[np.float32]":
     Features 0-31 are the original block statistics.
     Feature 32 is H1 (bigram conditional entropy) / 8.0.
     Feature 33 is H2 (trigram conditional entropy) / 8.0.
+    Features 34-35 are entropy ratios (H1/H0, H2/H1).
+    Features 36-37 are LZ77 match features (match ratio, mean match length).
     """
     if RUST_BINDINGS_AVAILABLE and hasattr(tai_p1_py, "compute_mlp_features"):
         return np.asarray(tai_p1_py.compute_mlp_features(data), dtype=np.float32)
@@ -270,8 +309,18 @@ def extract_reorder_feature_vector(data: bytes) -> "NDArray[np.float32]":
     feat[30] = min(np.log2(n) / 25.0, 1.0)
     feat[31] = num_runs / n
 
-    feat[32] = compute_h1_entropy(data) / 8.0
-    feat[33] = compute_h2_entropy(data) / 8.0
+    h1 = compute_h1_entropy(data)
+    h2 = compute_h2_entropy(data)
+    feat[32] = h1 / 8.0
+    feat[33] = h2 / 8.0
+
+    h0 = entropy
+    feat[34] = min(h1 / h0, 1.0) if h0 > 1e-9 else 1.0
+    feat[35] = min(h2 / h1, 1.0) if h1 > 1e-9 else 1.0
+
+    lz_match_ratio, mean_match_length = _compute_lz_features(data)
+    feat[36] = lz_match_ratio
+    feat[37] = mean_match_length
 
     return feat
 

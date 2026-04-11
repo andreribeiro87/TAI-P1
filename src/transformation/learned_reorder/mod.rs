@@ -18,7 +18,7 @@ pub use features::{BlockFeatures, BlockType};
 pub use policy::TransformPolicy;
 
 /// Number of features in the MLP input vector.
-pub const REORDER_INPUT_DIM: usize = 34;
+pub const REORDER_INPUT_DIM: usize = 38;
 
 /// Select the transform chain for a block of data.
 pub fn select_transformations(data: &[u8]) -> Vec<TransformAction> {
