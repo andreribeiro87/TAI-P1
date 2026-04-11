@@ -220,7 +220,6 @@ def train_reorder(
         patience=patience,
         min_delta=min_delta,
         domain=domain,
-        label_smoothing=label_smoothing,
         weight_cap=weight_cap,
         scheduler=scheduler,
         warmup_fraction=warmup_fraction,
