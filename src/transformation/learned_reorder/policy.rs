@@ -39,6 +39,87 @@ impl TransformPolicy {
         Self::select_heuristic(features)
     }
 
+    pub fn select_candidates_from_data(
+        data: &[u8],
+        features: &BlockFeatures,
+        num_top: Option<usize>,
+    ) -> Vec<Self> {
+        if looks_like_precompressed_media_container(data) {
+            eprintln!("[reorder] precompressed media container detected — using Identity");
+            return vec![Self {
+                actions: Vec::new(),
+            }];
+        }
+
+        if is_likely_random_or_encrypted(data) {
+            eprintln!(
+                "[reorder] near-random / encrypted data detected (entropy>{:.2}) — using Identity",
+                features.entropy
+            );
+            return vec![Self {
+                actions: Vec::new(),
+            }];
+        }
+
+        let mlp_feats = compute_mlp_features(data);
+        let domain = detect_reorder_domain(data);
+        eprintln!(
+            "[reorder] domain={:?}, block_type={:?}, entropy={:.3}, text_ratio={:.3}",
+            domain, features.block_type, features.entropy, features.text_ratio
+        );
+
+        let domain_actions = match domain {
+            ReorderDomain::Media => {
+                if let Some(mlp) = get_media_mlp() {
+                    let actions =
+                        select_actions_from_mlp(&mlp_feats, mlp, media_chain_recipes(), num_top);
+                    eprintln!("[reorder] media MLP selected: {:?}", actions);
+                    Some(actions)
+                } else {
+                    eprintln!("[reorder] media MLP weights not found — will try fallback");
+                    None
+                }
+            }
+            ReorderDomain::TextBinary => {
+                if let Some(mlp) = get_text_bin_mlp() {
+                    let actions =
+                        select_actions_from_mlp(&mlp_feats, mlp, text_chain_recipes(), num_top);
+                    eprintln!("[reorder] text/bin MLP selected: {:?}", actions);
+                    Some(actions)
+                } else {
+                    eprintln!("[reorder] text/bin MLP weights not found — will try fallback");
+                    None
+                }
+            }
+        };
+
+        let action_candidates = if let Some(actions) = domain_actions {
+            actions
+        } else if let Some(mlp) = get_reorder_mlp() {
+            let actions =
+                select_actions_from_mlp(&mlp_feats, mlp, reorder_chain_recipes(), num_top);
+            eprintln!("[reorder] generic reorder MLP selected: {:?}", actions);
+            actions
+        } else {
+            eprintln!("[reorder] no MLP weights available — using heuristic fallback");
+            vec![Self::select_heuristic_from_data(data, features, domain).actions]
+        };
+
+        let heuristic_actions = Self::select_heuristic_from_data(data, features, domain).actions;
+        Self::dedup_action_candidates(
+            action_candidates
+                .into_iter()
+                .map(|actions| {
+                    Self::prefer_better_scored_chain(data, actions, heuristic_actions.clone())
+                })
+                .map(|actions| Self::refine_selected_actions(data, actions))
+                .collect(),
+        )
+        .into_iter()
+        .map(Self::new)
+        .collect()
+    }
+
     fn select_heuristic_from_data(
         data: &[u8],
         features: &BlockFeatures,
@@ -96,70 +177,12 @@ impl TransformPolicy {
 
     /// Select transforms using the trained MLP from raw block data.
     pub fn select_from_data(data: &[u8], features: &BlockFeatures) -> Self {
-        if looks_like_precompressed_media_container(data) {
-            eprintln!("[reorder] precompressed media container detected — using Identity");
-            return Self {
+        Self::select_candidates_from_data(data, features, None)
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| Self {
                 actions: Vec::new(),
-            };
-        }
-
-        if is_likely_random_or_encrypted(data) {
-            eprintln!(
-                "[reorder] near-random / encrypted data detected (entropy>{:.2}) — using Identity",
-                features.entropy
-            );
-            return Self {
-                actions: Vec::new(),
-            };
-        }
-
-        let mlp_feats = compute_mlp_features(data);
-        let domain = detect_reorder_domain(data);
-        eprintln!(
-            "[reorder] domain={:?}, block_type={:?}, entropy={:.3}, text_ratio={:.3}",
-            domain, features.block_type, features.entropy, features.text_ratio
-        );
-
-        let domain_actions = match domain {
-            ReorderDomain::Media => {
-                if let Some(mlp) = get_media_mlp() {
-                    let actions = select_actions_from_mlp(&mlp_feats, mlp, media_chain_recipes());
-                    eprintln!("[reorder] media MLP selected: {:?}", actions);
-                    Some(actions)
-                } else {
-                    eprintln!("[reorder] media MLP weights not found — will try fallback");
-                    None
-                }
-            }
-            ReorderDomain::TextBinary => {
-                if let Some(mlp) = get_text_bin_mlp() {
-                    let actions = select_actions_from_mlp(&mlp_feats, mlp, text_chain_recipes());
-                    eprintln!("[reorder] text/bin MLP selected: {:?}", actions);
-                    Some(actions)
-                } else {
-                    eprintln!("[reorder] text/bin MLP weights not found — will try fallback");
-                    None
-                }
-            }
-        };
-
-        let actions = if let Some(actions) = domain_actions {
-            actions
-        } else if let Some(mlp) = get_reorder_mlp() {
-            let actions = select_actions_from_mlp(&mlp_feats, mlp, reorder_chain_recipes());
-            eprintln!("[reorder] generic reorder MLP selected: {:?}", actions);
-            actions
-        } else {
-            eprintln!("[reorder] no MLP weights available — using heuristic fallback");
-            Self::select_heuristic_from_data(data, features, domain).actions
-        };
-
-        let heuristic_actions = Self::select_heuristic_from_data(data, features, domain).actions;
-        let actions = Self::prefer_better_scored_chain(data, actions, heuristic_actions);
-
-        Self {
-            actions: Self::refine_selected_actions(data, actions),
-        }
+            })
     }
 
     /// Select transforms using heuristic rules (no trained model).
@@ -362,6 +385,18 @@ impl TransformPolicy {
             .sum::<f64>();
 
         entropy * len
+    }
+
+    fn dedup_action_candidates(
+        action_candidates: Vec<Vec<TransformAction>>,
+    ) -> Vec<Vec<TransformAction>> {
+        let mut unique = Vec::with_capacity(action_candidates.len());
+        for actions in action_candidates {
+            if !unique.contains(&actions) {
+                unique.push(actions);
+            }
+        }
+        unique
     }
 
     pub fn to_transformations(&self) -> Vec<Box<dyn Transformation>> {

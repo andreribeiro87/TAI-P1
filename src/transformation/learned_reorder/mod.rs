@@ -22,9 +22,22 @@ pub const REORDER_INPUT_DIM: usize = 38;
 
 /// Select the transform chain for a block of data.
 pub fn select_transformations(data: &[u8]) -> Vec<TransformAction> {
+    select_transform_candidates(data, None)
+        .into_iter()
+        .next()
+        .unwrap_or_default()
+}
+
+/// Select one or more transform-chain candidates for a block of data.
+pub fn select_transform_candidates(
+    data: &[u8],
+    num_top: Option<usize>,
+) -> Vec<Vec<TransformAction>> {
     let features = BlockFeatures::extract(data);
-    let policy = TransformPolicy::select_from_data(data, &features);
-    policy.actions
+    TransformPolicy::select_candidates_from_data(data, &features, num_top)
+        .into_iter()
+        .map(|policy| policy.actions)
+        .collect()
 }
 
 #[cfg(test)]

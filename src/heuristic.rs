@@ -74,7 +74,9 @@ fn infer_with_empirical_selector(
     }
     eprintln!("[xgb] running recommend_for_data on {} bytes", sample.len());
 
-    let recommendation = selector.recommend_for_data(&sample).ok()?;
+    let recommendation = selector
+        .recommend_for_data_with_transform_limit(&sample, transform_candidate_limit_for_mode(mode))
+        .ok()?;
     let shortlist_len = shortlist_len_for_mode(&selector, mode);
     let shortlist = recommendation
         .ranked_models
@@ -102,22 +104,37 @@ fn infer_with_empirical_selector(
         .map(|candidate| (candidate.model_kind, candidate.predicted_cost))
         .collect::<Vec<_>>();
 
-    let model = match mode {
-        HeuristicMode::Fast | HeuristicMode::NormalFast => shortlist.first().copied()?,
+    let (transform_actions, model) = match mode {
+        HeuristicMode::Fast | HeuristicMode::NormalFast => (
+            recommendation.transform_actions.clone(),
+            shortlist.first().copied()?,
+        ),
         HeuristicMode::NormalAccurate | HeuristicMode::Accurate => evaluate_shortlist(
             &sample,
-            &recommendation.transform_actions,
+            &recommendation.transform_candidates,
             &ranked_candidates_with_overrides(&shortlist, &ranked_candidates),
         )
-        .unwrap_or_else(|| shortlist.first().copied().unwrap()),
+        .unwrap_or_else(|| {
+            (
+                recommendation.transform_actions.clone(),
+                shortlist.first().copied().unwrap(),
+            )
+        }),
     };
 
     Some(InferredCompressionPlan {
         model,
-        transform_actions: Some(recommendation.transform_actions),
+        transform_actions: Some(transform_actions),
         shortlist,
         used_empirical_selector: true,
     })
+}
+
+fn transform_candidate_limit_for_mode(mode: HeuristicMode) -> Option<usize> {
+    match mode {
+        HeuristicMode::Accurate => Some(3),
+        _ => None,
+    }
 }
 
 fn sample_budget_for_mode(selector: &EmpiricalXgbSelector, mode: HeuristicMode) -> usize {
@@ -172,7 +189,10 @@ fn fallback_shortlist_for_mode(mode: HeuristicMode) -> Vec<ModelKind> {
 
 fn enrich_shortlist(mode: HeuristicMode, shortlist: Vec<ModelKind>) -> Vec<ModelKind> {
     let mut merged = shortlist;
-    if matches!(mode, HeuristicMode::NormalAccurate | HeuristicMode::Accurate) {
+    if matches!(
+        mode,
+        HeuristicMode::NormalAccurate | HeuristicMode::Accurate
+    ) {
         for candidate in fallback_shortlist_for_mode(mode) {
             if !merged.contains(&candidate) {
                 merged.push(candidate);
@@ -209,22 +229,48 @@ fn read_file_prefix(path: &str, max_bytes: usize) -> std::io::Result<Vec<u8>> {
 
 fn evaluate_shortlist(
     sample: &[u8],
-    transform_actions: &[TransformAction],
+    transform_candidates: &[Vec<TransformAction>],
     ranked_candidates: &[(ModelKind, f32)],
-) -> Option<ModelKind> {
-    let chain = TransformPolicy::new(transform_actions.to_vec()).to_transformations();
-    let transform_refs: Vec<&dyn Transformation> = chain.iter().map(|item| item.as_ref()).collect();
+) -> Option<(Vec<TransformAction>, ModelKind)> {
+    let transform_candidates = if transform_candidates.is_empty() {
+        vec![Vec::new()]
+    } else {
+        transform_candidates.to_vec()
+    };
+    let trials = transform_candidates
+        .iter()
+        .flat_map(|transform_actions| {
+            ranked_candidates
+                .iter()
+                .map(move |&(model_kind, predicted_cost)| {
+                    (transform_actions.clone(), model_kind, predicted_cost)
+                })
+        })
+        .enumerate()
+        .collect::<Vec<_>>();
 
-    ranked_candidates
+    trials
         .par_iter()
-        .filter_map(|&(model_kind, predicted_cost)| {
-            let compressed = compress_silent(sample, model_kind, &transform_refs).ok()?;
-            Some((model_kind, compressed.len(), predicted_cost))
-        })
+        .filter_map(
+            |(trial_index, (transform_actions, model_kind, predicted_cost))| {
+                let chain = TransformPolicy::new(transform_actions.clone()).to_transformations();
+                let transform_refs: Vec<&dyn Transformation> =
+                    chain.iter().map(|item| item.as_ref()).collect();
+                let compressed = compress_silent(sample, *model_kind, &transform_refs).ok()?;
+                Some((
+                    transform_actions.clone(),
+                    *model_kind,
+                    compressed.len(),
+                    *predicted_cost,
+                    *trial_index,
+                ))
+            },
+        )
         .min_by(|left, right| {
-            left.1
-                .cmp(&right.1)
-                .then_with(|| left.2.total_cmp(&right.2))
+            left.2
+                .cmp(&right.2)
+                .then_with(|| left.3.total_cmp(&right.3))
+                .then_with(|| left.4.cmp(&right.4))
         })
-        .map(|(model_kind, _, _)| model_kind)
+        .map(|(transform_actions, model_kind, _, _, _)| (transform_actions, model_kind))
 }

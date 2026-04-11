@@ -45,6 +45,7 @@ pub struct RankedModelCandidate {
 #[derive(Debug, Clone)]
 pub struct RuntimeModelRecommendation {
     pub transform_actions: Vec<TransformAction>,
+    pub transform_candidates: Vec<Vec<TransformAction>>,
     pub ranked_models: Vec<RankedModelCandidate>,
     pub top_k: usize,
     pub block_size: usize,

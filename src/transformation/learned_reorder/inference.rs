@@ -54,14 +54,16 @@ pub fn select_actions_from_mlp(
     features: &[f32; REORDER_INPUT_DIM],
     mlp: &ReorderMlpWeights,
     recipes: &'static [&'static [TransformAction]],
-) -> Vec<TransformAction> {
-    let best_index = mlp_predict(features, mlp)
+    num_top: Option<usize>,
+) -> Vec<Vec<TransformAction>> {
+    let top_indices = mlp_predict(features, mlp);
+    let mut top_indices = top_indices.iter().enumerate().collect::<Vec<_>>();
+    top_indices.sort_by(|(_, left), (_, right)| right.total_cmp(left));
+    top_indices.truncate(num_top.unwrap_or(1));
+    top_indices
         .iter()
-        .enumerate()
-        .max_by(|(_, left), (_, right)| left.total_cmp(right))
-        .map(|(index, _)| index)
-        .unwrap_or(0);
-    recipes[best_index].to_vec()
+        .map(|(index, _)| recipes[*index].to_vec())
+        .collect()
 }
 
 fn silu(x: f32) -> f32 {

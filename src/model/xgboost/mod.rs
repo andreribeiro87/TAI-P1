@@ -26,7 +26,7 @@ use crate::{
         Transformation, apply_forward_chain,
         learned_reorder::{
             REORDER_INPUT_DIM, TransformAction, TransformPolicy, extract_mlp_features,
-            select_transformations,
+            select_transform_candidates,
         },
     },
 };
@@ -178,10 +178,26 @@ impl EmpiricalXgbSelector {
     }
 
     pub fn recommend_for_data(&self, data: &[u8]) -> io::Result<RuntimeModelRecommendation> {
-        let transform_actions = match self.transform_mode {
-            SelectorTransformMode::Raw => Vec::new(),
-            SelectorTransformMode::LearnedReorder => select_transformations(data),
+        self.recommend_for_data_with_transform_limit(data, None)
+    }
+
+    pub fn recommend_for_data_with_transform_limit(
+        &self,
+        data: &[u8],
+        transform_limit: Option<usize>,
+    ) -> io::Result<RuntimeModelRecommendation> {
+        let transform_candidates = match self.transform_mode {
+            SelectorTransformMode::Raw => vec![Vec::new()],
+            SelectorTransformMode::LearnedReorder => {
+                select_transform_candidates(data, transform_limit)
+            }
         };
+        let transform_candidates = if transform_candidates.is_empty() {
+            vec![Vec::new()]
+        } else {
+            transform_candidates
+        };
+        let transform_actions = transform_candidates[0].clone();
         eprintln!(
             "[xgb] selected transform chain: {}",
             if transform_actions.is_empty() {
@@ -194,6 +210,23 @@ impl EmpiricalXgbSelector {
                     .join(" → ")
             }
         );
+        if transform_candidates.len() > 1 {
+            for (index, actions) in transform_candidates.iter().enumerate().skip(1) {
+                eprintln!(
+                    "[xgb] alternate transform chain #{}: {}",
+                    index + 1,
+                    if actions.is_empty() {
+                        "Identity".to_string()
+                    } else {
+                        actions
+                            .iter()
+                            .map(|action| format!("{action:?}"))
+                            .collect::<Vec<_>>()
+                            .join(" → ")
+                    }
+                );
+            }
+        }
 
         let transformed = transform_sample(data, &transform_actions);
         let raw_features = extract_mlp_features(transformed.as_ref());
@@ -240,6 +273,7 @@ impl EmpiricalXgbSelector {
 
         Ok(RuntimeModelRecommendation {
             transform_actions,
+            transform_candidates,
             ranked_models,
             top_k: self.top_k,
             block_size: self.block_size,
