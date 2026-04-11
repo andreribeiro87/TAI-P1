@@ -563,6 +563,35 @@ def _build_model_base_name(
     )
 
 
+def _compute_ndcg(
+    actual_costs: "NDArray[np.float32]",
+    predicted_costs: "NDArray[np.float32]",
+    k: int,
+) -> float:
+    n = actual_costs.shape[0]
+    if n == 0:
+        return 0.0
+
+    relevance = -actual_costs
+    relevance = relevance - relevance.min(axis=1, keepdims=True)
+    rel_max = relevance.max(axis=1, keepdims=True)
+    rel_max = np.where(rel_max < 1e-9, 1.0, rel_max)
+    relevance = relevance / rel_max
+
+    predicted_order = np.argsort(predicted_costs, axis=1)[:, :k]
+    ideal_order = np.argsort(-relevance, axis=1)[:, :k]
+
+    discounts = 1.0 / np.log2(np.arange(2, k + 2, dtype=np.float64))
+
+    dcg = 0.0
+    idcg = 0.0
+    for i in range(n):
+        dcg += float(np.sum(relevance[i, predicted_order[i]] * discounts[: len(predicted_order[i])]))
+        idcg += float(np.sum(relevance[i, ideal_order[i]] * discounts[: len(ideal_order[i])]))
+
+    return dcg / idcg if idcg > 0 else 0.0
+
+
 def train_empirical_xgboost_selector(
     corpus_dir: Path | None,
     output_dir: Path,
@@ -686,12 +715,20 @@ def train_empirical_xgboost_selector(
             max_depth=max_depth,
             learning_rate=learning_rate,
             objective="reg:squarederror",
+            reg_alpha=0.1,
+            reg_lambda=1.0,
+            subsample=0.8,
+            colsample_bytree=0.8,
             n_jobs=-1,
             random_state=42,
             verbosity=0,
             **xgb_backend,
         )
-        model.fit(x_train, y_train[:, index])
+        fit_kwargs: dict[str, object] = {}
+        if len(x_val) > 0:
+            fit_kwargs["eval_set"] = [(x_val, y_val[:, index])]
+            fit_kwargs["verbose"] = False
+        model.fit(x_train, y_train[:, index], **fit_kwargs)
 
         if len(x_val) > 0:
             predictions[:, index] = model.predict(x_val)
@@ -705,6 +742,42 @@ def train_empirical_xgboost_selector(
         actual_best = np.argmin(y_val, axis=1)
         predicted_best = np.argmin(predictions, axis=1)
         predicted_topk = np.argsort(predictions, axis=1)[:, :top_k]
+        oracle_costs = np.min(y_val, axis=1)
+
+        tolerant_top1_correct = 0
+        tolerant_topk_correct = 0
+        tolerance = 0.01
+        for i in range(len(y_val)):
+            pred_cost = y_val[i, predicted_best[i]]
+            oracle_cost = oracle_costs[i]
+            threshold = oracle_cost * (1.0 + tolerance) if oracle_cost > 0 else tolerance
+            if pred_cost <= threshold:
+                tolerant_top1_correct += 1
+            topk_costs = y_val[i, predicted_topk[i]]
+            if np.min(topk_costs) <= threshold:
+                tolerant_topk_correct += 1
+
+        n_val = len(y_val)
+        n_models = y_val.shape[1]
+
+        ndcg_at_3 = _compute_ndcg(y_val, predictions, k=3)
+        ndcg_at_5 = _compute_ndcg(y_val, predictions, k=min(5, n_models))
+
+        concordant = 0
+        discordant = 0
+        for i in range(n_val):
+            for a in range(n_models):
+                for b in range(a + 1, n_models):
+                    actual_diff = y_val[i, a] - y_val[i, b]
+                    pred_diff = predictions[i, a] - predictions[i, b]
+                    if actual_diff * pred_diff > 0:
+                        concordant += 1
+                    elif actual_diff * pred_diff < 0:
+                        discordant += 1
+        total_pairs = concordant + discordant
+        kendall_tau = (concordant - discordant) / total_pairs if total_pairs > 0 else 0.0
+
+        pairwise_correct = concordant / (concordant + discordant) if (concordant + discordant) > 0 else 0.0
 
         validation_metrics = {
             "val_mae": float(np.mean(np.abs(predictions - y_val))),
@@ -713,15 +786,54 @@ def train_empirical_xgboost_selector(
                 np.mean([actual_best[i] in predicted_topk[i] for i in range(len(actual_best))])
             ),
             "oracle_regret": float(
-                np.mean(y_val[np.arange(len(y_val)), predicted_best] - np.min(y_val, axis=1))
+                np.mean(y_val[np.arange(n_val), predicted_best] - oracle_costs)
             ),
+            "tolerant_top1": float(tolerant_top1_correct / n_val),
+            f"tolerant_top{top_k}": float(tolerant_topk_correct / n_val),
+            "ndcg_at_3": float(ndcg_at_3),
+            "ndcg_at_5": float(ndcg_at_5),
+            "pairwise_accuracy": float(pairwise_correct),
+            "kendall_tau": float(kendall_tau),
         }
         print(
             "Validation: "
             f"top1={validation_metrics['top1_accuracy']:.3f} "
             f"top{top_k}={validation_metrics[f'top{top_k}_hit_rate']:.3f} "
-            f"regret={validation_metrics['oracle_regret']:.4f}"
+            f"regret={validation_metrics['oracle_regret']:.4f} "
+            f"tolerant_top1={validation_metrics['tolerant_top1']:.3f} "
+            f"ndcg@3={ndcg_at_3:.3f} "
+            f"kendall_tau={kendall_tau:.3f}"
         )
+
+        per_model_regret: dict[str, float] = {}
+        per_model_selection_count: dict[str, int] = {}
+        confusion_pairs: dict[str, int] = {}
+        for i in range(n_val):
+            true_name = candidate_names[actual_best[i]]
+            pred_name = candidate_names[predicted_best[i]]
+            per_model_selection_count[pred_name] = per_model_selection_count.get(pred_name, 0) + 1
+            regret_i = y_val[i, predicted_best[i]] - oracle_costs[i]
+            if true_name != pred_name:
+                pair_key = f"{true_name}<-{pred_name}"
+                confusion_pairs[pair_key] = confusion_pairs.get(pair_key, 0) + 1
+            per_model_regret.setdefault(true_name, []).append(regret_i)  # type: ignore[arg-type]
+
+        per_model_mean_regret = {
+            name: float(np.mean(regrets)) for name, regrets in per_model_regret.items()
+        }
+        validation_metrics["per_model_regret"] = per_model_mean_regret  # type: ignore[assignment]
+
+        top_confusions = sorted(confusion_pairs.items(), key=lambda x: -x[1])[:10]
+        if top_confusions:
+            print("Top confusion pairs (true<-predicted):")
+            for pair, count in top_confusions:
+                print(f"  {pair}: {count} ({100*count/n_val:.1f}%)")
+
+        worst_regret = sorted(per_model_mean_regret.items(), key=lambda x: -x[1])[:5]
+        if worst_regret:
+            print("Highest per-model mean regret:")
+            for name, regret in worst_regret:
+                print(f"  {name}: {regret:.4f}")
 
     metadata = {
         "mode": "empirical-models",
@@ -731,6 +843,10 @@ def train_empirical_xgboost_selector(
         "n_estimators": n_estimators,
         "max_depth": max_depth,
         "learning_rate": learning_rate,
+        "reg_alpha": 0.1,
+        "reg_lambda": 1.0,
+        "subsample": 0.8,
+        "colsample_bytree": 0.8,
         "max_files": max_files,
         "block_size": block_size,
         "max_docs": max_docs,

@@ -37,6 +37,7 @@ class LearnedReorderMLP(nn.Module):
         hidden_dim: int = 128,
         num_classes: int | None = None,
         num_actions: int | None = None,
+        dropout: float = 0.1,
     ) -> None:
         super().__init__()
 
@@ -49,6 +50,8 @@ class LearnedReorderMLP(nn.Module):
         self.layer1 = nn.Linear(input_dim, hidden_dim)
         self.gate = nn.Linear(input_dim, hidden_dim)
         self.hidden = nn.Linear(hidden_dim, hidden_dim)
+        self.dropout = nn.Dropout(dropout)
+        self.layer_norm = nn.LayerNorm(hidden_dim)
         self.output = nn.Linear(hidden_dim, num_classes)
         self.silu = nn.SiLU()
         self.sigmoid = nn.Sigmoid()
@@ -56,7 +59,9 @@ class LearnedReorderMLP(nn.Module):
     def forward(self, x: Tensor) -> Tensor:
         hidden = self.silu(self.layer1(x))
         gated = hidden * self.sigmoid(self.gate(x))
+        gated = self.dropout(gated)
         gated = gated + self.silu(self.hidden(gated))
+        gated = self.layer_norm(gated)
         return self.output(gated)
 
 
