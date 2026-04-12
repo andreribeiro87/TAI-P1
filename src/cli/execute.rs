@@ -1,5 +1,6 @@
 use std::{collections::HashSet, fs, path::PathBuf, time::Instant};
 
+use file_type::FileType;
 use tai_p1::{
     compress::compress,
     decompress::decompress,
@@ -27,12 +28,15 @@ pub fn execute_compress(
         eprintln!("error: cannot read {}: {e}", input.display());
         std::process::exit(1);
     });
+    let inferred_image_type = infer_image_native_file_type(&data);
     let manual_transforms: Vec<CliTransform> = transforms
         .iter()
         .copied()
         .filter(|t| !matches!(t, CliTransform::ImageNativeStill))
         .collect();
     let explicit_image_native = contains_image_native_transform(&transforms);
+    let auto_image_native =
+        inferred_image_type.is_some() && !image_native && !explicit_image_native;
 
     if block_size.is_some() && (image_native || explicit_image_native) {
         eprintln!(
@@ -41,28 +45,65 @@ pub fn execute_compress(
         std::process::exit(1);
     }
 
+    if block_size.is_some() && auto_image_native {
+        let detected =
+            inferred_image_type.expect("auto image-native detection should carry a type");
+        eprintln!(
+            "warning: detected {} from magic bytes, but image-native front end requires whole-file compression; continuing with byte-exact compression because --block-size was provided",
+            format_detected_file_type(detected)
+        );
+    }
+
     let auto_transforms =
         transforms.is_empty() || transforms.iter().any(|t| matches!(t, CliTransform::Auto));
+    let use_image_native_auto_mode = image_native || (auto_image_native && block_size.is_none());
 
-    let selected_plan = if image_native {
-        let img_plan = build_image_native_cli_plan(
+    let selected_plan = if use_image_native_auto_mode {
+        if auto_image_native {
+            let detected =
+                inferred_image_type.expect("auto image-native detection should carry a type");
+            println!(
+                "detected {} from magic bytes; evaluating image-native front end",
+                format_detected_file_type(detected)
+            );
+        }
+
+        match build_image_native_cli_plan(
             model.map(|a| a.into()),
             &data,
             &manual_transforms,
             auto_transforms,
-        )
-        .unwrap_or_else(|err| {
-            eprintln!("error: {err}");
-            std::process::exit(1);
-        });
-        let byte_plan = build_byte_exact_cli_plan(
-            model.map(|a| a.into()),
-            &input,
-            &data,
-            &manual_transforms,
-            auto_transforms,
-        );
-        apply_image_native_guard(image_native_guard, &data, img_plan, byte_plan)
+        ) {
+            Ok(img_plan) => {
+                let byte_plan = build_byte_exact_cli_plan(
+                    model.map(|a| a.into()),
+                    &input,
+                    &data,
+                    &manual_transforms,
+                    auto_transforms,
+                );
+                apply_image_native_guard(image_native_guard, &data, img_plan, byte_plan)
+            }
+            Err(err) if auto_image_native => {
+                let detected =
+                    inferred_image_type.expect("auto image-native detection should carry a type");
+                eprintln!(
+                    "warning: detected {} from magic bytes, but {err}; falling back to byte-exact compression",
+                    format_detected_file_type(detected)
+                );
+                build_byte_exact_cli_plan(
+                    model.map(|a| a.into()),
+                    &input,
+                    &data,
+                    &transforms,
+                    auto_transforms,
+                )
+            }
+            Err(err) => {
+                eprintln!("error: {err}");
+                std::process::exit(1);
+            }
+        }
     } else {
         build_byte_exact_cli_plan(
             model.map(|a| a.into()),
@@ -247,6 +288,48 @@ pub fn execute_lcg(lcg_sub: LcgCommand) {
                 println!("recommended model: {}", ModelKind::GlibcRandByte.label());
             }
         }
+    }
+}
+
+fn infer_image_native_file_type(data: &[u8]) -> Option<&'static FileType> {
+    let file_type = FileType::from_bytes(data);
+    file_type
+        .media_types()
+        .iter()
+        .any(|media_type| media_type.starts_with("image/"))
+        .then_some(file_type)
+}
+
+fn format_detected_file_type(file_type: &FileType) -> String {
+    match file_type.media_types().first().copied() {
+        Some(media_type) => format!("{} ({media_type})", file_type.name()),
+        None => file_type.name().to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::infer_image_native_file_type;
+    use image::{DynamicImage, ImageBuffer, ImageFormat, Rgb};
+    use std::io::Cursor;
+
+    fn png_fixture() -> Vec<u8> {
+        let buffer = ImageBuffer::from_fn(1, 1, |_, _| Rgb([17, 33, 99]));
+        let image = DynamicImage::ImageRgb8(buffer);
+        let mut cursor = Cursor::new(Vec::new());
+        image.write_to(&mut cursor, ImageFormat::Png).unwrap();
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn infer_image_native_file_type_detects_png_bytes() {
+        let file_type = infer_image_native_file_type(&png_fixture()).expect("png should detect");
+        assert!(file_type.media_types().contains(&"image/png"));
+    }
+
+    #[test]
+    fn infer_image_native_file_type_ignores_text_bytes() {
+        assert!(infer_image_native_file_type(b"plain text\n").is_none());
     }
 }
 

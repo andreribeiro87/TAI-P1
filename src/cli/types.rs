@@ -136,12 +136,14 @@ pub enum Command {
         /// When omitted, defaults to a single `bwt-m03` step.
         #[arg(long = "transform", value_enum, action = clap::ArgAction::Append)]
         transforms: Vec<CliTransform>,
-        /// Decode supported still-image files to raw pixels before transform selection.
+        /// Force the image-native front end even if magic-byte detection does not
+        /// classify the input as a supported still-image container.
         /// The archive decompresses to a canonical PNG with the same decoded pixels,
         /// not necessarily the original container bytes.
         #[arg(long, default_value_t = false)]
         image_native: bool,
-        /// What to do if the best image-native candidate is still worse than byte-exact compression.
+        /// What to do if the best auto-detected or forced image-native candidate is
+        /// still worse than byte-exact compression.
         /// `warn` falls back to normal byte-exact compression, while `refuse` exits with an error.
         #[arg(long, value_enum, default_value_t = ImageNativeGuard::Warn)]
         image_native_guard: ImageNativeGuard,

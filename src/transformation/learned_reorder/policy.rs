@@ -1,5 +1,7 @@
 //! Transform selection policy combining MLP inference and heuristics.
 
+use std::collections::HashSet;
+
 use crate::transformation::{
     Transformation, apply_forward_chain, bcj::BcjX86Transformation, bwt::BwtM03Transformation,
     byte_plane::BytePlaneTransform, color::ColorTransform, delta::DeltaTransformation,
@@ -18,7 +20,9 @@ use super::detectors::{
 };
 use super::features::{BlockFeatures, BlockType};
 use super::inference::{select_actions_from_mlp, select_actions_from_xgb};
-use super::weights::{ReorderDomain, get_media_mlp, get_reorder_mlp, get_text_bin_mlp, get_text_xgb_reorder};
+use super::weights::{
+    ReorderDomain, get_media_mlp, get_reorder_mlp, get_text_bin_mlp, get_text_xgb_reorder,
+};
 
 const TRANSFORM_REFINE_SAMPLE_BYTES: usize = 65_536;
 const TRANSFORM_REFINE_MARGIN: f64 = 0.995;
@@ -83,12 +87,8 @@ impl TransformPolicy {
             ReorderDomain::TextBinary => {
                 if let Some(xgb) = get_text_xgb_reorder() {
                     let xgb_feats = compute_xgb_reorder_features(data);
-                    let actions = select_actions_from_xgb(
-                        &xgb_feats,
-                        xgb,
-                        text_chain_recipes(),
-                        num_top,
-                    );
+                    let actions =
+                        select_actions_from_xgb(&xgb_feats, xgb, text_chain_recipes(), num_top);
                     eprintln!("[reorder] text/bin XGBoost selected: {:?}", actions);
                     Some(actions)
                 } else if let Some(mlp) = get_text_bin_mlp() {
@@ -123,6 +123,7 @@ impl TransformPolicy {
                     Self::prefer_better_scored_chain(data, actions, heuristic_actions.clone())
                 })
                 .map(|actions| Self::refine_selected_actions(data, actions))
+                .flatten()
                 .collect(),
         )
         .into_iter()
@@ -242,10 +243,20 @@ impl TransformPolicy {
         Self { actions }
     }
 
-    fn refine_selected_actions(data: &[u8], actions: Vec<TransformAction>) -> Vec<TransformAction> {
-        let actions = Self::prepend_bcj_if_beneficial(data, actions);
-        let actions = Self::insert_mtf_after_bwt_if_beneficial(data, actions);
-        Self::swap_mtf_for_wfc_if_beneficial(data, actions)
+    fn refine_selected_actions(
+        data: &[u8],
+        actions: Vec<TransformAction>,
+    ) -> Vec<Vec<TransformAction>> {
+        let actions1 = Self::prepend_bcj_if_beneficial(data, actions.clone());
+        let actions2 = Self::insert_mtf_after_bwt_if_beneficial(data, actions.clone());
+        let actions3 = Self::swap_mtf_for_wfc_if_beneficial(data, actions);
+
+        vec![actions1, actions2, actions3]
+            .into_iter()
+            .flatten()
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect()
     }
 
     fn prefer_better_scored_chain(
@@ -273,9 +284,9 @@ impl TransformPolicy {
     fn prepend_bcj_if_beneficial(
         data: &[u8],
         actions: Vec<TransformAction>,
-    ) -> Vec<TransformAction> {
+    ) -> Vec<Vec<TransformAction>> {
         if actions.contains(&TransformAction::BcjX86) || !BcjX86Transformation::should_apply(data) {
-            return actions;
+            return vec![actions];
         }
 
         let mut candidate = Vec::with_capacity(actions.len() + 1);
@@ -289,25 +300,25 @@ impl TransformPolicy {
                 "[reorder] prepending BcjX86 after sample estimate improved from {:.1} to {:.1} bits",
                 base_score, candidate_score
             );
-            candidate
+            vec![actions, candidate]
         } else {
-            actions
+            vec![actions]
         }
     }
 
     fn swap_mtf_for_wfc_if_beneficial(
         data: &[u8],
         actions: Vec<TransformAction>,
-    ) -> Vec<TransformAction> {
+    ) -> Vec<Vec<TransformAction>> {
         let Some(mtf_index) = actions
             .iter()
             .position(|action| *action == TransformAction::Mtf)
         else {
-            return actions;
+            return vec![actions];
         };
 
         if !actions[..mtf_index].contains(&TransformAction::Bwt) {
-            return actions;
+            return vec![actions];
         }
 
         let mut candidate = actions.clone();
@@ -320,25 +331,25 @@ impl TransformPolicy {
                 "[reorder] swapping Mtf→Wfc after sample estimate improved from {:.1} to {:.1} bits",
                 base_score, candidate_score
             );
-            candidate
+            vec![actions, candidate]
         } else {
-            actions
+            vec![actions]
         }
     }
 
     fn insert_mtf_after_bwt_if_beneficial(
         data: &[u8],
         actions: Vec<TransformAction>,
-    ) -> Vec<TransformAction> {
+    ) -> Vec<Vec<TransformAction>> {
         if actions.contains(&TransformAction::Mtf) || actions.contains(&TransformAction::Wfc) {
-            return actions;
+            return vec![actions];
         }
 
         let Some(bwt_index) = actions
             .iter()
             .rposition(|action| *action == TransformAction::Bwt)
         else {
-            return actions;
+            return vec![actions];
         };
 
         let mut candidate = actions.clone();
@@ -351,9 +362,9 @@ impl TransformPolicy {
                 "[reorder] inserting Mtf after Bwt after sample estimate improved from {:.1} to {:.1} bits",
                 base_score, candidate_score
             );
-            candidate
+            vec![actions, candidate]
         } else {
-            actions
+            vec![actions]
         }
     }
 
