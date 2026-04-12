@@ -3,7 +3,7 @@ use std::{fs, path::{Path, PathBuf}, time::Instant};
 use rayon::prelude::*;
 
 use crate::{
-    compress::compress,
+    compress::{compress, compress_parallel},
     decompress::decompress,
     heuristic::{HeuristicMode, InferredCompressionPlan, infer_compression_plan},
     mmap::mmap_read,
@@ -106,7 +106,11 @@ fn benchmark_one(
     let transform_refs: Vec<&dyn crate::transformation::Transformation> =
         chain.iter().map(|b| b.as_ref()).collect();
 
-    let compressed = match compress(&data, kind2, &transform_refs) {
+    let compression_result = match plan.parallel_block_size {
+        Some(block_size) => compress_parallel(&data, kind2, block_size, &transform_refs),
+        None => compress(&data, kind2, &transform_refs),
+    };
+    let compressed = match compression_result {
         Ok(c) => c,
         Err(e) => { eprintln!("compression error: {e}"); return None; }
     };
@@ -161,6 +165,7 @@ fn make_plan(kind: ModelKind, model_name: &str, path: &Path) -> InferredCompress
             transform_actions: None,
             shortlist: vec![kind],
             used_empirical_selector: false,
+            parallel_block_size: None,
         },
     }
 }

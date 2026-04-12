@@ -104,6 +104,7 @@ pub struct PlannedCompression {
     pub chain: Vec<Box<dyn tai_p1::transformation::Transformation>>,
     pub transform_names: Vec<String>,
     pub estimated_archive_len: Option<usize>,
+    pub parallel_block_size: Option<usize>,
 }
 
 // Os comentarios fazem a CLI por isso nao remover

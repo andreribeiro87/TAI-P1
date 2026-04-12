@@ -10,6 +10,8 @@ use rayon::prelude::*;
 use std::fs::File;
 use std::io::Read;
 
+const FAST_PARALLEL_BLOCK_SIZE: usize = 40_960;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeuristicMode {
     Fast,
@@ -28,6 +30,15 @@ impl HeuristicMode {
             _ => HeuristicMode::NormalFast,
         }
     }
+
+    pub fn parallel_block_size(self) -> Option<usize> {
+        match self {
+            HeuristicMode::Fast => Some(FAST_PARALLEL_BLOCK_SIZE),
+            HeuristicMode::NormalFast | HeuristicMode::NormalAccurate | HeuristicMode::Accurate => {
+                None
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -36,6 +47,7 @@ pub struct InferredCompressionPlan {
     pub transform_actions: Option<Vec<TransformAction>>,
     pub shortlist: Vec<ModelKind>,
     pub used_empirical_selector: bool,
+    pub parallel_block_size: Option<usize>,
 }
 
 pub fn infer_compression_plan(path: &str, mode: HeuristicMode) -> InferredCompressionPlan {
@@ -126,6 +138,7 @@ fn infer_with_empirical_selector(
         transform_actions: Some(transform_actions),
         shortlist,
         used_empirical_selector: true,
+        parallel_block_size: mode.parallel_block_size(),
     })
 }
 
@@ -137,21 +150,26 @@ fn transform_candidate_limit_for_mode(mode: HeuristicMode) -> Option<usize> {
 }
 
 fn sample_budget_for_mode(selector: &EmpiricalXgbSelector, mode: HeuristicMode) -> usize {
-    let base = selector.block_size().max(4096);
+    sample_budget_from_base(selector.block_size().max(4096), mode)
+}
+
+fn sample_budget_from_base(base: usize, mode: HeuristicMode) -> usize {
     match mode {
-        HeuristicMode::Fast => (base / 4).clamp(4096, 16 * 1024),
-        HeuristicMode::NormalFast => base,
+        HeuristicMode::Fast | HeuristicMode::NormalFast => (base / 4).clamp(4096, 16 * 1024),
         HeuristicMode::NormalAccurate => base.saturating_mul(2).max(64 * 1024),
         HeuristicMode::Accurate => base.saturating_mul(4).max(128 * 1024),
     }
 }
 
 fn shortlist_len_for_mode(selector: &EmpiricalXgbSelector, mode: HeuristicMode) -> usize {
+    shortlist_len_from_counts(selector.top_k(), selector.candidate_count(), mode)
+}
+
+fn shortlist_len_from_counts(top_k: usize, candidate_count: usize, mode: HeuristicMode) -> usize {
     match mode {
-        HeuristicMode::Fast => 1,
-        HeuristicMode::NormalFast => selector.top_k().max(2).min(selector.candidate_count()),
-        HeuristicMode::NormalAccurate => selector.top_k().max(3).min(selector.candidate_count()),
-        HeuristicMode::Accurate => selector.top_k().max(5).min(selector.candidate_count()),
+        HeuristicMode::Fast | HeuristicMode::NormalFast => 1,
+        HeuristicMode::NormalAccurate => top_k.max(3).min(candidate_count),
+        HeuristicMode::Accurate => top_k.max(5).min(candidate_count),
     }
 }
 
@@ -162,13 +180,13 @@ fn fallback_plan_for_mode(mode: HeuristicMode) -> InferredCompressionPlan {
         transform_actions: None,
         shortlist,
         used_empirical_selector: false,
+        parallel_block_size: mode.parallel_block_size(),
     }
 }
 
 fn fallback_shortlist_for_mode(mode: HeuristicMode) -> Vec<ModelKind> {
     match mode {
-        HeuristicMode::Fast => vec![ModelKind::FenwickOrder1],
-        HeuristicMode::NormalFast => vec![ModelKind::FxCmix, ModelKind::FenwickOrder2],
+        HeuristicMode::Fast | HeuristicMode::NormalFast => vec![ModelKind::FenwickOrder1],
         HeuristicMode::NormalAccurate => vec![
             ModelKind::FxCmix,
             ModelKind::PpmZ,
@@ -261,4 +279,48 @@ fn evaluate_shortlist(
                 .then_with(|| left.4.cmp(&right.4))
         })
         .map(|(transform_actions, model_kind, _, _, _)| (transform_actions, model_kind))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        FAST_PARALLEL_BLOCK_SIZE, HeuristicMode, fallback_shortlist_for_mode,
+        sample_budget_from_base, shortlist_len_from_counts,
+    };
+    use crate::model::ModelKind;
+
+    #[test]
+    fn normal_fast_matches_fast_fallbacks() {
+        assert_eq!(
+            fallback_shortlist_for_mode(HeuristicMode::Fast),
+            vec![ModelKind::FenwickOrder1]
+        );
+        assert_eq!(
+            fallback_shortlist_for_mode(HeuristicMode::NormalFast),
+            fallback_shortlist_for_mode(HeuristicMode::Fast)
+        );
+    }
+
+    #[test]
+    fn normal_fast_matches_fast_selector_budgets() {
+        assert_eq!(
+            sample_budget_from_base(65_536, HeuristicMode::NormalFast),
+            sample_budget_from_base(65_536, HeuristicMode::Fast)
+        );
+        assert_eq!(
+            shortlist_len_from_counts(4, 8, HeuristicMode::NormalFast),
+            shortlist_len_from_counts(4, 8, HeuristicMode::Fast)
+        );
+    }
+
+    #[test]
+    fn only_fast_enables_parallel_blocks() {
+        assert_eq!(
+            HeuristicMode::Fast.parallel_block_size(),
+            Some(FAST_PARALLEL_BLOCK_SIZE)
+        );
+        assert_eq!(HeuristicMode::NormalFast.parallel_block_size(), None);
+        assert_eq!(HeuristicMode::NormalAccurate.parallel_block_size(), None);
+        assert_eq!(HeuristicMode::Accurate.parallel_block_size(), None);
+    }
 }

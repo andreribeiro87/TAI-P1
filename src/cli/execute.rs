@@ -116,6 +116,7 @@ pub fn execute_compress(
 
     let transform_refs: Vec<&dyn Transformation> =
         selected_plan.chain.iter().map(|b| b.as_ref()).collect();
+    let effective_block_size = block_size.or(selected_plan.parallel_block_size);
     println!("model: {}", selected_plan.model.label());
     if let Some((label, shortlist)) = &selected_plan.shortlist_label {
         println!("{label}: {}", shortlist_text(shortlist));
@@ -124,9 +125,12 @@ pub fn execute_compress(
         "transform pipeline: {}",
         selected_plan.transform_names.join(" → ")
     );
+    if let Some(size) = effective_block_size {
+        println!("parallel block size: {size}");
+    }
 
     let t0 = Instant::now();
-    let compressed = match block_size {
+    let compressed = match effective_block_size {
         Some(size) => compress_parallel(&data, selected_plan.model, size, &transform_refs)
             .unwrap_or_else(|e| {
                 eprintln!("error: compression failed: {e}");
@@ -347,13 +351,24 @@ fn apply_image_native_guard(
     byte_plan: PlannedCompression,
 ) -> PlannedCompression {
     let img_len = img_plan.estimated_archive_len.unwrap_or_else(|| {
-        measure_archive_len(data, img_plan.model, &img_plan.chain).unwrap_or_else(|err| {
+        measure_archive_len(
+            data,
+            img_plan.model,
+            &img_plan.chain,
+            img_plan.parallel_block_size,
+        )
+        .unwrap_or_else(|err| {
             eprintln!("error: {err}");
             std::process::exit(1);
         })
     });
-    let byte_len =
-        measure_archive_len(data, byte_plan.model, &byte_plan.chain).unwrap_or_else(|err| {
+    let byte_len = measure_archive_len(
+        data,
+        byte_plan.model,
+        &byte_plan.chain,
+        byte_plan.parallel_block_size,
+    )
+    .unwrap_or_else(|err| {
             eprintln!("error: {err}");
             std::process::exit(1);
         });

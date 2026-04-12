@@ -1,6 +1,6 @@
 use std::{
     env, fs, io,
-    io::Cursor,
+    io::{Cursor, Read},
     path::{Path, PathBuf},
     process,
 };
@@ -9,8 +9,10 @@ use arithmetic_coding::{Decoder, Encoder};
 use bitstream_io::{BigEndian, BitReader, BitWrite, BitWriter};
 
 use crate::{
+    compress::compress_parallel,
+    decompress::decompress_silent,
     header::{Header, MAGIC_PARALLEL},
-    heuristic::{HeuristicMode, infer_model_by_file},
+    heuristic::{HeuristicMode, infer_compression_plan},
     mmap::mmap_read,
     model::{CompressModel, ModelKind, alphabet_from_data},
     transformation::{Transformation, apply_forward_chain, inverse_by_kind},
@@ -130,6 +132,92 @@ fn read_header(data: &[u8]) -> io::Result<(Header, Cursor<&[u8]>)> {
     Ok((header, cursor))
 }
 
+fn default_transformations_for_kind(model_kind: ModelKind) -> Vec<Box<dyn Transformation>> {
+    if model_kind.prefers_identity_transform() {
+        Vec::new()
+    } else {
+        vec![Box::new(BwtM03Transformation {})]
+    }
+}
+
+fn heuristic_mode_supports_model(mode: HeuristicMode, model_kind: ModelKind) -> bool {
+    matches!(
+        (mode, model_kind),
+        (HeuristicMode::Fast, ModelKind::GlibcRandByte)
+            | (HeuristicMode::NormalFast, ModelKind::GlibcRandByte)
+            | (HeuristicMode::NormalAccurate, ModelKind::GlibcRandByte)
+            | (HeuristicMode::Accurate, ModelKind::GlibcRandByte)
+            | (HeuristicMode::Fast, ModelKind::Order0)
+            | (HeuristicMode::NormalFast, ModelKind::FenwickOrder0)
+            | (HeuristicMode::Fast, ModelKind::FenwickOrder1)
+            | (HeuristicMode::NormalFast, ModelKind::FenwickOrder1)
+            | (HeuristicMode::NormalAccurate, ModelKind::FenwickOrder1)
+            | (HeuristicMode::Accurate, ModelKind::FenwickOrder1)
+            | (HeuristicMode::NormalFast, ModelKind::FenwickOrder2)
+            | (HeuristicMode::NormalAccurate, ModelKind::FenwickOrder2)
+            | (HeuristicMode::Accurate, ModelKind::FenwickOrder2)
+            | (HeuristicMode::NormalAccurate, ModelKind::PpmLite)
+            | (HeuristicMode::Accurate, ModelKind::PpmLite)
+            | (HeuristicMode::NormalAccurate, ModelKind::PpmZ)
+            | (HeuristicMode::Accurate, ModelKind::PpmZ)
+            | (HeuristicMode::Accurate, ModelKind::PpmD)
+    )
+}
+
+fn validate_parallel_heuristic_archive(mode: HeuristicMode, data: &[u8]) -> io::Result<()> {
+    let mut cursor = Cursor::new(data);
+
+    let mut magic = [0u8; 4];
+    cursor.read_exact(&mut magic)?;
+    if &magic != MAGIC_PARALLEL {
+        return Err(invalid_data("not a TAI2 parallel file"));
+    }
+
+    let mut num_blocks_buf = [0u8; 4];
+    cursor.read_exact(&mut num_blocks_buf)?;
+    let num_blocks = u32::from_le_bytes(num_blocks_buf) as usize;
+
+    let pos = cursor.position() as usize;
+    let remaining = &data[pos..];
+    let mut offset = 0usize;
+
+    for block_index in 0..num_blocks {
+        if offset + 4 > remaining.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated parallel block table",
+            ));
+        }
+        let len = u32::from_le_bytes([
+            remaining[offset],
+            remaining[offset + 1],
+            remaining[offset + 2],
+            remaining[offset + 3],
+        ]) as usize;
+        offset += 4;
+        if offset + len > remaining.len() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated parallel block data",
+            ));
+        }
+
+        let block = &remaining[offset..offset + len];
+        let (header, _) = read_header(block)?;
+        if !heuristic_mode_supports_model(mode, header.model_kind) {
+            return Err(invalid_data(format!(
+                "parallel block {} uses unsupported model {} for this generated heuristic decompressor",
+                block_index,
+                header.model_kind.label()
+            )));
+        }
+
+        offset += len;
+    }
+
+    Ok(())
+}
+
 fn decompress_from_header<M: CompressModel>(
     header: Header,
     cursor: Cursor<&[u8]>,
@@ -218,7 +306,34 @@ fn run_model_decompress<M: CompressModel>(
 
 fn run_heuristic_compress(mode: HeuristicMode, input: &Path, output: &Path) -> io::Result<()> {
     let input_string = input.to_string_lossy();
-    let resolved = infer_model_by_file(&input_string, mode);
+    let plan = infer_compression_plan(&input_string, mode);
+    let resolved = plan.model;
+
+    if let Some(block_size) = plan.parallel_block_size {
+        let data = read_input(input)?;
+        let transforms = default_transformations_for_kind(resolved);
+        let transform_refs: Vec<&dyn Transformation> =
+            transforms.iter().map(|item| item.as_ref()).collect();
+        let compressed = compress_parallel(&data, resolved, block_size, &transform_refs)?;
+        write_output(output, &compressed)?;
+
+        let ratio = if compressed.is_empty() {
+            0.0
+        } else {
+            data.len() as f64 / compressed.len() as f64
+        };
+
+        println!("model: {}", resolved.label());
+        println!("parallel block size: {block_size}");
+        println!(
+            "compressed {} -> {} ({:.3} MB -> {:.3} MB, ratio {ratio:.3})",
+            input.display(),
+            output.display(),
+            data.len() as f64 / 1_048_576.0,
+            compressed.len() as f64 / 1_048_576.0,
+        );
+        return Ok(());
+    }
 
     match resolved {
         ModelKind::GlibcRandByte => {
@@ -246,44 +361,48 @@ fn run_heuristic_compress(mode: HeuristicMode, input: &Path, output: &Path) -> i
 
 fn run_heuristic_decompress(mode: HeuristicMode, input: &Path, output: &Path) -> io::Result<()> {
     let data = read_input(input)?;
+
+    if data.starts_with(MAGIC_PARALLEL) {
+        validate_parallel_heuristic_archive(mode, &data)?;
+        let decompressed = decompress_silent(&data)?;
+        write_output(output, &decompressed)?;
+        println!(
+            "decompressed {} -> {} ({:.3} MB)",
+            input.display(),
+            output.display(),
+            decompressed.len() as f64 / 1_048_576.0,
+        );
+        return Ok(());
+    }
+
     let (header, cursor) = read_header(&data)?;
 
-    let decompressed = match (mode, header.model_kind) {
-        (HeuristicMode::Fast, ModelKind::GlibcRandByte)
-        | (HeuristicMode::NormalFast, ModelKind::GlibcRandByte)
-        | (HeuristicMode::NormalAccurate, ModelKind::GlibcRandByte)
-        | (HeuristicMode::Accurate, ModelKind::GlibcRandByte) => {
+    let decompressed = match header.model_kind {
+        ModelKind::GlibcRandByte if heuristic_mode_supports_model(mode, header.model_kind) => {
             decompress_from_header::<GlibcRandByteModel>(header, cursor)?
         }
-        (HeuristicMode::Fast, ModelKind::Order0) => {
+        ModelKind::Order0 if heuristic_mode_supports_model(mode, header.model_kind) => {
             decompress_from_header::<Order0Model>(header, cursor)?
         }
-        (HeuristicMode::NormalFast, ModelKind::FenwickOrder0) => {
+        ModelKind::FenwickOrder0 if heuristic_mode_supports_model(mode, header.model_kind) => {
             decompress_from_header::<FenwickOrder0Model>(header, cursor)?
         }
-        (HeuristicMode::Fast, ModelKind::FenwickOrder1)
-        | (HeuristicMode::NormalFast, ModelKind::FenwickOrder1)
-        | (HeuristicMode::NormalAccurate, ModelKind::FenwickOrder1)
-        | (HeuristicMode::Accurate, ModelKind::FenwickOrder1) => {
+        ModelKind::FenwickOrder1 if heuristic_mode_supports_model(mode, header.model_kind) => {
             decompress_from_header::<FenwickOrder1Model>(header, cursor)?
         }
-        (HeuristicMode::NormalFast, ModelKind::FenwickOrder2)
-        | (HeuristicMode::NormalAccurate, ModelKind::FenwickOrder2)
-        | (HeuristicMode::Accurate, ModelKind::FenwickOrder2) => {
+        ModelKind::FenwickOrder2 if heuristic_mode_supports_model(mode, header.model_kind) => {
             decompress_from_header::<FenwickOrder2Model>(header, cursor)?
         }
-        (HeuristicMode::NormalAccurate, ModelKind::PpmLite)
-        | (HeuristicMode::Accurate, ModelKind::PpmLite) => {
+        ModelKind::PpmLite if heuristic_mode_supports_model(mode, header.model_kind) => {
             decompress_from_header::<PpmModel>(header, cursor)?
         }
-        (HeuristicMode::NormalAccurate, ModelKind::PpmZ)
-        | (HeuristicMode::Accurate, ModelKind::PpmZ) => {
+        ModelKind::PpmZ if heuristic_mode_supports_model(mode, header.model_kind) => {
             decompress_from_header::<PpmzModel>(header, cursor)?
         }
-        (HeuristicMode::Accurate, ModelKind::PpmD) => {
+        ModelKind::PpmD if heuristic_mode_supports_model(mode, header.model_kind) => {
             decompress_from_header::<PpmdModel>(header, cursor)?
         }
-        (_, unsupported) => {
+        unsupported => {
             return Err(invalid_data(format!(
                 "archive model {} is not supported by this generated heuristic decompressor",
                 unsupported.label()

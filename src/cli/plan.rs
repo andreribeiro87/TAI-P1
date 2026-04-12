@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use tai_p1::{
-    compress::compress_silent,
+    compress::{compress_parallel, compress_silent},
     heuristic::{HeuristicMode, InferredCompressionPlan, infer_compression_plan},
     image_frontend::decode_still_image_bytes,
     model::ModelKind,
@@ -82,6 +82,7 @@ pub fn build_image_native_cli_plan(
         transform_names: names,
         estimated_archive_len: best
             .compressed_len_with_extra_metadata(IMAGE_NATIVE_TRANSFORM_METADATA_SIZE),
+        parallel_block_size: None,
     })
 }
 
@@ -118,6 +119,7 @@ pub fn build_byte_exact_cli_plan(
         chain,
         transform_names,
         estimated_archive_len: None,
+        parallel_block_size: plan.parallel_block_size,
     }
 }
 
@@ -125,9 +127,13 @@ pub fn measure_archive_len(
     data: &[u8],
     model: ModelKind,
     chain: &[Box<dyn Transformation>],
+    parallel_block_size: Option<usize>,
 ) -> Result<usize, String> {
     let refs: Vec<&dyn Transformation> = chain.iter().map(|item| item.as_ref()).collect();
-    compress_silent(data, model, &refs)
+    match parallel_block_size {
+        Some(block_size) => compress_parallel(data, model, block_size, &refs),
+        None => compress_silent(data, model, &refs),
+    }
         .map(|compressed| compressed.len())
         .map_err(|err| format!("compression planning failed: {err}"))
 }
@@ -156,6 +162,7 @@ pub fn resolve_requested_plan(
             transform_actions: None,
             shortlist: vec![selected],
             used_empirical_selector: false,
+            parallel_block_size: None,
         },
     }
 }
