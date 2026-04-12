@@ -6,6 +6,7 @@ use crate::{
         learned_reorder::{TransformAction, TransformPolicy},
     },
 };
+use log::debug;
 use rayon::prelude::*;
 use std::fs::File;
 use std::io::Read;
@@ -51,12 +52,12 @@ pub struct InferredCompressionPlan {
 }
 
 pub fn infer_compression_plan(path: &str, mode: HeuristicMode) -> InferredCompressionPlan {
-    eprintln!(
+    debug!(
         "[heuristic] planning compression for '{}' (mode={:?})",
         path, mode
     );
     if let Some(plan) = infer_with_empirical_selector(path, mode) {
-        eprintln!(
+        debug!(
             "[heuristic] empirical XGBoost selected model='{}', transform_actions={:?}",
             plan.model.label(),
             plan.transform_actions.as_deref().unwrap_or(&[])
@@ -64,7 +65,7 @@ pub fn infer_compression_plan(path: &str, mode: HeuristicMode) -> InferredCompre
         return plan;
     }
 
-    eprintln!("[heuristic] XGBoost selector unavailable — using default model");
+    debug!("[heuristic] XGBoost selector unavailable — using default model");
     fallback_plan_for_mode(mode)
 }
 
@@ -78,13 +79,13 @@ fn infer_with_empirical_selector(
 ) -> Option<InferredCompressionPlan> {
     let selector = EmpiricalXgbSelector::maybe_load()?;
     let sample_budget = sample_budget_for_mode(&selector, mode);
-    eprintln!("[xgb] sampling {} bytes from '{}'", sample_budget, path);
+    debug!("[xgb] sampling {} bytes from '{}'", sample_budget, path);
     let sample = read_file_prefix(path, sample_budget).ok()?;
     if sample.is_empty() {
-        eprintln!("[xgb] sample is empty — skipping empirical selector");
+        debug!("[xgb] sample is empty — skipping empirical selector");
         return None;
     }
-    eprintln!("[xgb] running recommend_for_data on {} bytes", sample.len());
+    debug!("[xgb] running recommend_for_data on {} bytes", sample.len());
 
     let recommendation = selector
         .recommend_for_data_with_transform_limit(&sample, transform_candidate_limit_for_mode(mode))
@@ -97,7 +98,7 @@ fn infer_with_empirical_selector(
         .map(|candidate| candidate.model_kind)
         .collect::<Vec<_>>();
 
-    eprintln!(
+    debug!(
         "[heuristic] shortlist ({} models for mode={:?}): {}",
         shortlist_len,
         mode,

@@ -1,6 +1,6 @@
-use std::{fs, io::Write, path::Path};
-
 use super::types::BenchmarkResult;
+use log::debug;
+use std::{fs, io::Write, path::Path};
 
 /// Serialises benchmark results to a CSV file at `path` (overwrites).
 pub fn write_csv(results: &[BenchmarkResult], path: &str) {
@@ -24,8 +24,7 @@ pub fn write_csv(results: &[BenchmarkResult], path: &str) {
             r.transforms,
         ));
     }
-    fs::write(path, &out)
-        .unwrap_or_else(|e| eprintln!("warning: cannot write CSV to '{path}': {e}"));
+    fs::write(path, &out).unwrap_or_else(|e| debug!("warning: cannot write CSV to '{path}': {e}"));
     println!("Results saved → {path}");
 }
 
@@ -84,7 +83,10 @@ pub fn read_csv(path: &str) -> Vec<BenchmarkResult> {
         }
         let original_mb: f64 = cols[2].trim().parse().unwrap_or(0.0);
         let compressed_mb: f64 = cols[3].trim().parse().unwrap_or(0.0);
-        let transforms = cols.get(10).map(|s| s.trim().trim_matches('"').to_string()).unwrap_or_default();
+        let transforms = cols
+            .get(10)
+            .map(|s| s.trim().trim_matches('"').to_string())
+            .unwrap_or_default();
 
         results.push(BenchmarkResult {
             model: cols[0].to_string(),

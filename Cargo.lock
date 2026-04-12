@@ -1268,6 +1268,7 @@ dependencies = [
  "hex",
  "image 0.25.10",
  "indicatif",
+ "log",
  "memmap2",
  "plotters",
  "rand",

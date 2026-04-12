@@ -1,12 +1,12 @@
+use arithmetic_coding::{Decoder, Encoder};
+use bitstream_io::{BigEndian, BitReader, BitWrite, BitWriter};
+use log::debug;
 use std::{
     env, fs, io,
     io::{Cursor, Read},
     path::{Path, PathBuf},
     process,
 };
-
-use arithmetic_coding::{Decoder, Encoder};
-use bitstream_io::{BigEndian, BitReader, BitWrite, BitWriter};
 
 use crate::{
     compress::compress_parallel,
@@ -57,12 +57,12 @@ fn usage(program: impl Into<std::ffi::OsString>) -> ! {
         .file_name()
         .and_then(|name| name.to_str())
         .unwrap_or("generated-bin");
-    eprintln!("usage: {program} <input> <output>");
+    debug!("usage: {program} <input> <output>");
     process::exit(2);
 }
 
 fn exit_with_error(error: io::Error) -> ! {
-    eprintln!("error: {error}");
+    debug!("error: {error}");
     process::exit(1);
 }
 

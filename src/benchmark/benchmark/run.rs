@@ -1,5 +1,10 @@
-use std::{fs, path::{Path, PathBuf}, time::Instant};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
+use log::debug;
 use rayon::prelude::*;
 
 use crate::{
@@ -41,7 +46,7 @@ pub fn run_benchmarks(
             .filter_map(|e| e.ok().and_then(|e| e.file_name().into_string().ok()))
             .collect::<Vec<String>>(),
         Err(e) => {
-            eprintln!("warning: cannot read data directory '{}': {e}", data_dir);
+            debug!("warning: cannot read data directory '{}': {e}", data_dir);
             Vec::new()
         }
     };
@@ -68,9 +73,7 @@ pub fn run_benchmarks(
             .map(|(kind, model_name)| {
                 file_list
                     .iter()
-                    .filter_map(|&file_name| {
-                        benchmark_one(*kind, model_name, file_name, base)
-                    })
+                    .filter_map(|&file_name| benchmark_one(*kind, model_name, file_name, base))
                     .collect::<Vec<_>>()
             })
             .flatten()
@@ -86,7 +89,7 @@ fn benchmark_one(
 ) -> Option<BenchmarkResult> {
     let path: PathBuf = base.join(file_name);
     if !path.exists() {
-        eprintln!("warning: '{}' not found, skipping", path.display());
+        debug!("warning: '{}' not found, skipping", path.display());
         return None;
     }
 
@@ -97,7 +100,10 @@ fn benchmark_one(
 
     let data = match mmap_read(&path) {
         Ok(d) => d,
-        Err(e) => { eprintln!("cannot read: {e}"); return None; }
+        Err(e) => {
+            debug!("cannot read: {e}");
+            return None;
+        }
     };
 
     let original_bytes = data.len() as u64;
@@ -112,7 +118,10 @@ fn benchmark_one(
     };
     let compressed = match compression_result {
         Ok(c) => c,
-        Err(e) => { eprintln!("compression error: {e}"); return None; }
+        Err(e) => {
+            debug!("compression error: {e}");
+            return None;
+        }
     };
     let compress_secs = t0.elapsed().as_secs_f64();
 
@@ -123,13 +132,16 @@ fn benchmark_one(
     let t0 = Instant::now();
     let recovered = match decompress(&compressed) {
         Ok(r) => r,
-        Err(e) => { eprintln!("decompression error: {e}"); return None; }
+        Err(e) => {
+            debug!("decompression error: {e}");
+            return None;
+        }
     };
     let decompress_secs = t0.elapsed().as_secs_f64();
 
     let lossless = recovered[..] == data[..];
     if !lossless {
-        eprintln!("ERROR: lossless check FAILED for {model_name} × {file_name}!");
+        debug!("ERROR: lossless check FAILED for {model_name} × {file_name}!");
     }
 
     println!(
@@ -179,15 +191,27 @@ fn build_transform_chain(
         let s = if actions.is_empty() {
             "Identity".to_string()
         } else {
-            actions.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>().join(" → ")
+            actions
+                .iter()
+                .map(|a| format!("{a:?}"))
+                .collect::<Vec<_>>()
+                .join(" → ")
         };
-        return (TransformPolicy::new(actions.clone()).to_transformations(), s);
+        return (
+            TransformPolicy::new(actions.clone()).to_transformations(),
+            s,
+        );
     }
     if kind2.prefers_identity_transform() {
         return (Vec::new(), "Identity".to_string());
     }
     let actions = select_transformations(data);
     let policy = TransformPolicy::new(actions);
-    let s = policy.actions.iter().map(|a| format!("{a:?}")).collect::<Vec<_>>().join(" → ");
+    let s = policy
+        .actions
+        .iter()
+        .map(|a| format!("{a:?}"))
+        .collect::<Vec<_>>()
+        .join(" → ");
     (policy.to_transformations(), s)
 }

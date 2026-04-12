@@ -8,16 +8,16 @@
 
 mod types;
 
-pub use types::{
-    RankedModelCandidate, RuntimeModelRecommendation, SelectorTransformMode, XgbMulticlassModel,
-    xgb_weights_dir,
-};
-
+use log::debug;
 use std::{
     borrow::Cow,
     fs, io,
     path::{Path, PathBuf},
     time::SystemTime,
+};
+pub use types::{
+    RankedModelCandidate, RuntimeModelRecommendation, SelectorTransformMode, XgbMulticlassModel,
+    xgb_weights_dir,
 };
 
 use crate::{
@@ -48,7 +48,7 @@ impl EmpiricalXgbSelector {
     pub fn maybe_load() -> Option<Self> {
         match Self::load() {
             Ok(selector) => {
-                eprintln!(
+                debug!(
                     "[xgb] loaded empirical selector: {} candidates, top_k={}, block_size={}, feature_dim={}, transform_mode={:?}",
                     selector.candidates.len(),
                     selector.top_k,
@@ -59,7 +59,7 @@ impl EmpiricalXgbSelector {
                 Some(selector)
             }
             Err(err) => {
-                eprintln!("[xgb] selector not available — falling back to legacy heuristic: {err}");
+                debug!("[xgb] selector not available — falling back to legacy heuristic: {err}");
                 None
             }
         }
@@ -74,16 +74,16 @@ impl EmpiricalXgbSelector {
     }
 
     fn load_from_dir(dir: &Path) -> io::Result<Self> {
-        eprintln!("[xgb] loading empirical selector from {}", dir.display());
+        debug!("[xgb] loading empirical selector from {}", dir.display());
         let (metadata_path, metadata) = load_latest_empirical_metadata_from_dir(dir)?;
-        eprintln!(
+        debug!(
             "[xgb] metadata: {} (feature_dim={}, {} candidates)",
             metadata_path.display(),
             metadata.feature_dim,
             metadata.candidate_names.len()
         );
         if metadata.feature_dim != REORDER_INPUT_DIM {
-            eprintln!(
+            debug!(
                 "[xgb] WARNING: metadata feature_dim={} but runtime produces REORDER_INPUT_DIM={}; \
                  will zero-pad runtime features to {} to match trained model",
                 metadata.feature_dim, REORDER_INPUT_DIM, metadata.feature_dim
@@ -120,16 +120,16 @@ impl EmpiricalXgbSelector {
     }
 
     fn load_from_embedded() -> io::Result<Self> {
-        eprintln!("[xgb] loading empirical selector from embedded ml/weights/xgb");
+        debug!("[xgb] loading empirical selector from embedded ml/weights/xgb");
         let (metadata_name, metadata) = load_latest_empirical_metadata_from_embedded()?;
-        eprintln!(
+        debug!(
             "[xgb] metadata: {} (feature_dim={}, {} candidates)",
             metadata_name,
             metadata.feature_dim,
             metadata.candidate_names.len()
         );
         if metadata.feature_dim != REORDER_INPUT_DIM {
-            eprintln!(
+            debug!(
                 "[xgb] WARNING: metadata feature_dim={} but runtime produces REORDER_INPUT_DIM={}; \
                  will zero-pad runtime features to {} to match trained model",
                 metadata.feature_dim, REORDER_INPUT_DIM, metadata.feature_dim
@@ -199,7 +199,7 @@ impl EmpiricalXgbSelector {
             transform_candidates
         };
         let transform_actions = transform_candidates[0].clone();
-        eprintln!(
+        debug!(
             "[xgb] selected transform chain: {}",
             if transform_actions.is_empty() {
                 "Identity".to_string()
@@ -213,7 +213,7 @@ impl EmpiricalXgbSelector {
         );
         if transform_candidates.len() > 1 {
             for (index, actions) in transform_candidates.iter().enumerate().skip(1) {
-                eprintln!(
+                debug!(
                     "[xgb] alternate transform chain #{}: {}",
                     index + 1,
                     if actions.is_empty() {
@@ -240,7 +240,7 @@ impl EmpiricalXgbSelector {
             // so zero-padding is equivalent and allows using mismatched-dim artifacts.
             let mut padded = raw_features.to_vec();
             padded.resize(self.feature_dim, 0.0);
-            eprintln!(
+            debug!(
                 "[xgb] feature dim mismatch: runtime={} model={} — zero-padding runtime features",
                 raw_features.len(),
                 self.feature_dim
@@ -259,12 +259,12 @@ impl EmpiricalXgbSelector {
             .collect();
         ranked_models.sort_by(|left, right| left.predicted_cost.total_cmp(&right.predicted_cost));
 
-        eprintln!(
+        debug!(
             "[xgb] all ranked models ({} candidates):",
             ranked_models.len()
         );
         for (i, candidate) in ranked_models.iter().enumerate() {
-            eprintln!(
+            debug!(
                 "  #{} {} — predicted_cost={:.4}",
                 i + 1,
                 candidate.name,

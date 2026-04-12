@@ -4,9 +4,11 @@ use std::{path::Path, sync::OnceLock};
 
 use super::REORDER_INPUT_DIM;
 use super::chains::{media_chain_recipes, reorder_chain_recipes, text_chain_recipes};
-use crate::embedded_weights::{ReorderWeightAssets, ReorderXgbAssets, read_embedded_bytes, read_embedded_string};
+use crate::embedded_weights::{
+    ReorderWeightAssets, ReorderXgbAssets, read_embedded_bytes, read_embedded_string,
+};
 use crate::model::xgboost::XgbMulticlassModel;
-
+use log::debug;
 pub struct ReorderMlpWeights {
     pub hidden_dim: usize,
     /// Actual input dimension the weights were trained with.
@@ -52,8 +54,8 @@ pub fn get_text_bin_mlp() -> &'static Option<ReorderMlpWeights> {
             text_chain_recipes().len(),
         );
         match &result {
-            Some(_) => eprintln!("[reorder] text/bin MLP loaded from '{source}'"),
-            None => eprintln!("[reorder] text/bin MLP not found in '{source}'"),
+            Some(_) => debug!("[reorder] text/bin MLP loaded from '{source}'"),
+            None => debug!("[reorder] text/bin MLP not found in '{source}'"),
         }
         result
     })
@@ -70,8 +72,8 @@ pub fn get_media_mlp() -> &'static Option<ReorderMlpWeights> {
             media_chain_recipes().len(),
         );
         match &result {
-            Some(_) => eprintln!("[reorder] media MLP loaded from '{source}'"),
-            None => eprintln!("[reorder] media MLP not found in '{source}'"),
+            Some(_) => debug!("[reorder] media MLP loaded from '{source}'"),
+            None => debug!("[reorder] media MLP not found in '{source}'"),
         }
         result
     })
@@ -91,8 +93,8 @@ fn init_reorder_mlp() -> Option<ReorderMlpWeights> {
     let result = try_load_mlp_from_stem("reorder_layer", None, num_chains)
         .or_else(|| try_load_mlp_from_stem("learned_reorder_layer", None, num_chains));
     match &result {
-        Some(_) => eprintln!("[reorder] generic reorder MLP loaded from '{source}'"),
-        None => eprintln!("[reorder] generic reorder MLP not found in '{source}'"),
+        Some(_) => debug!("[reorder] generic reorder MLP loaded from '{source}'"),
+        None => debug!("[reorder] generic reorder MLP not found in '{source}'"),
     }
     result
 }
@@ -153,13 +155,13 @@ fn load_mlp_weights(base: &str, num_chains: usize) -> Option<ReorderMlpWeights> 
     };
 
     if input_dim < REORDER_INPUT_DIM {
-        eprintln!(
+        debug!(
             "[reorder] WARNING: weight input_dim={input_dim} < REORDER_INPUT_DIM={REORDER_INPUT_DIM} — cannot load"
         );
         return None;
     }
     if input_dim != REORDER_INPUT_DIM {
-        eprintln!(
+        debug!(
             "[reorder] WARNING: weight input_dim={input_dim} != REORDER_INPUT_DIM={REORDER_INPUT_DIM} — will zero-pad runtime features"
         );
     }
@@ -252,11 +254,11 @@ pub fn get_text_xgb_reorder() -> &'static Option<XgbMulticlassModel> {
     TEXT_XGB_REORDER.get_or_init(|| {
         let result = load_xgb_reorder_model("text");
         match &result {
-            Some(m) => eprintln!(
+            Some(m) => debug!(
                 "[reorder] XGBoost text reorder loaded ({} classes)",
                 m.num_classes()
             ),
-            None => eprintln!("[reorder] XGBoost text reorder not found"),
+            None => debug!("[reorder] XGBoost text reorder not found"),
         }
         result
     })

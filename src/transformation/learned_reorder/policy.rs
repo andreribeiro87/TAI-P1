@@ -2,15 +2,6 @@
 
 use std::collections::HashSet;
 
-use crate::transformation::{
-    Transformation, apply_forward_chain, bcj::BcjX86Transformation, bwt::BwtM03Transformation,
-    byte_plane::BytePlaneTransform, color::ColorTransform, delta::DeltaTransformation,
-    mtf::MtfTransformation, predictor::RowPredictorTransformation, repair::RepairTransformation,
-    rle::RleTransformation, stereo::StereoMidSideTransform, wavelet::Wavelet53Transformation,
-    wfc::WfcTransformation,
-};
-use crate::{compress::compress_silent, model::ModelKind};
-
 use super::chains::{
     TransformAction, media_chain_recipes, reorder_chain_recipes, text_chain_recipes,
 };
@@ -23,6 +14,15 @@ use super::inference::{select_actions_from_mlp, select_actions_from_xgb};
 use super::weights::{
     ReorderDomain, get_media_mlp, get_reorder_mlp, get_text_bin_mlp, get_text_xgb_reorder,
 };
+use crate::transformation::{
+    Transformation, apply_forward_chain, bcj::BcjX86Transformation, bwt::BwtM03Transformation,
+    byte_plane::BytePlaneTransform, color::ColorTransform, delta::DeltaTransformation,
+    mtf::MtfTransformation, predictor::RowPredictorTransformation, repair::RepairTransformation,
+    rle::RleTransformation, stereo::StereoMidSideTransform, wavelet::Wavelet53Transformation,
+    wfc::WfcTransformation,
+};
+use crate::{compress::compress_silent, model::ModelKind};
+use log::debug;
 
 const TRANSFORM_REFINE_SAMPLE_BYTES: usize = 65_536;
 const TRANSFORM_REFINE_MARGIN: f64 = 0.995;
@@ -49,14 +49,14 @@ impl TransformPolicy {
         num_top: Option<usize>,
     ) -> Vec<Self> {
         if looks_like_precompressed_media_container(data) {
-            eprintln!("[reorder] precompressed media container detected — using Identity");
+            debug!("[reorder] precompressed media container detected — using Identity");
             return vec![Self {
                 actions: Vec::new(),
             }];
         }
 
         if is_likely_random_or_encrypted(data) {
-            eprintln!(
+            debug!(
                 "[reorder] near-random / encrypted data detected (entropy>{:.2}) — using Identity",
                 features.entropy
             );
@@ -67,7 +67,7 @@ impl TransformPolicy {
 
         let mlp_feats = compute_mlp_features(data);
         let domain = detect_reorder_domain(data);
-        eprintln!(
+        debug!(
             "[reorder] domain={:?}, block_type={:?}, entropy={:.3}, text_ratio={:.3}",
             domain, features.block_type, features.entropy, features.text_ratio
         );
@@ -77,10 +77,10 @@ impl TransformPolicy {
                 if let Some(mlp) = get_media_mlp() {
                     let actions =
                         select_actions_from_mlp(&mlp_feats, mlp, media_chain_recipes(), num_top);
-                    eprintln!("[reorder] media MLP selected: {:?}", actions);
+                    debug!("[reorder] media MLP selected: {:?}", actions);
                     Some(actions)
                 } else {
-                    eprintln!("[reorder] media MLP weights not found — will try fallback");
+                    debug!("[reorder] media MLP weights not found — will try fallback");
                     None
                 }
             }
@@ -89,15 +89,15 @@ impl TransformPolicy {
                     let xgb_feats = compute_xgb_reorder_features(data);
                     let actions =
                         select_actions_from_xgb(&xgb_feats, xgb, text_chain_recipes(), num_top);
-                    eprintln!("[reorder] text/bin XGBoost selected: {:?}", actions);
+                    debug!("[reorder] text/bin XGBoost selected: {:?}", actions);
                     Some(actions)
                 } else if let Some(mlp) = get_text_bin_mlp() {
                     let actions =
                         select_actions_from_mlp(&mlp_feats, mlp, text_chain_recipes(), num_top);
-                    eprintln!("[reorder] text/bin MLP selected: {:?}", actions);
+                    debug!("[reorder] text/bin MLP selected: {:?}", actions);
                     Some(actions)
                 } else {
-                    eprintln!("[reorder] text/bin weights not found — will try fallback");
+                    debug!("[reorder] text/bin weights not found — will try fallback");
                     None
                 }
             }
@@ -108,10 +108,10 @@ impl TransformPolicy {
         } else if let Some(mlp) = get_reorder_mlp() {
             let actions =
                 select_actions_from_mlp(&mlp_feats, mlp, reorder_chain_recipes(), num_top);
-            eprintln!("[reorder] generic reorder MLP selected: {:?}", actions);
+            debug!("[reorder] generic reorder MLP selected: {:?}", actions);
             actions
         } else {
-            eprintln!("[reorder] no MLP weights available — using heuristic fallback");
+            debug!("[reorder] no MLP weights available — using heuristic fallback");
             vec![Self::select_heuristic_from_data(data, features, domain).actions]
         };
 
@@ -271,7 +271,7 @@ impl TransformPolicy {
         let selected_score = Self::estimate_bits_after_actions(data, &selected_actions);
         let heuristic_score = Self::estimate_bits_after_actions(data, &heuristic_actions);
         if heuristic_score < selected_score * TRANSFORM_REFINE_MARGIN {
-            eprintln!(
+            debug!(
                 "[reorder] overriding learned chain with heuristic chain after sample estimate improved from {:.1} to {:.1} bits",
                 selected_score, heuristic_score
             );
@@ -296,7 +296,7 @@ impl TransformPolicy {
         let base_score = Self::estimate_bits_after_actions(data, &actions);
         let candidate_score = Self::estimate_bits_after_actions(data, &candidate);
         if candidate_score < base_score * TRANSFORM_REFINE_MARGIN {
-            eprintln!(
+            debug!(
                 "[reorder] prepending BcjX86 after sample estimate improved from {:.1} to {:.1} bits",
                 base_score, candidate_score
             );
@@ -327,7 +327,7 @@ impl TransformPolicy {
         let base_score = Self::estimate_bits_after_actions(data, &actions);
         let candidate_score = Self::estimate_bits_after_actions(data, &candidate);
         if candidate_score < base_score * TRANSFORM_REFINE_MARGIN {
-            eprintln!(
+            debug!(
                 "[reorder] swapping Mtf→Wfc after sample estimate improved from {:.1} to {:.1} bits",
                 base_score, candidate_score
             );
@@ -358,7 +358,7 @@ impl TransformPolicy {
         let base_score = Self::estimate_bits_after_actions(data, &actions);
         let candidate_score = Self::estimate_bits_after_actions(data, &candidate);
         if candidate_score < base_score * TRANSFORM_REFINE_MARGIN {
-            eprintln!(
+            debug!(
                 "[reorder] inserting Mtf after Bwt after sample estimate improved from {:.1} to {:.1} bits",
                 base_score, candidate_score
             );

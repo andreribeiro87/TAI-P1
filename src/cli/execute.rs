@@ -1,6 +1,7 @@
 use std::{collections::HashSet, fs, path::PathBuf, time::Instant};
 
 use file_type::FileType;
+use log::debug;
 use tai_p1::{
     compress::{compress, compress_parallel},
     decompress::decompress,
@@ -25,7 +26,7 @@ pub fn execute_compress(
     image_native_guard: ImageNativeGuard,
 ) {
     let data = mmap_read(&input).unwrap_or_else(|e| {
-        eprintln!("error: cannot read {}: {e}", input.display());
+        debug!("error: cannot read {}: {e}", input.display());
         std::process::exit(1);
     });
     let inferred_image_type = infer_image_native_file_type(&data);
@@ -39,7 +40,7 @@ pub fn execute_compress(
         inferred_image_type.is_some() && !image_native && !explicit_image_native;
 
     if block_size.is_some() && (image_native || explicit_image_native) {
-        eprintln!(
+        debug!(
             "error: image-native front end requires whole-file compression; do not combine it with --block-size"
         );
         std::process::exit(1);
@@ -48,7 +49,7 @@ pub fn execute_compress(
     if block_size.is_some() && auto_image_native {
         let detected =
             inferred_image_type.expect("auto image-native detection should carry a type");
-        eprintln!(
+        debug!(
             "warning: detected {} from magic bytes, but image-native front end requires whole-file compression; continuing with byte-exact compression because --block-size was provided",
             format_detected_file_type(detected)
         );
@@ -87,7 +88,7 @@ pub fn execute_compress(
             Err(err) if auto_image_native => {
                 let detected =
                     inferred_image_type.expect("auto image-native detection should carry a type");
-                eprintln!(
+                debug!(
                     "warning: detected {} from magic bytes, but {err}; falling back to byte-exact compression",
                     format_detected_file_type(detected)
                 );
@@ -100,7 +101,7 @@ pub fn execute_compress(
                 )
             }
             Err(err) => {
-                eprintln!("error: {err}");
+                debug!("error: {err}");
                 std::process::exit(1);
             }
         }
@@ -133,18 +134,18 @@ pub fn execute_compress(
     let compressed = match effective_block_size {
         Some(size) => compress_parallel(&data, selected_plan.model, size, &transform_refs)
             .unwrap_or_else(|e| {
-                eprintln!("error: compression failed: {e}");
+                debug!("error: compression failed: {e}");
                 std::process::exit(1);
             }),
         None => compress(&data, selected_plan.model, &transform_refs).unwrap_or_else(|e| {
-            eprintln!("error: compression failed: {e}");
+            debug!("error: compression failed: {e}");
             std::process::exit(1);
         }),
     };
     let elapsed = t0.elapsed();
 
     fs::write(&output, &compressed).unwrap_or_else(|e| {
-        eprintln!("error: cannot write {}: {e}", output.display());
+        debug!("error: cannot write {}: {e}", output.display());
         std::process::exit(1);
     });
 
@@ -160,17 +161,17 @@ pub fn execute_compress(
 
 pub fn execute_decompress(input: PathBuf, output: PathBuf) {
     let data = mmap_read(&input).unwrap_or_else(|e| {
-        eprintln!("error: cannot read {}: {e}", input.display());
+        debug!("error: cannot read {}: {e}", input.display());
         std::process::exit(1);
     });
     let t0 = Instant::now();
     let decompressed = decompress(&data).unwrap_or_else(|e| {
-        eprintln!("error: decompression failed: {e}");
+        debug!("error: decompression failed: {e}");
         std::process::exit(1);
     });
     let elapsed = t0.elapsed();
     fs::write(&output, &decompressed).unwrap_or_else(|e| {
-        eprintln!("error: cannot write {}: {e}", output.display());
+        debug!("error: cannot write {}: {e}", output.display());
         std::process::exit(1);
     });
     println!(
@@ -198,7 +199,7 @@ pub fn execute_benchmark(
     println!("=== Arithmetic-Coding Benchmark ===\n");
 
     fs::create_dir_all(&plots_dir)
-        .unwrap_or_else(|e| eprintln!("warning: cannot create '{plots_dir}': {e}"));
+        .unwrap_or_else(|e| debug!("warning: cannot create '{plots_dir}': {e}"));
 
     let mut results = if smart {
         let already_done: HashSet<String> = if std::path::Path::new(&output).exists() {
@@ -262,13 +263,13 @@ pub fn execute_lcg(lcg_sub: LcgCommand) {
             let lcg = create_lcg_with_seed(seed)[idx as usize];
             let packed = pack_u2(lcg.take(count));
             fs::write(&output, packed).unwrap_or_else(|e| {
-                eprintln!("error: cannot write {}: {e}", output.display());
+                debug!("error: cannot write {}: {e}", output.display());
                 std::process::exit(1);
             });
         }
         LcgCommand::Break { input } => {
             let data = mmap_read(&input).unwrap_or_else(|e| {
-                eprintln!("error: cannot read {}: {e}", input.display());
+                debug!("error: cannot read {}: {e}", input.display());
                 std::process::exit(1);
             });
             let analysis = analyze_glibc_random_bytes(&data);
@@ -358,7 +359,7 @@ fn apply_image_native_guard(
             img_plan.parallel_block_size,
         )
         .unwrap_or_else(|err| {
-            eprintln!("error: {err}");
+            debug!("error: {err}");
             std::process::exit(1);
         })
     });
@@ -369,9 +370,9 @@ fn apply_image_native_guard(
         byte_plan.parallel_block_size,
     )
     .unwrap_or_else(|err| {
-            eprintln!("error: {err}");
-            std::process::exit(1);
-        });
+        debug!("error: {err}");
+        std::process::exit(1);
+    });
 
     if img_len <= byte_len {
         return img_plan;
@@ -389,13 +390,13 @@ fn apply_image_native_guard(
 
     match guard {
         ImageNativeGuard::Warn => {
-            eprintln!(
+            debug!(
                 "warning: {warning}; falling back to byte-exact compression and original container reconstruction"
             );
             byte_plan
         }
         ImageNativeGuard::Refuse => {
-            eprintln!("error: image-native mode refused: {warning}");
+            debug!("error: image-native mode refused: {warning}");
             std::process::exit(1);
         }
     }

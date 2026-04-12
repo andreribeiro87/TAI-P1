@@ -10,9 +10,8 @@ mod features;
 mod inference;
 mod policy;
 mod weights;
-
 pub use chains::{TransformAction, format_transform_actions, media_transform_chain_recipes};
-pub use compute::{extract_mlp_features, XGB_REORDER_INPUT_DIM, compute_xgb_reorder_features};
+pub use compute::{XGB_REORDER_INPUT_DIM, compute_xgb_reorder_features, extract_mlp_features};
 pub use detectors::detect_reorder_domain;
 pub use features::{BlockFeatures, BlockType};
 pub use policy::TransformPolicy;
@@ -47,6 +46,7 @@ mod tests {
         compress::compress_silent, decompress::decompress_silent, model::ModelKind,
         transformation::Transformation,
     };
+    use log::debug;
     use std::{fs, path::PathBuf};
 
     fn fixture_path(relative: &str) -> PathBuf {
@@ -215,10 +215,10 @@ mod tests {
         let text_policy = TransformPolicy::select_from_data(&text, &text_features);
         let media_policy = TransformPolicy::select_from_data(&media, &media_features);
 
-        eprintln!("text sample: {}", text_path.display());
-        eprintln!("text actions: {:?}", text_policy.actions);
-        eprintln!("media sample: {}", media_path.display());
-        eprintln!("media actions: {:?}", media_policy.actions);
+        debug!("text sample: {}", text_path.display());
+        debug!("text actions: {:?}", text_policy.actions);
+        debug!("media sample: {}", media_path.display());
+        debug!("media actions: {:?}", media_policy.actions);
 
         for (label, data, actions) in [
             ("text", text.as_slice(), text_policy.actions.as_slice()),

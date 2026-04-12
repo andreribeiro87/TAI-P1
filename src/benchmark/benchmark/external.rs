@@ -1,6 +1,6 @@
-use std::{fs, io::Write, path::Path, process::Command, time::Instant};
-
 use super::{constants::DEFAULT_FILES, types::BenchmarkResult};
+use log::debug;
+use std::{fs, io::Write, path::Path, process::Command, time::Instant};
 
 struct ExternalVariant {
     name: &'static str,
@@ -11,22 +11,98 @@ struct ExternalVariant {
 }
 
 static EXTERNAL_VARIANTS: &[ExternalVariant] = &[
-    ExternalVariant { name: "gzip-1",   compress_bin: "gzip", compress_args: &["-c", "-1"],  decompress_bin: "gzip", decompress_args: &["-d", "-c"] },
-    ExternalVariant { name: "gzip-9",   compress_bin: "gzip", compress_args: &["-c", "-9"],  decompress_bin: "gzip", decompress_args: &["-d", "-c"] },
-    ExternalVariant { name: "bzip2-1",  compress_bin: "bzip2", compress_args: &["-c", "-1"], decompress_bin: "bzip2", decompress_args: &["-d", "-c"] },
-    ExternalVariant { name: "bzip2-9",  compress_bin: "bzip2", compress_args: &["-c", "-9"], decompress_bin: "bzip2", decompress_args: &["-d", "-c"] },
-    ExternalVariant { name: "xz-1",     compress_bin: "xz",   compress_args: &["-c", "-1"],  decompress_bin: "xz",   decompress_args: &["-d", "-c"] },
-    ExternalVariant { name: "xz-6",     compress_bin: "xz",   compress_args: &["-c", "-6"],  decompress_bin: "xz",   decompress_args: &["-d", "-c"] },
-    ExternalVariant { name: "xz-9",     compress_bin: "xz",   compress_args: &["-c", "-9"],  decompress_bin: "xz",   decompress_args: &["-d", "-c"] },
-    ExternalVariant { name: "zstd-1",   compress_bin: "zstd", compress_args: &["-c", "-1"],  decompress_bin: "zstd", decompress_args: &["-c", "-d"] },
-    ExternalVariant { name: "zstd-9",   compress_bin: "zstd", compress_args: &["-c", "-9"],  decompress_bin: "zstd", decompress_args: &["-c", "-d"] },
-    ExternalVariant { name: "zstd-19",  compress_bin: "zstd", compress_args: &["-c", "-19"], decompress_bin: "zstd", decompress_args: &["-c", "-d"] },
-    ExternalVariant { name: "lzma-1",   compress_bin: "xz",   compress_args: &["-c", "-1", "--format=lzma"],  decompress_bin: "xz", decompress_args: &["-d", "-c", "--format=lzma"] },
-    ExternalVariant { name: "lzma-9",   compress_bin: "xz",   compress_args: &["-c", "-9", "--format=lzma"],  decompress_bin: "xz", decompress_args: &["-d", "-c", "--format=lzma"] },
+    ExternalVariant {
+        name: "gzip-1",
+        compress_bin: "gzip",
+        compress_args: &["-c", "-1"],
+        decompress_bin: "gzip",
+        decompress_args: &["-d", "-c"],
+    },
+    ExternalVariant {
+        name: "gzip-9",
+        compress_bin: "gzip",
+        compress_args: &["-c", "-9"],
+        decompress_bin: "gzip",
+        decompress_args: &["-d", "-c"],
+    },
+    ExternalVariant {
+        name: "bzip2-1",
+        compress_bin: "bzip2",
+        compress_args: &["-c", "-1"],
+        decompress_bin: "bzip2",
+        decompress_args: &["-d", "-c"],
+    },
+    ExternalVariant {
+        name: "bzip2-9",
+        compress_bin: "bzip2",
+        compress_args: &["-c", "-9"],
+        decompress_bin: "bzip2",
+        decompress_args: &["-d", "-c"],
+    },
+    ExternalVariant {
+        name: "xz-1",
+        compress_bin: "xz",
+        compress_args: &["-c", "-1"],
+        decompress_bin: "xz",
+        decompress_args: &["-d", "-c"],
+    },
+    ExternalVariant {
+        name: "xz-6",
+        compress_bin: "xz",
+        compress_args: &["-c", "-6"],
+        decompress_bin: "xz",
+        decompress_args: &["-d", "-c"],
+    },
+    ExternalVariant {
+        name: "xz-9",
+        compress_bin: "xz",
+        compress_args: &["-c", "-9"],
+        decompress_bin: "xz",
+        decompress_args: &["-d", "-c"],
+    },
+    ExternalVariant {
+        name: "zstd-1",
+        compress_bin: "zstd",
+        compress_args: &["-c", "-1"],
+        decompress_bin: "zstd",
+        decompress_args: &["-c", "-d"],
+    },
+    ExternalVariant {
+        name: "zstd-9",
+        compress_bin: "zstd",
+        compress_args: &["-c", "-9"],
+        decompress_bin: "zstd",
+        decompress_args: &["-c", "-d"],
+    },
+    ExternalVariant {
+        name: "zstd-19",
+        compress_bin: "zstd",
+        compress_args: &["-c", "-19"],
+        decompress_bin: "zstd",
+        decompress_args: &["-c", "-d"],
+    },
+    ExternalVariant {
+        name: "lzma-1",
+        compress_bin: "xz",
+        compress_args: &["-c", "-1", "--format=lzma"],
+        decompress_bin: "xz",
+        decompress_args: &["-d", "-c", "--format=lzma"],
+    },
+    ExternalVariant {
+        name: "lzma-9",
+        compress_bin: "xz",
+        compress_args: &["-c", "-9", "--format=lzma"],
+        decompress_bin: "xz",
+        decompress_args: &["-d", "-c", "--format=lzma"],
+    },
 ];
 
 fn tool_available(bin: &str) -> bool {
-    Command::new("which").arg(bin).output().map(|o| o.status.success()).unwrap_or(false)
+    Command::new("which")
+        .arg(bin)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
 }
 
 /// Runs every external tool variant against every file in `data_dir`.
@@ -52,7 +128,10 @@ pub fn run_external_benchmarks(data_dir: &str, files: &[&str]) -> Vec<BenchmarkR
 
     for variant in EXTERNAL_VARIANTS {
         if !tool_available(variant.compress_bin) || !tool_available(variant.decompress_bin) {
-            eprintln!("  skipping {}: '{}' not found on PATH", variant.name, variant.compress_bin);
+            debug!(
+                "  skipping {}: '{}' not found on PATH",
+                variant.name, variant.compress_bin
+            );
             continue;
         }
         for file_name in &dir_files {
@@ -73,7 +152,9 @@ fn run_one_external(
     tmp_dir: &Path,
 ) -> Option<BenchmarkResult> {
     let src = base.join(file_name);
-    if !src.exists() { return None; }
+    if !src.exists() {
+        return None;
+    }
 
     let compressed_path = tmp_dir.join(format!("{file_name}.{}.comp", variant.name));
     let decompressed_path = tmp_dir.join(format!("{file_name}.{}.decomp", variant.name));
@@ -94,7 +175,10 @@ fn run_one_external(
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    if !ok { eprintln!("compression failed"); return None; }
+    if !ok {
+        debug!("compression failed");
+        return None;
+    }
     let compress_secs = t_comp.elapsed().as_secs_f64();
 
     let compressed_bytes = fs::metadata(&compressed_path).map(|m| m.len()).unwrap_or(0);
@@ -110,17 +194,27 @@ fn run_one_external(
         .status()
         .map(|s| s.success())
         .unwrap_or(false);
-    if !ok { eprintln!("decompression failed"); fs::remove_file(&compressed_path).ok(); return None; }
+    if !ok {
+        debug!("decompression failed");
+        fs::remove_file(&compressed_path).ok();
+        return None;
+    }
     let decompress_secs = t_decomp.elapsed().as_secs_f64();
 
-    let lossless = fs::read(&src).unwrap_or_default() == fs::read(&decompressed_path).unwrap_or_default();
+    let lossless =
+        fs::read(&src).unwrap_or_default() == fs::read(&decompressed_path).unwrap_or_default();
     if !lossless {
-        eprintln!("WARNING: lossless check FAILED for {} × {file_name}!", variant.name);
+        debug!(
+            "WARNING: lossless check FAILED for {} × {file_name}!",
+            variant.name
+        );
     }
 
     let ratio = original_bytes as f64 / compressed_bytes as f64;
     let bits_per_byte = (compressed_bytes as f64 * 8.0) / original_bytes as f64;
-    println!("ratio={ratio:.3}  bpb={bits_per_byte:.3}  c={compress_secs:.3}s  d={decompress_secs:.3}s  lossless={lossless}");
+    println!(
+        "ratio={ratio:.3}  bpb={bits_per_byte:.3}  c={compress_secs:.3}s  d={decompress_secs:.3}s  lossless={lossless}"
+    );
 
     fs::remove_file(&compressed_path).ok();
     fs::remove_file(&decompressed_path).ok();
