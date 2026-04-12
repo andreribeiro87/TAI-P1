@@ -302,7 +302,6 @@ fn candidate_name_to_model_kind(name: &str) -> Option<ModelKind> {
         "lz78" => Some(ModelKind::Lz78),
         "cmix" => Some(ModelKind::CMix),
         "fxcmix" => Some(ModelKind::FxCmix),
-        "hyper_mega" | "hypermega" => Some(ModelKind::HyperMega),
         "glibc_rand_byte" => Some(ModelKind::GlibcRandByte),
         _ => None,
     }

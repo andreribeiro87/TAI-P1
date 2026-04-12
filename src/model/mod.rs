@@ -26,8 +26,6 @@
 //! | [`FenwickOrder0Model`]   | Fenwick tree       | Yes      | None         |
 //! | [`FenwickOrder1Model`]   | Fenwick tree       | Yes      | last 1 byte  |
 //! | [`FenwickOrder2Model`]   | Fenwick tree       | Yes      | last 2 bytes |
-//! | [`DepletingModel`]       | Depleting histogram| Yes      | global freqs |
-//! | [`LookaheadModel`]       | Adaptive+depleting | Yes      | global+local |
 //!
 //! Use [`DynModel`] to select a model at runtime (e.g. from a CLI argument)
 //! while keeping the encoding pipeline monomorphic.
@@ -48,8 +46,6 @@ pub mod feature_vec;
 pub mod fenwick;
 pub mod gated_mlp;
 pub mod glibc_rand;
-pub mod hyper;
-pub mod lookahead;
 pub mod lz;
 pub mod markov;
 pub mod mondrian_forest;
@@ -66,8 +62,6 @@ use arithmetic_coding::Model;
 use cm::{CMixModel, FxCmixModel};
 use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};
 use glibc_rand::GlibcRandByteModel;
-use hyper::HyperMegaModel;
-use lookahead::{DepletingModel, LookaheadModel};
 use lz::{Lz77Model, Lz78Model};
 use markov::{Order1Model, Order2Model, Order3Model};
 use order0::adaptive::AdaptiveOrder0Model;
@@ -211,7 +205,6 @@ impl_alphabet_compress_model!(
     Lz78Model,
     CMixModel,
     FxCmixModel,
-    HyperMegaModel,
 );
 
 // ── Single-source model registry ─────────────────────────────────────────────
@@ -365,9 +358,6 @@ define_models! {
     /// LZ78 trie model: phrase trie conditions the probability distribution;
     /// current trie node blended with global root fallback via Method D.
     Lz78 = 13, "lz78 (phrase-trie context, up to 500K nodes)", Lz78Model;
-    /// Depleting model: tracks remaining byte counts from a global histogram.
-    /// Symbols whose count reaches zero are excluded, giving them 0-bit cost.
-    Depleting = 14, "depleting (global look-ahead, freq depletion)", DepletingModel;
     /// Context-mixing model: blends five order-(0–4) adaptive sub-models via
     /// online exponential weighting (PAQ-style mixer).
     CMix = 15, "cmix (context mixing, orders 0-4, exp-weight mixer)", CMixModel;
@@ -375,9 +365,6 @@ define_models! {
     /// (orders 0–4 + sparse-2a + sparse-2b + match model), weight-update
     /// skipping.  Inspired by fx2-cmix by Kaido Orav & Byron Knoll.
     FxCmix = 16, "fxcmix (fx2-cmix: ctx-dep weights, sparse+match, update-skip)", FxCmixModel;
-    /// Look-ahead model: blends depleting global histogram with an adaptive
-    /// order-0 model via a configurable step ratio for local adaptivity.
-    Lookahead = 17, "lookahead (adaptive + depleting blend, step_ratio=0.5)", LookaheadModel;
     /// Specialized predictor for glibc-style lagged pseudo-random byte streams.
     GlibcRandByte = 18, "glibc-rand-byte (lagged 31/3 two-candidate predictor)", GlibcRandByteModel;
 
@@ -385,8 +372,6 @@ define_models! {
     HeuristicNormalFast = 20, "heuristic-normal-fast (inferred from file type, normal fast)", Order0Model;
     HeuristicNormalAccurate = 21, "heuristic-normal-accurate (inferred from file type, normal accurate)", Order0Model;
     HeuristicAccurate = 22, "heuristic-accurate (inferred from file type, accurate)", Order0Model;
-    /// Heavyweight geometric ensemble over FxCmix, PPM, Fenwick, and LZ experts.
-    HyperMega = 23, "hyper-mega (geometric ensemble over fxcmix + ppm + fenwick + lz77)", HyperMegaModel;
 }
 
 impl ModelKind {

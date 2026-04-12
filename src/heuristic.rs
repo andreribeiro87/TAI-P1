@@ -170,14 +170,12 @@ fn fallback_shortlist_for_mode(mode: HeuristicMode) -> Vec<ModelKind> {
         HeuristicMode::Fast => vec![ModelKind::FenwickOrder1],
         HeuristicMode::NormalFast => vec![ModelKind::FxCmix, ModelKind::FenwickOrder2],
         HeuristicMode::NormalAccurate => vec![
-            ModelKind::HyperMega,
             ModelKind::FxCmix,
             ModelKind::PpmZ,
             ModelKind::PpmStar,
             ModelKind::FenwickOrder2,
         ],
         HeuristicMode::Accurate => vec![
-            ModelKind::HyperMega,
             ModelKind::FxCmix,
             ModelKind::PpmZ,
             ModelKind::PpmStar,

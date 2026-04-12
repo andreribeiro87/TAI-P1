@@ -27,9 +27,6 @@ pub const ALL_MODELS: &[(ModelKind, &str)] = &[
     (ModelKind::Lz78, "lz78"),
     (ModelKind::CMix, "cmix"),
     (ModelKind::FxCmix, "fxcmix"),
-    (ModelKind::HyperMega, "hyper-mega"),
-    (ModelKind::Depleting, "depleting"),
-    (ModelKind::Lookahead, "lookahead"),
 ];
 
 /// File names (relative to `data_dir`) that the benchmark targets by default.
