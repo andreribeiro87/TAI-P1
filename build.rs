@@ -16,86 +16,86 @@ enum BinSpec {
 }
 
 const BINS: &[BinSpec] = &[
-    BinSpec::Single {
-        suffix: "G1-V1",
-        variant: "Order0",
-        model_ty: "tai_p1::model::order0::r#static::Order0Model",
-    },
-    BinSpec::Single {
-        suffix: "G1-V2",
-        variant: "Order1",
-        model_ty: "tai_p1::model::markov::Order1Model",
-    },
-    BinSpec::Single {
-        suffix: "G1-V3",
-        variant: "Order2",
-        model_ty: "tai_p1::model::markov::Order2Model",
-    },
-    BinSpec::Single {
-        suffix: "G1-V4",
-        variant: "Order3",
-        model_ty: "tai_p1::model::markov::Order3Model",
-    },
-    BinSpec::Single {
-        suffix: "G1-V5",
-        variant: "Order0Adaptive",
-        model_ty: "tai_p1::model::order0::adaptive::AdaptiveOrder0Model",
-    },
-    BinSpec::Single {
-        suffix: "G1-V6",
-        variant: "PpmLite",
-        model_ty: "tai_p1::model::ppm::PpmModel",
-    },
-    BinSpec::Single {
-        suffix: "G1-V7",
-        variant: "PpmZ",
-        model_ty: "tai_p1::model::ppm::PpmzModel",
-    },
-    BinSpec::Single {
-        suffix: "G1-V8",
-        variant: "FenwickOrder0",
-        model_ty: "tai_p1::model::fenwick::FenwickOrder0Model",
-    },
-    BinSpec::Single {
-        suffix: "G1-V9",
-        variant: "FenwickOrder1",
-        model_ty: "tai_p1::model::fenwick::FenwickOrder1Model",
-    },
-    BinSpec::Single {
-        suffix: "G1-V10",
-        variant: "FenwickOrder2",
-        model_ty: "tai_p1::model::fenwick::FenwickOrder2Model",
-    },
-    BinSpec::Single {
-        suffix: "G1-V11",
-        variant: "PpmD",
-        model_ty: "tai_p1::model::ppm::PpmdModel",
-    },
-    BinSpec::Single {
-        suffix: "G1-V12",
-        variant: "PpmStar",
-        model_ty: "tai_p1::model::ppm::PpmStarModel",
-    },
-    BinSpec::Single {
-        suffix: "G1-V13",
-        variant: "Lz77",
-        model_ty: "tai_p1::model::lz::Lz77Model",
-    },
-    BinSpec::Single {
-        suffix: "G1-V14",
-        variant: "Lz78",
-        model_ty: "tai_p1::model::lz::Lz78Model",
-    },
-    BinSpec::Single {
-        suffix: "G1-V15",
-        variant: "CMix",
-        model_ty: "tai_p1::model::cm::CMixModel",
-    },
-    BinSpec::Single {
-        suffix: "G1-V16",
-        variant: "FxCmix",
-        model_ty: "tai_p1::model::cm::FxCmixModel",
-    },
+    // BinSpec::Single {
+    //     suffix: "G1-V1",
+    //     variant: "Order0",
+    //     model_ty: "tai_p1::model::order0::r#static::Order0Model",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V2",
+    //     variant: "Order1",
+    //     model_ty: "tai_p1::model::markov::Order1Model",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V3",
+    //     variant: "Order2",
+    //     model_ty: "tai_p1::model::markov::Order2Model",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V4",
+    //     variant: "Order3",
+    //     model_ty: "tai_p1::model::markov::Order3Model",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V5",
+    //     variant: "Order0Adaptive",
+    //     model_ty: "tai_p1::model::order0::adaptive::AdaptiveOrder0Model",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V6",
+    //     variant: "PpmLite",
+    //     model_ty: "tai_p1::model::ppm::PpmModel",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V7",
+    //     variant: "PpmZ",
+    //     model_ty: "tai_p1::model::ppm::PpmzModel",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V8",
+    //     variant: "FenwickOrder0",
+    //     model_ty: "tai_p1::model::fenwick::FenwickOrder0Model",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V9",
+    //     variant: "FenwickOrder1",
+    //     model_ty: "tai_p1::model::fenwick::FenwickOrder1Model",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V10",
+    //     variant: "FenwickOrder2",
+    //     model_ty: "tai_p1::model::fenwick::FenwickOrder2Model",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V11",
+    //     variant: "PpmD",
+    //     model_ty: "tai_p1::model::ppm::PpmdModel",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V12",
+    //     variant: "PpmStar",
+    //     model_ty: "tai_p1::model::ppm::PpmStarModel",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V13",
+    //     variant: "Lz77",
+    //     model_ty: "tai_p1::model::lz::Lz77Model",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V14",
+    //     variant: "Lz78",
+    //     model_ty: "tai_p1::model::lz::Lz78Model",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V15",
+    //     variant: "CMix",
+    //     model_ty: "tai_p1::model::cm::CMixModel",
+    // },
+    // BinSpec::Single {
+    //     suffix: "G1-V16",
+    //     variant: "FxCmix",
+    //     model_ty: "tai_p1::model::cm::FxCmixModel",
+    // },
     BinSpec::Heuristic {
         suffix: "G1-V18",
         variant: "HeuristicFast",

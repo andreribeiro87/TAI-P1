@@ -12,7 +12,6 @@
 //! | [`mtf::MtfTransformation`] | Move-To-Front - converts clustered bytes to small integers |
 //! | [`rle::RleTransformation`] | Run-Length Encoding - collapses zero runs |
 //! | [`delta::DeltaTransformation`] | Delta Encoding - differencing for numerical data |
-//! | [`repair::RepairTransformation`] | Re-Pair - grammar-based compression |
 //! | [`wfc::WfcTransformation`] | Weighted-frequency-count style rank coding after BWT |
 //! | [`color::ColorTransform`] | Reversible YCoCg-R decorrelation for RGB/RGBA-like data |
 //! | [`image_native::ImageNativeStillTransform`] | Decode supported still images to raw pixels and emit canonical PNG on inverse |
@@ -45,7 +44,6 @@ pub mod image_native;
 pub mod learned_reorder;
 pub mod mtf;
 pub mod predictor;
-pub mod repair;
 pub mod rle;
 pub mod stereo;
 pub mod wavelet;
@@ -126,7 +124,6 @@ pub fn inverse_by_kind(
             }
             Ok(delta::DeltaTransformation::xor().inverse(data, metadata))
         }
-        TransformationKind::Repair => Ok(repair::RepairTransformation {}.inverse(data, metadata)),
         TransformationKind::Wfc => Ok(wfc::WfcTransformation {}.inverse(data, metadata)),
         TransformationKind::ColorYCoCg => {
             if metadata.is_empty() {
@@ -208,7 +205,6 @@ define_transformation_kind! {
     DeltaFirstOrder = 3,
     DeltaSecondOrder = 4,
     DeltaXor = 5,
-    Repair = 6,
     Wfc = 7,
     ColorYCoCg = 8,
     RowPredictor = 9,

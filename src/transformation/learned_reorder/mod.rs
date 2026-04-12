@@ -109,7 +109,6 @@ mod tests {
         assert!(policy.actions.contains(&TransformAction::Bwt));
         assert!(policy.actions.contains(&TransformAction::Mtf));
         assert!(policy.actions.contains(&TransformAction::Rle));
-        assert!(!policy.actions.contains(&TransformAction::Repair));
     }
 
     #[test]

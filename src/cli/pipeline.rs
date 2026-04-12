@@ -12,7 +12,6 @@ use tai_p1::{
         learned_reorder::{TransformAction, select_transformations},
         mtf::MtfTransformation,
         predictor::RowPredictorTransformation,
-        repair::RepairTransformation,
         rle::RleTransformation,
         stereo::StereoMidSideTransform,
         wavelet::Wavelet53Transformation,
@@ -31,7 +30,6 @@ pub fn action_to_boxed(a: &TransformAction) -> Box<dyn Transformation> {
         TransformAction::DeltaFirstOrder => Box::new(DeltaTransformation::first_order()),
         TransformAction::DeltaSecondOrder => Box::new(DeltaTransformation::second_order()),
         TransformAction::DeltaXor => Box::new(DeltaTransformation::xor()),
-        TransformAction::Repair => Box::new(RepairTransformation {}),
         TransformAction::BcjX86 => Box::new(BcjX86Transformation {}),
         TransformAction::ColorYCoCg => Box::new(ColorTransform {}),
         TransformAction::RowPredictor => Box::new(RowPredictorTransformation {}),
@@ -52,7 +50,6 @@ pub fn cli_transform_to_action(transform: CliTransform) -> Option<TransformActio
         CliTransform::Delta1 => Some(TransformAction::DeltaFirstOrder),
         CliTransform::Delta2 => Some(TransformAction::DeltaSecondOrder),
         CliTransform::DeltaXor => Some(TransformAction::DeltaXor),
-        CliTransform::Repair => Some(TransformAction::Repair),
         CliTransform::ColorYcocg => Some(TransformAction::ColorYCoCg),
         CliTransform::RowPredictor => Some(TransformAction::RowPredictor),
         CliTransform::BytePlane => Some(TransformAction::BytePlane),
@@ -92,9 +89,6 @@ pub fn boxed_transform_pipeline(spec: &[CliTransform]) -> Vec<Box<dyn Transforma
             }
             CliTransform::DeltaXor => {
                 Some(Box::new(DeltaTransformation::xor()) as Box<dyn Transformation>)
-            }
-            CliTransform::Repair => {
-                Some(Box::new(RepairTransformation {}) as Box<dyn Transformation>)
             }
             CliTransform::ColorYcocg => {
                 Some(Box::new(ColorTransform {}) as Box<dyn Transformation>)

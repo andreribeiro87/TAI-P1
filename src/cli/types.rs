@@ -80,7 +80,6 @@ pub enum CliTransform {
     Delta1,
     Delta2,
     DeltaXor,
-    Repair,
     ColorYcocg,
     ImageNativeStill,
     RowPredictor,

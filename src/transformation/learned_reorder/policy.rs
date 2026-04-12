@@ -17,9 +17,8 @@ use super::weights::{
 use crate::transformation::{
     Transformation, apply_forward_chain, bcj::BcjX86Transformation, bwt::BwtM03Transformation,
     byte_plane::BytePlaneTransform, color::ColorTransform, delta::DeltaTransformation,
-    mtf::MtfTransformation, predictor::RowPredictorTransformation, repair::RepairTransformation,
-    rle::RleTransformation, stereo::StereoMidSideTransform, wavelet::Wavelet53Transformation,
-    wfc::WfcTransformation,
+    mtf::MtfTransformation, predictor::RowPredictorTransformation, rle::RleTransformation,
+    stereo::StereoMidSideTransform, wavelet::Wavelet53Transformation, wfc::WfcTransformation,
 };
 use crate::{compress::compress_silent, model::ModelKind};
 use log::debug;
@@ -438,9 +437,6 @@ impl TransformPolicy {
                 }
                 TransformAction::DeltaXor => {
                     Box::new(DeltaTransformation::xor()) as Box<dyn Transformation>
-                }
-                TransformAction::Repair => {
-                    Box::new(RepairTransformation {}) as Box<dyn Transformation>
                 }
                 TransformAction::BcjX86 => {
                     Box::new(BcjX86Transformation {}) as Box<dyn Transformation>

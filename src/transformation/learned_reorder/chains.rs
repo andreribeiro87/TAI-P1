@@ -9,7 +9,6 @@ pub enum TransformAction {
     DeltaFirstOrder,
     DeltaSecondOrder,
     DeltaXor,
-    Repair,
     BcjX86,
     ColorYCoCg,
     RowPredictor,
