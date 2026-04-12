@@ -1,0 +1,12 @@
+\section{Additional Contributions}
+\label{sec:extras}
+
+\subsection{Forked arithmetic-coding crate}
+
+The arithmetic-coding stage relies on a fork of the open-source Rust crate originally authored by Daniel Eades.\footnote{Original: \url{https://crates.io/crates/arithmetic-coding}} Our fork is available at \url{https://github.com/andreribeiro87/arithmetic-coding} and introduces three categories of changes.
+
+First, the \texttt{Model} trait was changed from immutable (\texttt{\&self}) to mutable (\texttt{\&mut self}) references, since our adaptive models update internal state during \texttt{probability} and \texttt{update} calls. Second, a positional index (\texttt{index: u32}) was threaded through all encode/decode/model methods so that position-aware models such as the glibc LCG predictor can condition on the current stream offset. Third, three methods were added to support dynamic alphabets (Section~\ref{sec:dynamic-alphabet}): \texttt{alphabet()}, \texttt{add\_symbol\_to\_alphabet()}, and \texttt{alphabet\_additions()}. The encoder inserts unseen symbols on the fly, and the decoder replays the same additions from the recorded position map. Additional changes include encoder-side optimizations that reduced encoding time by approximately 33\%.
+
+\subsection{Python bindings}
+
+A companion package, \texttt{tai-p1-py},\footnote{\url{https://pypi.org/project/tai-p1-py/}} exposes the Rust transforms and feature extraction to Python via PyO3. It provides a wrapper to this compressor crate, allowing to perform the actions implemented in this project using Python code. This allows to streamline the ML training process by invoking Rust transforms directly from Python, without needing to reimplement them in a separate Python codebase.

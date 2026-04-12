@@ -1,8 +1,26 @@
-\section{Machine Learning approaches}
-\lipsum[1]
+\section{Machine Learning Approaches}
+\label{sec:ml}
 
-\subsection{Multi Layer Perceptron (MLP)}
-\lipsum[1]
+With a large portfolio of transforms and models, selecting the best combination is a non-trivial combinatorial problem. We train two XGBoost gradient-boosted tree classifiers that learn to predict the optimal pipeline components from statistical features extracted from the data. These selectors power the heuristic modes described in Section~\ref{sec:heuristic}.
 
-\subsection{XGBoost}
-\lipsum[1]
+\subsection{Transform chain selection}
+\label{sec:ml:reorder}
+
+The first task predicts which transform chain (e.g., BWT $\to$ MTF $\to$ RLE) minimizes compressed output size, formulated as multiclass classification over candidate chains.
+
+Regarding features, each block is characterized by a 38-dimensional vector: Shannon entropy (normalized), run density and longest-run length, byte histogram variance, bigram variance, ASCII ratio, BWT benefit estimate, null-byte and high-byte densities, unique byte count, first and last byte values, four coarse and eight fine histogram bins, byte mean and standard deviation, log-scaled block length, runs per byte, first-order ($H_1$) and second-order ($H_2$) conditional entropies, ratios $H_1/H_0$ and $H_2/H_1$, and two LZ77 features (match ratio and mean match length). First-order and second-order entropies are as relevant as Shannon entropy as per Jamalidinan \textit{et. al.} \cite{jamalidinan2025floatingpointdatatransformationlossless}, because it captures more nuanced dependencies in the data which better reflect compression potential. Features are computed consistently in both Python (training) and Rust (inference) via shared bindings (\texttt{tai-p1-py}).
+
+XGBoost~\cite{chen2016xgboost} builds an additive ensemble of decision trees, each fit to the residuals of the prior ensemble, minimizing the softmax cross-entropy objective. Labels are obtained empirically: each corpus chunk is compressed under every candidate chain, and the chain yielding the smallest output is the ground truth. Results are cached as Parquet files for reuse. Training uses approximately 5\,000 chunks from the Silesia corpus with 90/10 train/validation splits and inverse-frequency class weighting. Two separate models are trained for text and image domains using identical features but domain-specific data.
+
+When it comes to results, the selector achieves a top-1 accuracy of 49.4\% and top-3 accuracy of 95.8\% across 12 candidate chains. The modest top-1 reflects inherent ambiguity (several chains often produce nearly identical sizes), while the top-3 accuracy ensures the best or near-best chain is nearly always among the evaluated candidates. Per-class accuracy varies: BWT-only at 94.1\%, delta at 91.7\%, while BWT+MTF combinations are around 44--47\%.
+
+An earlier Multi-Layer Perceptron (two layers, 64 hidden units) achieved only 30\% top-1 accuracy, consistent with the finding~\cite{grinsztajn2022tree} that tree-based models outperform neural networks on small tabular datasets. It was replaced by XGBoost.
+
+\subsection{Compression model selection}
+\label{sec:ml:model}
+
+The second task selects the best compression model for already-transformed data. For each of 17 candidate models, an XGBoost regressor predicts the expected compression cost; the model with the lowest predicted cost is selected.
+
+The same 38-dimensional vector is used, but computed on transformed data, since the transform chain alters the statistical profile. Labels are obtained by compressing each chunk with every candidate model via Rust bindings. One regressor is trained per candidate, each predicting cost from the feature vector.
+
+The model selector achieves top-1 accuracy of 89.0\% and tolerant top-1 of 95.1\%. The Kendall rank correlation $\tau$ of 0.946 indicates highly faithful ordering. NDCG@3 of 0.999 confirms the top-3 predictions are nearly always correct, and oracle regret is only 0.004, meaning the compression loss from trusting the selector over the true oracle is negligible.

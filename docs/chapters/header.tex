@@ -1,0 +1,24 @@
+\section{Compressed File Format}
+\label{sec:header}
+
+The compressor produces files in two formats, identified by their magic bytes: \texttt{TAI1} for sequential archives and \texttt{TAI2} for parallel (chunked) archives.
+
+\subsection{Sequential format (TAI1)}
+
+A sequential archive consists of a single header followed by the arithmetic-coded payload. The header is laid out in little-endian byte order as follows:
+
+\begin{enumerate}
+  \item \textbf{Magic} (4 bytes): the ASCII string \texttt{TAI1}.
+  \item \textbf{Model kind} (1 byte): a discriminant identifying which probability model was used (e.g., PPM-D, FxCmix, glibc LCG).
+  \item \textbf{Original size} (4 bytes): the uncompressed length in bytes, stored as a 32-bit unsigned integer.
+  \item \textbf{Transformation count} (1 byte): the number of transform stages applied.
+  \item \textbf{Per-transform records}: for each applied transform, the header stores a 1-byte transform identifier, a 4-byte metadata length, and the metadata blob itself. Metadata contents are transform-specific: for example, BWT stores the end-of-block index.
+  \item \textbf{Alphabet} (2-byte length prefix + data): the sorted list of unique byte values present in the transformed stream. This is the dynamic alphabet described in Section~\ref{sec:dynamic-alphabet}.
+  \item \textbf{Model metadata} (2-byte length prefix + data): opaque per-model data. The static Order-0 model stores its frequency table here; most adaptive models leave this field empty.
+\end{enumerate}
+
+The decompressor reads this header, reconstructs the model and alphabet, decodes the payload via arithmetic decoding, and applies the inverse transforms in reverse order. Because every adaptive model is initialized solely from the alphabet and decoded stream, no model weights are stored in the archive. The SHA-256 integrity check is performed on the final output to ensure lossless reconstruction.
+
+\subsection{Parallel format (TAI2)}
+
+The parallel format, used by the \textit{Fast} heuristic mode, begins with the 4-byte magic \texttt{TAI2} followed by a 4-byte block count. Each block is then stored as a 4-byte compressed length followed by a complete TAI1 archive (header and payload). This design allows each block to carry its own model kind, alphabet, and transform metadata independently, and enables the decompressor to decode blocks in parallel using Rayon.

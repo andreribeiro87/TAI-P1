@@ -1,2 +1,36 @@
 \section{Benchmark}
-\lipsum[1]
+\label{sec:benchmark}
+
+The benchmark evaluates all models and the four heuristic modes on eight corpus files (A through H), covering text, binary, pseudo-random, and structured data. Each configuration records compression ratio, bits per byte, compression and decompression times, and a SHA-256 lossless check (100\% pass rate). External baselines include gzip, bzip2, xz, lzma, and zstd at various levels, all run under identical conditions.
+
+Table~\ref{tab:benchmark} presents results for the heuristic modes and relevant baselines, sorted by weighted-mean compression ratio (files weighted by size).
+
+\begin{table}[ht]
+  \centering
+  \small
+  \begin{tabular}{@{}lccc@{}}
+    \toprule
+    Model & WMean Ratio & WMean bpb & Med. Total (s) \\
+    \midrule
+    Heuristic-Accurate    & 3.87 & 3.23 & 4.33 \\
+    Heuristic-Normal-Acc. & 3.75 & 3.32 & 2.48 \\
+    Heuristic-Normal-Fast & 3.60 & 3.88 & 1.43 \\
+    Heuristic-Fast        & 3.17 & 4.20 & 0.45 \\
+    \midrule
+    lzma-9               & 2.60 & 4.35 & 0.20 \\
+    xz-9                 & 2.60 & 4.33 & 0.17 \\
+    bzip2-9              & 2.54 & 4.39 & 0.09 \\
+    zstd-19              & 2.49 & 4.48 & 0.11 \\
+    gzip-9               & 2.16 & 4.74 & 0.04 \\
+    zstd-1               & 2.07 & 4.79 & 0.01 \\
+    gzip-1               & 1.97 & 4.93 & 0.02 \\
+    \bottomrule
+  \end{tabular}
+  \vspace{0.5em}
+  \caption{Benchmark results on the eight-file corpus, sorted by weighted-mean compression ratio. Times are median total (compression + decompression).}
+  \label{tab:benchmark}
+\end{table}
+
+Heuristic-Accurate achieves a weighted-mean ratio of 3.87 (3.23 bpb), outperforming xz-9 (2.60) by approximately 49\%. This advantage costs a median total time of 4.33~s, slower than sub-second baselines but practical for offline use. Heuristic-Normal-Fast offers an attractive trade-off at 3.60 ratio in 1.43~s, and Heuristic-Fast delivers 3.17 in 0.45~s, competitive with lzma and xz.
+
+Among individual models, the glibc model on file~D achieves 9.58:1 (0.84 bpb), where all other tools, including external baselines, achieve negligible compression. FxCmix and CMix rank among the best on text files, while PPM-Z achieves the best single-model median ratio (2.55) at higher time cost (9.6~s). The heuristic modes outperform all fixed-algorithm baselines because the XGBoost selectors route each file to its most appropriate transform-model combination.

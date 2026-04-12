@@ -1,2 +1,6 @@
 \section{Conclusion}
-\lipsum[1]
+\label{sec:conclusion}
+
+This report presented NEXUS-COMPRESS, a lossless data compression system in Rust combining a diverse portfolio of probability models with machine-learning-guided pipeline selection. The system implements 16 compression models spanning order-0 histograms, Markov chains, four PPM variants, Fenwick-tree models, LZ77/LZ78, two context-mixing models, and a specialized glibc LCG predictor. Fourteen transforms are automatically composed into chains by an XGBoost classifier, while a second XGBoost model selects the most suitable compression model for each transformed block.
+
+The ML selectors proved effective: the transform chain selector achieves 95.8\% top-3 accuracy, while the model selector reaches 89.0\% top-1 accuracy with negligible oracle regret. On the eight-file corpus, Heuristic-Accurate achieves a weighted-mean ratio of 3.87. The fork of the arithmetic-coding crate (Section~\ref{sec:extras}) introduced mutable model references, positional indexing, and dynamic alphabet support, enabling rapid model experimentation while guaranteeing bit-exact decompressor symmetry. The Python bindings package further streamlined ML training by invoking Rust transforms directly.

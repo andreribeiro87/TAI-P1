@@ -10,11 +10,21 @@
 \usepackage{amsfonts}       % blackboard math symbols
 \usepackage{nicefrac}       % compact symbols for 1/2, etc.
 \usepackage{microtype}      % microtypography
-\usepackage{lipsum}
 \usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{multirow}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=black,
+  citecolor=black,
+  filecolor=black,
+  urlcolor=black,
+}
+
 \graphicspath{ {./images/} }
 
-\title{TAI Project 1}
+\title{NEXUS-COMPRESS: A Machine-Learning-Guided Lossless Data Compression System}
 
 \author{
   André Ribeiro \\
@@ -39,14 +49,30 @@
 \begin{document}
 \maketitle
 \begin{abstract}
-  \lipsum[1]
+  This report presents NEXUS-COMPRESS, a general-purpose lossless data compression tool
+  implemented in Rust. The system separates the compression pipeline into two stages:
+  a modeling component that estimates probability distributions for the next symbol, and
+  an arithmetic coding stage that maps those probabilities to a compressed bitstream.
+  We implement a diverse portfolio of statistical models, ranging from order-0 histograms
+  and Markov chains to PPM variants, LZ-family coders, and context-mixing models.
+  A dedicated predictor for glibc-style pseudo-random byte streams based on the underlying
+  linear congruential generator is also presented. Preprocessing transforms, including
+  the Burrows-Wheeler Transform, Move-To-Front coding, Run-Length Encoding, and
+  image-specific pipelines, are automatically selected by XGBoost classifiers trained
+  on block-level statistical features. A second XGBoost model selects the best
+  compression model for each input. Evaluated on a benchmark corpus of eight files,
+  the heuristic-accurate configuration achieves a weighted-mean compression ratio of
+  3.87 and 3.23 bits per byte, outperforming standard tools such as gzip, bzip2,
+  and zstd at comparable or better decompression speeds.
 \end{abstract}
 
 \input{chapters/introduction}
 \input{chapters/models}
 \input{chapters/transformations}
+\input{chapters/header}
 \input{chapters/ml}
 \input{chapters/benchmark}
+\input{chapters/extras}
 \input{chapters/conclusion}
 
 \bibliographystyle{unsrt}

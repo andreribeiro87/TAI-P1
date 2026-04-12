@@ -1,11 +1,14 @@
 \section{Transformations}
-\lipsum[1]
+\label{sec:transforms}
 
-\subsection{Text-tailored transformations}
-\lipsum[1]
+Preprocessing transforms reshape input data before it reaches the probability models, reducing effective entropy. Each transform has a forward and inverse operation, and the applied chain is recorded in the compressed header so that the decompressor can invert it. Transforms are organized into three families based on data type.
 
-\subsection{Binary-tailored transformations}
-\lipsum[1]
+\subsection{Text and binary tailored transformations}
+
+The Burrows-Wheeler Transform (BWT) permutes the input by sorting all cyclic rotations and extracting the last column, clustering bytes with similar contexts into runs. The implementation uses prefix-doubling suffix array construction in $O(n \log n)$ time. Move-To-Front (MTF) coding then converts the BWT output into a sequence dominated by small integers by encoding each byte as its rank in a recency-sorted list. Run-Length Encoding (RLE) collapses consecutive runs of identical bytes using an escape-byte protocol, applied selectively when zero-run density is high.
+
+Delta encoding computes first-order, second-order, or XOR differences between consecutive bytes, useful for numerical data. The Weighted Frequency Count (WFC) transform provides an alternative to MTF, ranking symbols by frequency rather than recency. The x86 BCJ filter normalizes relative addresses in x86 branch instructions, deduplicating recurring branch targets in executables.
 
 \subsection{Image-tailored transformations}
-\lipsum[1]
+
+The YCoCg-R color decorrelation transform converts RGB/RGBA pixels into a reversible luminance-chrominance representation, reducing inter-channel correlation. The row predictor applies PNG-style filters (Sub, Average, Paeth) to image rows, replacing pixels with low-entropy residuals. The stereo mid/side transform targets 16-bit interleaved stereo data, and the reversible 5/3 wavelet lifting decomposes 16-bit sample streams into sub-bands. The image native transform decodes common image formats to raw pixels, enabling downstream transforms to operate on uncompressed data.
