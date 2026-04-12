@@ -4,8 +4,8 @@ use tai_p1::{
     compress::compress,
     decompress::decompress,
     lcg::{create_lcg_with_seed, pack_u2},
-    model::ModelKind,
     mmap::mmap_read,
+    model::ModelKind,
     prng::analyze_glibc_random_bytes,
     transformation::Transformation,
 };
@@ -64,7 +64,13 @@ pub fn execute_compress(
         );
         apply_image_native_guard(image_native_guard, &data, img_plan, byte_plan)
     } else {
-        build_byte_exact_cli_plan(model.map(|a| a.into()), &input, &data, &transforms, auto_transforms)
+        build_byte_exact_cli_plan(
+            model.map(|a| a.into()),
+            &input,
+            &data,
+            &transforms,
+            auto_transforms,
+        )
     };
 
     let transform_refs: Vec<&dyn Transformation> =
@@ -73,7 +79,10 @@ pub fn execute_compress(
     if let Some((label, shortlist)) = &selected_plan.shortlist_label {
         println!("{label}: {}", shortlist_text(shortlist));
     }
-    println!("transform pipeline: {}", selected_plan.transform_names.join(" → "));
+    println!(
+        "transform pipeline: {}",
+        selected_plan.transform_names.join(" → ")
+    );
 
     let t0 = Instant::now();
     let compressed = compress(&data, selected_plan.model, &transform_refs).unwrap_or_else(|e| {
@@ -90,7 +99,8 @@ pub fn execute_compress(
     let ratio = data.len() as f64 / compressed.len() as f64;
     println!(
         "compressed  {} → {}  ({:.3} MB → {:.3} MB, ratio {ratio:.3}, {elapsed:.3?})",
-        input.display(), output.display(),
+        input.display(),
+        output.display(),
         data.len() as f64 / 1_048_576.0,
         compressed.len() as f64 / 1_048_576.0,
     );
@@ -113,7 +123,8 @@ pub fn execute_decompress(input: PathBuf, output: PathBuf) {
     });
     println!(
         "decompressed {} → {}  ({:.3} MB, {elapsed:.3?})",
-        input.display(), output.display(),
+        input.display(),
+        output.display(),
         decompressed.len() as f64 / 1_048_576.0,
     );
 }
@@ -128,11 +139,14 @@ pub fn execute_benchmark(
     smart: bool,
 ) {
     use tai_p1::benchmark::benchmark::{
-        ALL_MODELS, append_csv, generate_plots, read_csv, run_benchmarks,
-        run_external_benchmarks, write_csv,
+        ALL_MODELS, append_csv, generate_plots, read_csv, run_benchmarks, run_external_benchmarks,
+        write_csv,
     };
 
     println!("=== Arithmetic-Coding Benchmark ===\n");
+
+    fs::create_dir_all(&plots_dir)
+        .unwrap_or_else(|e| eprintln!("warning: cannot create '{plots_dir}': {e}"));
 
     let mut results = if smart {
         let already_done: HashSet<String> = if std::path::Path::new(&output).exists() {
@@ -187,7 +201,12 @@ pub fn execute_benchmark(
 
 pub fn execute_lcg(lcg_sub: LcgCommand) {
     match lcg_sub {
-        LcgCommand::Gen { idx, seed, count, output } => {
+        LcgCommand::Gen {
+            idx,
+            seed,
+            count,
+            output,
+        } => {
             let lcg = create_lcg_with_seed(seed)[idx as usize];
             let packed = pack_u2(lcg.take(count));
             fs::write(&output, packed).unwrap_or_else(|e| {
@@ -206,17 +225,23 @@ pub fn execute_lcg(lcg_sub: LcgCommand) {
             println!("post-warmup: {}", analysis.post_warmup_len);
             println!(
                 "lagged hits: {} / {} ({:.6}%)",
-                analysis.total_hits(), analysis.post_warmup_len,
+                analysis.total_hits(),
+                analysis.post_warmup_len,
                 analysis.hit_rate() * 100.0,
             );
             println!(
                 "candidate branch rates: base={:.6}% plus_one={:.6}%",
-                analysis.branch_zero_rate() * 100.0, analysis.branch_one_rate() * 100.0,
+                analysis.branch_zero_rate() * 100.0,
+                analysis.branch_one_rate() * 100.0,
             );
             println!("misses: {}", analysis.misses);
             println!(
                 "glibc-like lagged-byte generator: {}",
-                if analysis.is_confident_glibc_like() { "yes" } else { "no" }
+                if analysis.is_confident_glibc_like() {
+                    "yes"
+                } else {
+                    "no"
+                }
             );
             if analysis.is_confident_glibc_like() {
                 println!("recommended model: {}", ModelKind::GlibcRandByte.label());
@@ -237,8 +262,8 @@ fn apply_image_native_guard(
             std::process::exit(1);
         })
     });
-    let byte_len = measure_archive_len(data, byte_plan.model, &byte_plan.chain)
-        .unwrap_or_else(|err| {
+    let byte_len =
+        measure_archive_len(data, byte_plan.model, &byte_plan.chain).unwrap_or_else(|err| {
             eprintln!("error: {err}");
             std::process::exit(1);
         });

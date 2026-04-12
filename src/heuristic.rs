@@ -84,7 +84,6 @@ fn infer_with_empirical_selector(
         .take(shortlist_len)
         .map(|candidate| candidate.model_kind)
         .collect::<Vec<_>>();
-    let shortlist = enrich_shortlist(mode, shortlist);
 
     eprintln!(
         "[heuristic] shortlist ({} models for mode={:?}): {}",
@@ -187,21 +186,6 @@ fn fallback_shortlist_for_mode(mode: HeuristicMode) -> Vec<ModelKind> {
     }
 }
 
-fn enrich_shortlist(mode: HeuristicMode, shortlist: Vec<ModelKind>) -> Vec<ModelKind> {
-    let mut merged = shortlist;
-    if matches!(
-        mode,
-        HeuristicMode::NormalAccurate | HeuristicMode::Accurate
-    ) {
-        for candidate in fallback_shortlist_for_mode(mode) {
-            if !merged.contains(&candidate) {
-                merged.push(candidate);
-            }
-        }
-    }
-    merged
-}
-
 fn ranked_candidates_with_overrides(
     shortlist: &[ModelKind],
     ranked_candidates: &[(ModelKind, f32)],
@@ -255,8 +239,14 @@ fn evaluate_shortlist(
             |(trial_index, (transform_actions, model_kind, predicted_cost))| {
                 let chain = TransformPolicy::new(transform_actions.clone()).to_transformations();
                 let transform_refs: Vec<&dyn Transformation> =
-                    chain.iter().map(|item| item.as_ref()).collect();
+                chain.iter().map(|item| item.as_ref()).collect();
                 let compressed = compress_silent(sample, *model_kind, &transform_refs).ok()?;
+                println!("[pixa] trial {}: evaluating model='{:?}' \t transform_actions={:?}\t(compress={:.4})",
+                    trial_index,
+                    model_kind,
+                    transform_actions,
+                    sample.len() as f32 / compressed.len() as f32
+                );
                 Some((
                     transform_actions.clone(),
                     *model_kind,
