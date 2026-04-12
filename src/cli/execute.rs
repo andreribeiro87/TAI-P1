@@ -2,7 +2,7 @@ use std::{collections::HashSet, fs, path::PathBuf, time::Instant};
 
 use file_type::FileType;
 use tai_p1::{
-    compress::compress,
+    compress::{compress, compress_parallel},
     decompress::decompress,
     lcg::{create_lcg_with_seed, pack_u2},
     mmap::mmap_read,
@@ -126,10 +126,17 @@ pub fn execute_compress(
     );
 
     let t0 = Instant::now();
-    let compressed = compress(&data, selected_plan.model, &transform_refs).unwrap_or_else(|e| {
-        eprintln!("error: compression failed: {e}");
-        std::process::exit(1);
-    });
+    let compressed = match block_size {
+        Some(size) => compress_parallel(&data, selected_plan.model, size, &transform_refs)
+            .unwrap_or_else(|e| {
+                eprintln!("error: compression failed: {e}");
+                std::process::exit(1);
+            }),
+        None => compress(&data, selected_plan.model, &transform_refs).unwrap_or_else(|e| {
+            eprintln!("error: compression failed: {e}");
+            std::process::exit(1);
+        }),
+    };
     let elapsed = t0.elapsed();
 
     fs::write(&output, &compressed).unwrap_or_else(|e| {
