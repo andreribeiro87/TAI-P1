@@ -63,3 +63,5 @@ RWKV-compressor*.err
 *.tar.gz
 
 eda_output/**
+
+final-bins/**
