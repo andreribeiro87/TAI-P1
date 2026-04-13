@@ -63,38 +63,82 @@ const FXCMIX: ModelDef = ModelDef {
     kind: "FxCmix",
     model_type: "tai_p1::model::cm::FxCmixModel",
 };
+const CMIX: ModelDef = ModelDef {
+    kind: "CMix",
+    model_type: "tai_p1::model::cm::CMixModel",
+};
+const ORDER0_ADAPTIVE: ModelDef = ModelDef {
+    kind: "Order0Adaptive",
+    model_type: "tai_p1::model::order0::adaptive::AdaptiveOrder0Model",
+};
+const ORDER1: ModelDef = ModelDef {
+    kind: "Order1",
+    model_type: "tai_p1::model::markov::Order1Model",
+};
+const ORDER2: ModelDef = ModelDef {
+    kind: "Order2",
+    model_type: "tai_p1::model::markov::Order2Model",
+};
+const ORDER3: ModelDef = ModelDef {
+    kind: "Order3",
+    model_type: "tai_p1::model::markov::Order3Model",
+};
+const LZ77: ModelDef = ModelDef {
+    kind: "Lz77",
+    model_type: "tai_p1::model::lz::Lz77Model",
+};
+const LZ78: ModelDef = ModelDef {
+    kind: "Lz78",
+    model_type: "tai_p1::model::lz::Lz78Model",
+};
+
+const ALL_MODELS: &[ModelDef] = &[
+    GLIBC_RAND,
+    ORDER0,
+    ORDER0_ADAPTIVE,
+    ORDER1,
+    ORDER2,
+    ORDER3,
+    FENWICK0,
+    FENWICK1,
+    FENWICK2,
+    PPM_LITE,
+    PPM_Z,
+    PPM_D,
+    PPM_STAR,
+    LZ77,
+    LZ78,
+    CMIX,
+    FXCMIX,
+];
 
 const BINS: &[HeuristicBin] = &[
     HeuristicBin {
         suffix: "G1-V18",
         variant: "HeuristicFast",
         mode: "Fast",
-        models: &[GLIBC_RAND, ORDER0, FENWICK0, FENWICK1],
+        models: ALL_MODELS,
         default_model: "FenwickOrder1",
     },
     HeuristicBin {
         suffix: "G1-V19",
         variant: "HeuristicNormalFast",
         mode: "NormalFast",
-        models: &[GLIBC_RAND, ORDER0, FENWICK0, FENWICK1, FENWICK2],
+        models: ALL_MODELS,
         default_model: "FenwickOrder1",
     },
     HeuristicBin {
         suffix: "G1-V20",
         variant: "HeuristicNormalAccurate",
         mode: "NormalAccurate",
-        models: &[
-            GLIBC_RAND, FENWICK1, FENWICK2, PPM_LITE, PPM_Z, PPM_STAR, FXCMIX,
-        ],
+        models: ALL_MODELS,
         default_model: "FxCmix",
     },
     HeuristicBin {
         suffix: "G1-V21",
         variant: "HeuristicAccurate",
         mode: "Accurate",
-        models: &[
-            GLIBC_RAND, FENWICK1, FENWICK2, PPM_LITE, PPM_Z, PPM_D, PPM_STAR, FXCMIX,
-        ],
+        models: ALL_MODELS,
         default_model: "FxCmix",
     },
 ];
