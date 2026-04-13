@@ -6,12 +6,8 @@ on:
 
 jobs:
   build:
-    name: Build distribution on ${{ matrix.os }}
-    strategy:
-      matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
-    runs-on: ${{ matrix.os }}
-
+    name: Build distribution
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
         with:
@@ -37,14 +33,12 @@ jobs:
 
       - name: Build wheels
         run: uv run maturin build --release
-        env:
-          MACOSX_DEPLOYMENT_TARGET: "10.9"
         working-directory: tai-p1-py
 
       - name: Store the distribution packages
         uses: actions/upload-artifact@v7
         with:
-          name: tai-p1-py-wheels-${{ matrix.os }}-${{ strategy.job-index }}
+          name: tai-p1-py-wheels
           path: tai-p1-py/target/wheels/*.whl
 
   publish-to-pypi:
