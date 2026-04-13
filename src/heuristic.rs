@@ -258,12 +258,6 @@ fn evaluate_shortlist(
                 let transform_refs: Vec<&dyn Transformation> =
                 chain.iter().map(|item| item.as_ref()).collect();
                 let compressed = compress_silent(sample, *model_kind, &transform_refs).ok()?;
-                println!("[pixa] trial {}: evaluating model='{:?}' \t transform_actions={:?}\t(compress={:.4})",
-                    trial_index,
-                    model_kind,
-                    transform_actions,
-                    sample.len() as f32 / compressed.len() as f32
-                );
                 Some((
                     transform_actions.clone(),
                     *model_kind,
