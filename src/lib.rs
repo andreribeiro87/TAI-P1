@@ -38,7 +38,6 @@ pub mod header;
 pub mod heuristic;
 pub mod image_frontend;
 pub mod lcg;
-pub mod meta;
 pub mod mmap;
 pub mod model;
 pub mod prng;

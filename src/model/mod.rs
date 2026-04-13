@@ -44,15 +44,12 @@
 pub mod cm;
 pub mod feature_vec;
 pub mod fenwick;
-pub mod gated_mlp;
 pub mod glibc_rand;
 pub mod lz;
 pub mod markov;
 pub mod mondrian_forest;
-pub mod neural_apm;
 pub mod order0;
 pub mod ppm;
-pub mod rwkv;
 pub mod xgboost;
 
 use std::collections::HashMap;

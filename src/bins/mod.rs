@@ -1,12 +1,11 @@
 //! Shared logic for the per-model binary targets.
 //!
-//! [`runner`] exposes [`runner::run_compress`] and [`runner::run_decompress`]
-//! which are re-exported here for convenient access from each binary entry
-//! point (e.g. `use tai_p1::bins::{run_compress, run_decompress}`).
+//! The [`generated`] module provides generic, monomorphic helper functions
+//! for compress and decompress that avoid pulling in [`DynModel`] or the
+//! heuristic / XGBoost code paths.  Each generated binary stub in `src/bin/`
+//! inlines its own model-dispatch match with only the model types it needs,
+//! so the linker (with LTO) strips everything else.
 
 pub mod generated;
 
-pub use generated::{
-    named_heuristic_compress_main, named_heuristic_decompress_main, named_model_compress_main,
-    named_model_decompress_main,
-};
+pub use generated::{named_model_compress_main, named_model_decompress_main};

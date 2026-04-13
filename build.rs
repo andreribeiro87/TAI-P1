@@ -1,120 +1,101 @@
-//! Build script — generates the tiny per-model binary stubs in `src/bin/`.
+//! Build script — generates per-model binary stubs in `src/bin/`.
+//!
+//! Each heuristic mode gets a compressor and decompressor binary.
+//! Compressor stubs import only the model types the mode can select.
+//! Decompressor stubs import only the model types the mode can encounter
+//! in archives, and crucially do NOT import the heuristic / XGBoost code
+//! path so the linker (with LTO) strips the embedded weight data.
 
 use std::{fs, path::Path};
 
-enum BinSpec {
-    Single {
-        suffix: &'static str,
-        variant: &'static str,
-        model_ty: &'static str,
-    },
-    Heuristic {
-        suffix: &'static str,
-        variant: &'static str,
-        mode: &'static str,
-    },
+#[derive(Clone, Copy)]
+struct ModelDef {
+    kind: &'static str,
+    model_type: &'static str,
 }
 
-const BINS: &[BinSpec] = &[
-    // BinSpec::Single {
-    //     suffix: "G1-V1",
-    //     variant: "Order0",
-    //     model_ty: "tai_p1::model::order0::r#static::Order0Model",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V2",
-    //     variant: "Order1",
-    //     model_ty: "tai_p1::model::markov::Order1Model",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V3",
-    //     variant: "Order2",
-    //     model_ty: "tai_p1::model::markov::Order2Model",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V4",
-    //     variant: "Order3",
-    //     model_ty: "tai_p1::model::markov::Order3Model",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V5",
-    //     variant: "Order0Adaptive",
-    //     model_ty: "tai_p1::model::order0::adaptive::AdaptiveOrder0Model",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V6",
-    //     variant: "PpmLite",
-    //     model_ty: "tai_p1::model::ppm::PpmModel",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V7",
-    //     variant: "PpmZ",
-    //     model_ty: "tai_p1::model::ppm::PpmzModel",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V8",
-    //     variant: "FenwickOrder0",
-    //     model_ty: "tai_p1::model::fenwick::FenwickOrder0Model",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V9",
-    //     variant: "FenwickOrder1",
-    //     model_ty: "tai_p1::model::fenwick::FenwickOrder1Model",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V10",
-    //     variant: "FenwickOrder2",
-    //     model_ty: "tai_p1::model::fenwick::FenwickOrder2Model",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V11",
-    //     variant: "PpmD",
-    //     model_ty: "tai_p1::model::ppm::PpmdModel",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V12",
-    //     variant: "PpmStar",
-    //     model_ty: "tai_p1::model::ppm::PpmStarModel",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V13",
-    //     variant: "Lz77",
-    //     model_ty: "tai_p1::model::lz::Lz77Model",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V14",
-    //     variant: "Lz78",
-    //     model_ty: "tai_p1::model::lz::Lz78Model",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V15",
-    //     variant: "CMix",
-    //     model_ty: "tai_p1::model::cm::CMixModel",
-    // },
-    // BinSpec::Single {
-    //     suffix: "G1-V16",
-    //     variant: "FxCmix",
-    //     model_ty: "tai_p1::model::cm::FxCmixModel",
-    // },
-    BinSpec::Heuristic {
+#[derive(Clone, Copy)]
+struct HeuristicBin {
+    suffix: &'static str,
+    variant: &'static str,
+    mode: &'static str,
+    models: &'static [ModelDef],
+    default_model: &'static str,
+}
+
+const GLIBC_RAND: ModelDef = ModelDef {
+    kind: "GlibcRandByte",
+    model_type: "tai_p1::model::glibc_rand::GlibcRandByteModel",
+};
+const ORDER0: ModelDef = ModelDef {
+    kind: "Order0",
+    model_type: "tai_p1::model::order0::r#static::Order0Model",
+};
+const FENWICK0: ModelDef = ModelDef {
+    kind: "FenwickOrder0",
+    model_type: "tai_p1::model::fenwick::FenwickOrder0Model",
+};
+const FENWICK1: ModelDef = ModelDef {
+    kind: "FenwickOrder1",
+    model_type: "tai_p1::model::fenwick::FenwickOrder1Model",
+};
+const FENWICK2: ModelDef = ModelDef {
+    kind: "FenwickOrder2",
+    model_type: "tai_p1::model::fenwick::FenwickOrder2Model",
+};
+const PPM_LITE: ModelDef = ModelDef {
+    kind: "PpmLite",
+    model_type: "tai_p1::model::ppm::PpmModel",
+};
+const PPM_Z: ModelDef = ModelDef {
+    kind: "PpmZ",
+    model_type: "tai_p1::model::ppm::PpmzModel",
+};
+const PPM_D: ModelDef = ModelDef {
+    kind: "PpmD",
+    model_type: "tai_p1::model::ppm::PpmdModel",
+};
+const PPM_STAR: ModelDef = ModelDef {
+    kind: "PpmStar",
+    model_type: "tai_p1::model::ppm::PpmStarModel",
+};
+const FXCMIX: ModelDef = ModelDef {
+    kind: "FxCmix",
+    model_type: "tai_p1::model::cm::FxCmixModel",
+};
+
+const BINS: &[HeuristicBin] = &[
+    HeuristicBin {
         suffix: "G1-V18",
         variant: "HeuristicFast",
         mode: "Fast",
+        models: &[GLIBC_RAND, ORDER0, FENWICK0, FENWICK1],
+        default_model: "FenwickOrder1",
     },
-    BinSpec::Heuristic {
+    HeuristicBin {
         suffix: "G1-V19",
         variant: "HeuristicNormalFast",
         mode: "NormalFast",
+        models: &[GLIBC_RAND, ORDER0, FENWICK0, FENWICK1, FENWICK2],
+        default_model: "FenwickOrder1",
     },
-    BinSpec::Heuristic {
+    HeuristicBin {
         suffix: "G1-V20",
         variant: "HeuristicNormalAccurate",
         mode: "NormalAccurate",
+        models: &[
+            GLIBC_RAND, FENWICK1, FENWICK2, PPM_LITE, PPM_Z, PPM_STAR, FXCMIX,
+        ],
+        default_model: "FxCmix",
     },
-    BinSpec::Heuristic {
+    HeuristicBin {
         suffix: "G1-V21",
         variant: "HeuristicAccurate",
         mode: "Accurate",
+        models: &[
+            GLIBC_RAND, FENWICK1, FENWICK2, PPM_LITE, PPM_Z, PPM_D, PPM_STAR, FXCMIX,
+        ],
+        default_model: "FxCmix",
     },
 ];
 
@@ -125,81 +106,162 @@ fn main() {
         std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is always set by Cargo");
     let bin_dir = Path::new(&manifest_dir).join("src").join("bin");
 
-    for spec in BINS {
-        let suffix = spec.suffix();
+    for bin in BINS {
         write_if_changed(
-            &bin_dir.join(format!("{suffix}-C.rs")),
-            &compress_stub(spec),
+            &bin_dir.join(format!("{}-C.rs", bin.suffix)),
+            &compress_stub(bin),
         );
         write_if_changed(
-            &bin_dir.join(format!("{suffix}-D.rs")),
-            &decompress_stub(spec),
+            &bin_dir.join(format!("{}-D.rs", bin.suffix)),
+            &decompress_stub(bin),
         );
     }
 }
 
-impl BinSpec {
-    fn suffix(&self) -> &'static str {
-        match self {
-            Self::Single { suffix, .. } | Self::Heuristic { suffix, .. } => suffix,
-        }
-    }
+fn compress_stub(bin: &HeuristicBin) -> String {
+    let match_arms = bin
+        .models
+        .iter()
+        .map(|m| {
+            format!(
+                "        tai_p1::model::ModelKind::{kind} => \
+                 tai_p1::bins::generated::heuristic_compress::<{ty}>(\
+                 &data, tai_p1::model::ModelKind::{kind}, transform_actions.clone(), plan.parallel_block_size),",
+                kind = m.kind,
+                ty = m.model_type,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 
-    fn variant(&self) -> &'static str {
-        match self {
-            Self::Single { variant, .. } | Self::Heuristic { variant, .. } => variant,
-        }
-    }
-}
-
-fn compress_stub(spec: &BinSpec) -> String {
-    let body = match spec {
-        BinSpec::Single {
-            variant, model_ty, ..
-        } => format!(
-            "tai_p1::bins::generated::named_model_compress_main::<{model_ty}>(tai_p1::model::ModelKind::{variant});"
-        ),
-        BinSpec::Heuristic { mode, .. } => format!(
-            "tai_p1::bins::generated::named_heuristic_compress_main(tai_p1::heuristic::HeuristicMode::{mode});"
-        ),
-    };
+    let supported = bin
+        .models
+        .iter()
+        .map(|m| format!("tai_p1::model::ModelKind::{}", m.kind))
+        .collect::<Vec<_>>()
+        .join(" | ");
 
     format!(
-        "// @generated by build.rs — edit BINS there, not this file.\n\
-         // Binary: {}-C  →  model selector: {}\n\
-         fn main() {{\n\
-         \x20\x20\x20\x20{body}\n\
-         }}\n",
-        spec.suffix(),
-        spec.variant(),
+        r#"// @generated by build.rs — edit BINS there, not this file.
+// Binary: {suffix}-C  →  heuristic mode: {mode}, model selector: {variant}
+fn main() {{
+    let (input, output) = tai_p1::bins::generated::parse_paths();
+
+    let data = tai_p1::bins::generated::read_input(&input)
+        .unwrap_or_else(|e| tai_p1::bins::generated::exit_with_error(e));
+
+    let input_string = input.to_string_lossy();
+    let plan = tai_p1::heuristic::infer_compression_plan(
+        &input_string,
+        tai_p1::heuristic::HeuristicMode::{mode},
+    );
+
+    let resolved = if matches!(plan.model, {supported}) {{
+        plan.model
+    }} else {{
+        plan.shortlist
+            .iter()
+            .find(|m| matches!(m, {supported}))
+            .copied()
+            .unwrap_or(tai_p1::model::ModelKind::{default_model})
+    }};
+
+    let transform_actions = if let Some(actions) = plan.transform_actions {{
+        actions
+    }} else if resolved.prefers_identity_transform() {{
+        Vec::new()
+    }} else {{
+        tai_p1::transformation::learned_reorder::select_transformations(&data)
+    }};
+
+    let result = match resolved {{
+{match_arms}
+        other => Err(tai_p1::bins::generated::unsupported_model_error(other)),
+    }};
+
+    let compressed = result
+        .unwrap_or_else(|e| tai_p1::bins::generated::exit_with_error(e));
+    tai_p1::bins::generated::write_output(&output, &compressed)
+        .unwrap_or_else(|e| tai_p1::bins::generated::exit_with_error(e));
+
+    let ratio = if compressed.is_empty() {{
+        0.0
+    }} else {{
+        data.len() as f64 / compressed.len() as f64
+    }};
+    println!("model: {{}}", resolved.label());
+    if let Some(block_size) = plan.parallel_block_size {{
+        println!("parallel block size: {{block_size}}");
+    }}
+    println!(
+        "compressed {{}} -> {{}} ({{:.3}} MB -> {{:.3}} MB, ratio {{ratio:.3}})",
+        input.display(),
+        output.display(),
+        data.len() as f64 / 1_048_576.0,
+        compressed.len() as f64 / 1_048_576.0,
+    );
+}}
+"#,
+        suffix = bin.suffix,
+        mode = bin.mode,
+        variant = bin.variant,
+        supported = supported,
+        default_model = bin.default_model,
+        match_arms = match_arms,
     )
 }
 
-fn decompress_stub(spec: &BinSpec) -> String {
-    let body = match spec {
-        BinSpec::Single {
-            variant, model_ty, ..
-        } => format!(
-            "tai_p1::bins::generated::named_model_decompress_main::<{model_ty}>(tai_p1::model::ModelKind::{variant});"
-        ),
-        BinSpec::Heuristic { mode, .. } => format!(
-            "tai_p1::bins::generated::named_heuristic_decompress_main(tai_p1::heuristic::HeuristicMode::{mode});"
-        ),
-    };
+fn decompress_stub(bin: &HeuristicBin) -> String {
+    let match_arms = bin
+        .models
+        .iter()
+        .map(|m| {
+            format!(
+                "            tai_p1::model::ModelKind::{kind} => \
+                 tai_p1::bins::generated::decompress_from_header::<{ty}>(header, cursor),",
+                kind = m.kind,
+                ty = m.model_type,
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 
     format!(
-        "// @generated by build.rs — edit BINS there, not this file.\n\
-         // Binary: {}-D  →  allowed model selector: {}\n\
-         fn main() {{\n\
-         \x20\x20\x20\x20{body}\n\
-         }}\n",
-        spec.suffix(),
-        spec.variant(),
+        r#"// @generated by build.rs — edit BINS there, not this file.
+// Binary: {suffix}-D  →  allowed models for: heuristic mode {mode}, selector: {variant}
+fn main() {{
+    let (input, output) = tai_p1::bins::generated::parse_paths();
+
+    let data = tai_p1::bins::generated::read_input(&input)
+        .unwrap_or_else(|e| tai_p1::bins::generated::exit_with_error(e));
+
+    let decompressed =
+        tai_p1::bins::generated::decompress_with_dispatch(&data, |header, cursor| {{
+            match header.model_kind {{
+{match_arms}
+                other => Err(tai_p1::bins::generated::unsupported_model_error(other)),
+            }}
+        }})
+        .unwrap_or_else(|e| tai_p1::bins::generated::exit_with_error(e));
+
+    tai_p1::bins::generated::write_output(&output, &decompressed)
+        .unwrap_or_else(|e| tai_p1::bins::generated::exit_with_error(e));
+
+    println!(
+        "decompressed {{}} -> {{}} ({{:.3}} MB)",
+        input.display(),
+        output.display(),
+        decompressed.len() as f64 / 1_048_576.0,
+    );
+}}
+"#,
+        suffix = bin.suffix,
+        mode = bin.mode,
+        variant = bin.variant,
+        match_arms = match_arms,
     )
 }
 
-/// Writes `content` to `path` only when the file does not already hold the
-/// exact same bytes, avoiding unnecessary recompilation of unchanged stubs.
 fn write_if_changed(path: &Path, content: &str) {
     if fs::read_to_string(path).ok().as_deref() == Some(content) {
         return;
