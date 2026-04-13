@@ -1,5 +1,0 @@
-[target.x86_64-unknown-linux-gnu]
-rustflags = [
-    "-Zfmt-debug=none",
-    "-Zlocation-detail=none",
-]
