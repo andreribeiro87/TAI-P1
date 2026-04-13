@@ -37,6 +37,8 @@ jobs:
 
       - name: Build wheels
         run: uv run maturin build --release
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "10.9"
         working-directory: tai-p1-py
 
       - name: Store the distribution packages
