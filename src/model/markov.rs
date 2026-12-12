@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use arithmetic_coding::Model;
+use crate::model::Model;
 
 use super::ALPHABET_SIZE;
 

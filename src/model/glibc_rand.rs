@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use arithmetic_coding::Model;
+use crate::model::Model;
 
 use crate::prng::{GLIBC_LAG_LONG, GLIBC_LAG_SHORT};
 

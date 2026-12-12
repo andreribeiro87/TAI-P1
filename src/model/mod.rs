@@ -2,9 +2,8 @@
 //!
 //! This module provides a portfolio of models that can be plugged into the
 //! [`arithmetic-coding`](https://crates.io/crates/arithmetic-coding) crate.
-//! Each model implements [`arithmetic_coding::Model`] and can therefore be
-//! passed directly to [`arithmetic_coding::Encoder`] and
-//! [`arithmetic_coding::Decoder`].
+//! Each predictor implements the local [`Model`] trait. `Indexed` tracks
+//! the current byte offset and adapts it to [`arithmetic_coding::Model`].
 //!
 //! ## Available models
 //!
@@ -32,7 +31,7 @@
 //!
 //! ## Adding a new model
 //!
-//! 1. Create a new module with a struct that implements [`arithmetic_coding::Model`].
+//! 1. Create a new module with a struct that implements [`Model`].
 //! 2. Implement [`CompressModel`] on it.
 //! 3. Add a single entry to the [`define_models!`] invocation at the bottom of this file.
 //!
@@ -54,7 +53,9 @@ pub mod xgboost;
 
 use std::collections::HashMap;
 
-use arithmetic_coding::Model;
+mod indexed;
+pub use indexed::Model;
+pub(crate) use indexed::Indexed;
 
 use cm::{CMixModel, FxCmixModel};
 use fenwick::{FenwickOrder0Model, FenwickOrder1Model, FenwickOrder2Model};

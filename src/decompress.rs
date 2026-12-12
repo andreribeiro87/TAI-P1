@@ -82,8 +82,8 @@ fn decompress_sequential(data: &[u8], show_progress: bool) -> io::Result<Vec<u8>
     let pb = make_progress(expected, "decoding", show_progress);
 
     let bitreader = BitReader::endian(cursor, BigEndian);
-    let mut decoder =
-        Decoder::new(model, bitreader).unwrap_or_else(|_| panic!("failed to create decoder"));
+    let mut decoder = Decoder::new(crate::model::Indexed::new(model), bitreader)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
     let mut decoded = Vec::with_capacity(header.original_size as usize);
     let update_every = (header.original_size as usize / 200).max(1);

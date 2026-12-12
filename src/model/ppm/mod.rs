@@ -120,7 +120,7 @@ pub(crate) fn scale_blend_to_cumul(blend: &[u64], cumul: &mut [u32]) {
 #[macro_export]
 macro_rules! impl_ppm_model_trait {
     ($Model:ty) => {
-        impl arithmetic_coding::Model for $Model {
+        impl crate::model::Model for $Model {
             type B = u32;
             type Symbol = u8;
             type ValueError = std::convert::Infallible;

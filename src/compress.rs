@@ -120,11 +120,12 @@ fn compress_impl(
 
     let pb = make_progress(encode_data.len() as u64, "encoding", show_progress);
     let mut bitwriter = BitWriter::endian(Vec::new(), BigEndian);
-    let mut encoder = Encoder::new(model, &mut bitwriter);
+    let mut encoder = Encoder::new(crate::model::Indexed::new(model), &mut bitwriter)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
     let update_every = (encode_data.len() / 200).max(1);
     for (i, &byte) in encode_data.iter().enumerate() {
         encoder
-            .encode(Some(&byte), i as u32)
+            .encode(Some(&byte))
             .expect("in-memory arithmetic encode should never fail");
         if i % update_every == 0 {
             pb.set_position(i as u64 + 1);
@@ -133,9 +134,8 @@ fn compress_impl(
     pb.set_position(encode_data.len() as u64);
     pb.finish_with_message("done");
     encoder
-        .flush()
+        .finish()
         .expect("in-memory encoder flush should never fail");
-    let mut bitwriter = bitwriter;
     bitwriter
         .byte_align()
         .expect("in-memory byte-align should never fail");
