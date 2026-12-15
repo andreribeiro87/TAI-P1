@@ -42,3 +42,24 @@ pub mod mmap;
 pub mod model;
 pub mod prng;
 pub mod transformation;
+
+#[test]
+fn indexed_models_round_trip() {
+    use model::ModelKind::*;
+    for kind in [
+        Order0,
+        Order1,
+        Order0Adaptive,
+        FenwickOrder0,
+        FenwickOrder1,
+        PpmLite,
+        PpmZ,
+        PpmD,
+    ] {
+        for n in [1, 4, 16, 64] {
+            let input = b"the quick brown fox jumps over the lazy dog\n".repeat(n);
+            let archive = compress::compress_silent(&input, kind, &[]).unwrap();
+            assert_eq!(decompress::decompress_silent(&archive).unwrap(), input);
+        }
+    }
+}

@@ -79,7 +79,8 @@ dependencies = [
 [[package]]
 name = "arithmetic-coding"
 version = "0.6.0"
-source = "git+https://github.com/andreribeiro87/arithmetic-coding.git#c9520b71b33632d03857d6e36b6f2c4ea0352984"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f6cb56e8febdca195983f8488f46c195fedbdd3fcbda4bf414da758c0bac2c5"
 dependencies = [
  "arithmetic-coding-core",
  "bitstream-io",
@@ -88,8 +89,9 @@ dependencies = [
 
 [[package]]
 name = "arithmetic-coding-core"
-version = "0.4.3"
-source = "git+https://github.com/andreribeiro87/arithmetic-coding.git#c9520b71b33632d03857d6e36b6f2c4ea0352984"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3dc1a4fdf571b7f75b4fc8c5429ea024a185ab1bb502d8eeca5c26917c238ccc"
 dependencies = [
  "thiserror",
 ]

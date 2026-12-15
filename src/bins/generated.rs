@@ -113,14 +113,15 @@ pub fn compress_bytes<M: CompressModel>(
     );
 
     let mut bitwriter = BitWriter::endian(Vec::new(), BigEndian);
-    let mut encoder = Encoder::new(model, &mut bitwriter);
-    for (i, &byte) in encode_data.iter().enumerate() {
+    let mut encoder = Encoder::new(crate::model::Indexed::new(model), &mut bitwriter)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+    for &byte in encode_data {
         encoder
-            .encode(Some(&byte), i as u32)
+            .encode(Some(&byte))
             .expect("in-memory arithmetic encode should never fail");
     }
     encoder
-        .flush()
+        .finish()
         .expect("in-memory encoder flush should never fail");
     bitwriter
         .byte_align()
@@ -145,11 +146,11 @@ pub fn decompress_from_header<M: CompressModel>(
         &header.model_metadata,
     );
     let bitreader = BitReader::endian(cursor, BigEndian);
-    let mut decoder = Decoder::new(model, bitreader)
-        .map_err(|error| invalid_data(format!("failed to create decoder: {error}")))?;
+    let mut decoder = Decoder::new(crate::model::Indexed::new(model), bitreader)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
     let mut decoded = Vec::with_capacity(header.original_size as usize);
-    for result in decoder.decode_all().take(header.original_size as usize) {
+    for result in decoder.decode_sequence().take(header.original_size as usize) {
         let byte = result.map_err(|error| invalid_data(error.to_string()))?;
         decoded.push(byte);
     }

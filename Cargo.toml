@@ -15,7 +15,7 @@ panic = "abort"
 strip = true
 
 [dependencies]
-arithmetic-coding = { git = "https://github.com/andreribeiro87/arithmetic-coding.git" }
+arithmetic-coding = "0.6"
 bitstream-io = "4.4.0"
 clap = { version = "4.5.60", features = ["derive"] }
 hex = "0.4.3"

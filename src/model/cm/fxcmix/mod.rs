@@ -4,7 +4,7 @@ mod model;
 pub use model::FxCmixModel;
 
 use std::ops::Range;
-use arithmetic_coding::Model;
+use crate::model::Model;
 use super::super::MAX_DENOM;
 
 impl Model for FxCmixModel {

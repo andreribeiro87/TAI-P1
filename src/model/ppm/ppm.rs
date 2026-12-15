@@ -73,7 +73,7 @@ const MAX_CONTEXTS_ORDER3: usize = 500_000;
 /// for tests where all 256 byte values should be available.
 ///
 /// Both encoder and decoder will stay synchronised automatically via the
-/// [`arithmetic_coding::Model::update`] calls made by the encoder/decoder
+/// [`crate::model::Model::update`] calls made by the encoder/decoder
 /// after every symbol.
 pub struct PpmModel {
     /// Number of coding slots = active bytes + 1 (EOF sentinel).
