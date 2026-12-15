@@ -89,7 +89,7 @@ fn decompress_sequential(data: &[u8], show_progress: bool) -> io::Result<Vec<u8>
     let update_every = (header.original_size as usize / 200).max(1);
     let mut count = 0usize;
 
-    for result in decoder.decode_all().take(header.original_size as usize) {
+    for result in decoder.decode_sequence().take(header.original_size as usize) {
         let byte = result.map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
         decoded.push(byte);
         count += 1;

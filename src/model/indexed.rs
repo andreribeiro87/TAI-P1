@@ -41,7 +41,7 @@ impl<M> Indexed<M> {
 impl<M: Model<B = u32, Symbol = u8>> arithmetic_coding::Model for Indexed<M> {
     type Symbol = u8;
     type B = u32;
-    type ValueError = M::ValueError;
+    type Error = M::ValueError;
     fn probability(&self, s: Option<&u8>) -> Result<Range<u32>, M::ValueError> {
         self.model.borrow_mut().probability(s, self.index)
     }

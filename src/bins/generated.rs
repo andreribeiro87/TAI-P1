@@ -150,7 +150,7 @@ pub fn decompress_from_header<M: CompressModel>(
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
     let mut decoded = Vec::with_capacity(header.original_size as usize);
-    for result in decoder.decode_all().take(header.original_size as usize) {
+    for result in decoder.decode_sequence().take(header.original_size as usize) {
         let byte = result.map_err(|error| invalid_data(error.to_string()))?;
         decoded.push(byte);
     }
